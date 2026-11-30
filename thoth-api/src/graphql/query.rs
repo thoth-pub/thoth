@@ -2335,7 +2335,7 @@ impl QueryRoot {
     // ----------------------------------------------------------------------
 
     #[graphql(
-        description = "Coverage-aware Metrics totals, timeline, countries and institutions for one bounded request. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Absent totals and timeline values are null unless complete coverage justifies a zero, country and institution rows list only known values, and the response reports its coverage, freshness and warnings. A request intersecting Metrics reported for a reporting period fails with METRIC_QUERY_UNSUPPORTED_SOURCE_GRAIN, and so does one intersecting Metrics reported for a whole month unless this server serves monthly Metrics; a served month counts only in a value whose dates contain all of it, and where days of that month are also reported the days are served and the month is marked incomplete"
+        description = "Coverage-aware Metrics totals, timeline, countries and institutions for one bounded request. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Absent totals and timeline values are null unless complete coverage justifies a zero, country and institution rows list only known values, and the response reports its coverage, freshness and warnings. A request intersecting Metrics reported for a reporting period fails with METRIC_QUERY_UNSUPPORTED_SOURCE_GRAIN, and so does one intersecting Metrics reported for a whole month unless this server serves monthly Metrics, and likewise one reported for a whole quarter; a served month or quarter counts only in a value whose dates contain all of it, and where days of that month or quarter are also reported the days are served and the month or quarter is marked incomplete"
     )]
     fn metric_dashboard(
         context: &Context,
@@ -2419,7 +2419,7 @@ impl QueryRoot {
     // ----------------------------------------------------------------------
 
     #[graphql(
-        description = "Public, read-only Metrics for one work and, optionally, its child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables it and only for works whose publisher is entitled to the Metrics widget. Serves monthly timelines of at most 12 months, or yearly timelines over all history, and only one metricWidget field may be requested at a time"
+        description = "Public, read-only Metrics for one work and, optionally, its child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables it and only for works whose publisher is entitled to the Metrics widget. Serves monthly timelines of at most 12 months, or quarterly or yearly timelines over all history, and only one metricWidget field may be requested at a time"
     )]
     fn metric_widget(
         context: &Context,

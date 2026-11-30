@@ -1317,8 +1317,8 @@ fn every_changed_dashboard_description_is_rendered_exactly() {
             "input MetricDashboardInput {",
             Some("endDate"),
             "Calendar day after the range, exclusive. It must be later than startDate. A DAY \
-             timeline may cover at most 366 days; MONTH and YEAR timelines have no maximum \
-             range. When startDate is omitted or the range is longer than 366 days, startDate \
+             timeline may cover at most 366 days; MONTH, QUARTER and YEAR timelines have no \
+             maximum range. When startDate is omitted or the range is longer than 366 days, startDate \
              must be on or after 2000-01-01, endDate must be later than 2000-01-01 and endDate \
              may be at most 366 days after the current UTC date",
         ),

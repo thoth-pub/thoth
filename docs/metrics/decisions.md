@@ -262,5 +262,5 @@ Select report types and metric mappings only after representative reports are su
 13. An existing canonical record's reporting grain is immutable for its v1
     identity; mismatched later evidence is rejected or blocked, never silently
     accepted, and never changes the record.
-14. A month is never split into days: it counts only in a value whose dates
-    contain all of it.
+14. A month or quarter is never split into days: it counts only in a value
+    whose dates contain all of it.
