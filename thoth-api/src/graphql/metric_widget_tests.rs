@@ -653,17 +653,17 @@ fn alltime_descriptions() -> Vec<(&'static str, Option<&'static str>, &'static s
         (
             "input MetricWidgetInput {",
             None,
-            "A public widget request: one work by DOI, optionally some of its child works, a range of whole calendar months, and a monthly or yearly timeline",
+            "A public widget request: one work by DOI, optionally some of its child works, a range of whole calendar months, and a monthly, quarterly or yearly timeline",
         ),
         (
             "input MetricWidgetInput {",
             Some("startDate"),
-            "First day of the range, inclusive: the first day of a month, on or after 2000-01-01. Required for a MONTH timeline; for a YEAR timeline it may be omitted to serve all history",
+            "First day of the range, inclusive: the first day of a month, on or after 2000-01-01. Required for a MONTH timeline; for a QUARTER or YEAR timeline it may be omitted to serve all history",
         ),
         (
             "input MetricWidgetInput {",
             Some("endDate"),
-            "First day of the month after the range, exclusive, later than startDate and at most 366 days after today (UTC). A MONTH timeline may cover at most 12 months; a YEAR timeline has no maximum. When startDate is omitted, endDate must be after 2000-01-01",
+            "First day of the month after the range, exclusive, later than startDate and at most 366 days after today (UTC). A MONTH timeline may cover at most 12 months; a QUARTER or YEAR timeline has no maximum. When startDate is omitted, endDate must be after 2000-01-01",
         ),
         (
             "input MetricWidgetInput {",
@@ -703,7 +703,7 @@ fn alltime_descriptions() -> Vec<(&'static str, Option<&'static str>, &'static s
         (
             "type MetricWidgetSection {",
             Some("timeline"),
-            "One bucket per calendar month, or per calendar year clipped to the served range, for each served platform and measure, ordered by platform ID, measure ID and bucket start",
+            "One bucket per calendar month, quarter or year, clipped to the served range for a quarter or year, for each served platform and measure, ordered by platform ID, measure ID and bucket start",
         ),
         (
             "type MetricWidgetSection {",
@@ -762,7 +762,7 @@ fn the_sdl_declares_the_widget_grain_and_its_default() {
 #[test]
 fn every_alltime_description_is_the_specified_text_and_names_no_pinned_surface() {
     let sdl = create_schema().as_sdl();
-    let field = "Public, read-only Metrics for one work and, optionally, its child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables it and only for works whose publisher is entitled to the Metrics widget. Serves monthly timelines of at most 12 months, or yearly timelines over all history, and only one metricWidget field may be requested at a time";
+    let field = "Public, read-only Metrics for one work and, optionally, its child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables it and only for works whose publisher is entitled to the Metrics widget. Serves monthly timelines of at most 12 months, or quarterly or yearly timelines over all history, and only one metricWidget field may be requested at a time";
     assert_eq!(
         description_of(&sdl, "type QueryRoot {", Some("metricWidget")),
         field
