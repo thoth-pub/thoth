@@ -203,9 +203,9 @@ mod tests {
     #[test]
     fn every_other_body_is_logged_exactly_as_before() {
         let bodies: [&[u8]; 8] = [
-            // `BE-04` claim and completion bodies are unchanged by this rule.
-            br#"{"query":"mutation { claimDistributionJobs(input: {claimedBy: \"exec-1\", maxJobs: 1}) { jobs { distributionJobId claimToken } } }"}"#,
-            br#"{"query":"mutation { completeDistributionJob(input: {distributionJobId: \"00000000-0000-0000-0000-000000000001\", claimToken: \"be04-token\"}) { distributionJobId }\n}"}"#,
+            // Ordinary mutation bodies, tokens and all, are unchanged by this rule.
+            br#"{"query":"mutation { createPublisher(data: {publisherName: \"exec-1\"}) { publisherId } }"}"#,
+            br#"{"query":"mutation { updatePublisher(data: {publisherId: \"00000000-0000-0000-0000-000000000001\", publisherName: \"live-token\"}) { publisherId }\n}"}"#,
             br#"{"query":"{ works(limit: 1) { title } }"}"#,
             br#"{"query":"query Q($k: String!) { works(filter: $k) { title } }","variables":{"k":"syncJob"}}"#,
             br#"{"query":"{ works(limit: 1) { title }"#,

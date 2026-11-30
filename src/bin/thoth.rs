@@ -477,49 +477,41 @@ mod mutation_guard_mode_on_init {
     }
 }
 
-/// `BE-04` — the automatic distribution-job creation control path.
+/// THOTH-ASYNC-01-RETIRE-01 (B3) section 5 — the retired legacy job-creation
+/// control.
 ///
-/// This is the same matrix `THOTH-GQL-OPS-02` established for the guard mode,
-/// applied to `THOTH_DISTRIBUTION_JOB_CREATION`, and for the same reason: the
-/// argument is read by the `graphql-api` handler, and **both** production
-/// command paths dispatch into that handler. Registering it on only one is the
-/// exact defect that task had to fix, and in pinned `clap_builder` the symptom
-/// is profile-dependent — a debug build panics on an unregistered argument while
-/// a release build silently resolves the fallback. The whole module therefore
-/// runs in both profiles: `cargo test` exercises debug and
-/// `cargo test --release` exercises release.
-///
-/// `OFF` is the merged default and is asserted as a declared property of the
-/// argument, not only as a resolved value.
+/// The `BE-04` startup flag is gone from every command path. `clap` reads an
+/// environment variable only through a defined argument, so a stale variable
+/// left in a task definition is ignored and cannot stop a task from starting,
+/// while an explicit command-line flag fails parsing as an unknown argument.
 #[cfg(test)]
-mod distribution_job_creation_control {
+mod legacy_job_creation_flag_retired {
     use super::*;
-    use clap::{ArgMatches, Command};
+    use clap::Command;
     use std::env::{remove_var, set_var, var_os};
     use std::ffi::OsString;
     use std::sync::MutexGuard;
-    use thoth::api::model::distribution_job::DistributionJobCreation;
 
-    const CREATION_ENV: &str = "THOTH_DISTRIBUTION_JOB_CREATION";
+    /// The retired variable's name (allow-listed in the legacy-job audit).
+    const RETIRED_ENV: &str = "THOTH_DISTRIBUTION_JOB_CREATION";
+    const RETIRED_FLAG: &str = "--distribution-job-creation";
+    const DB: [&str; 2] = ["--database-url", "postgres://localhost/x"];
 
-    /// Shared with the guard-mode module: both parse the same command tree, so
-    /// one module's temporary invalid value must never be visible to the other.
     use super::test_env_lock::ENV_LOCK;
 
-    struct CreationEnv {
+    /// Sets the retired variable for the guard's lifetime under the shared
+    /// environment lock, and restores the previous value on drop.
+    struct StaleEnv {
         _lock: MutexGuard<'static, ()>,
         previous: Option<OsString>,
     }
 
-    impl CreationEnv {
-        fn set(value: Option<&str>) -> Self {
+    impl StaleEnv {
+        fn set(value: &str) -> Self {
             let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             super::test_env_lock::initialise_command_tree();
-            let previous = var_os(CREATION_ENV);
-            match value {
-                Some(value) => set_var(CREATION_ENV, value),
-                None => remove_var(CREATION_ENV),
-            }
+            let previous = var_os(RETIRED_ENV);
+            set_var(RETIRED_ENV, value);
             Self {
                 _lock: lock,
                 previous,
@@ -527,262 +519,127 @@ mod distribution_job_creation_control {
         }
     }
 
-    impl Drop for CreationEnv {
+    impl Drop for StaleEnv {
         fn drop(&mut self) {
             match self.previous.take() {
-                Some(previous) => set_var(CREATION_ENV, previous),
-                None => remove_var(CREATION_ENV),
+                Some(previous) => set_var(RETIRED_ENV, previous),
+                None => remove_var(RETIRED_ENV),
             }
         }
     }
 
-    // --- surface 1: the real `init` command, driven by argv -----------------
-
-    fn parse_init(extra: &[&str]) -> Result<ArgMatches, clap::Error> {
-        let mut argv = vec!["thoth", "init"];
-        argv.extend_from_slice(extra);
-        let matches = THOTH.clone().try_get_matches_from(argv)?;
-        Ok(matches
-            .subcommand_matches("init")
-            .expect("`init` sub-matches")
-            .clone())
+    /// Every production command path that used to register the flag, plus
+    /// `start worker`, as complete argument vectors that parse today.
+    fn command_paths() -> Vec<Vec<&'static str>> {
+        vec![
+            vec!["thoth", "init", DB[0], DB[1]],
+            vec!["thoth", "start", "graphql-api", DB[0], DB[1]],
+            vec!["thoth", "start", "worker", DB[0], DB[1]],
+            vec![
+                "thoth",
+                "publisher-services",
+                "migration-backfill",
+                "dry-run",
+                DB[0],
+                DB[1],
+                "--manifest",
+                "m.json",
+                "--plan-out",
+                "p.json",
+                "--report-out",
+                "r.json",
+            ],
+            vec![
+                "thoth",
+                "publisher-services",
+                "migration-backfill",
+                "apply",
+                DB[0],
+                DB[1],
+                "--manifest",
+                "m.json",
+                "--plan",
+                "p.json",
+                "--expected-plan-sha256",
+                "abc",
+                "--report-out",
+                "r.json",
+                "--execution-mode",
+                "disposable",
+            ],
+        ]
     }
 
-    fn creation_on_init(extra: &[&str]) -> DistributionJobCreation {
-        commands::start::distribution_job_creation(&parse_init(extra).expect("`init` should parse"))
-            .expect("setting should resolve")
-    }
-
-    // --- surface 2: the real `start graphql-api` command --------------------
-
-    fn parse_start(extra: &[&str]) -> Result<ArgMatches, clap::Error> {
-        let mut argv = vec!["thoth", "start", "graphql-api"];
-        argv.extend_from_slice(extra);
-        let matches = THOTH.clone().try_get_matches_from(argv)?;
-        Ok(matches
-            .subcommand_matches("start")
-            .and_then(|start| start.subcommand_matches("graphql-api"))
-            .expect("graphql-api sub-matches")
-            .clone())
-    }
-
-    fn creation_on_start(extra: &[&str]) -> DistributionJobCreation {
-        commands::start::distribution_job_creation(
-            &parse_start(extra).expect("`start graphql-api` should parse"),
-        )
-        .expect("setting should resolve")
-    }
-
-    // --- surface 3: a fresh command, driven by the environment variable -----
-
-    fn parse_fresh() -> Result<ArgMatches, clap::Error> {
-        Command::new("init")
-            .no_binary_name(true)
-            .arg(arguments::distribution_job_creation())
-            .try_get_matches_from::<_, &str>([])
-    }
-
-    fn creation_from_env() -> DistributionJobCreation {
-        commands::start::distribution_job_creation(&parse_fresh().expect("should parse"))
-            .expect("setting should resolve")
-    }
-
-    // --- compatibility matrix ----------------------------------------------
-
-    #[test]
-    fn unset_yields_off() {
-        let _env = CreationEnv::set(None);
-        assert_eq!(creation_from_env(), DistributionJobCreation::Off);
-    }
-
-    #[test]
-    fn off_yields_off_on_both_production_paths() {
-        let _env = CreationEnv::set(Some("OFF"));
-        assert_eq!(creation_from_env(), DistributionJobCreation::Off);
-        assert_eq!(
-            creation_on_init(&["--distribution-job-creation", "OFF"]),
-            DistributionJobCreation::Off
-        );
-        assert_eq!(
-            creation_on_start(&["--distribution-job-creation", "OFF"]),
-            DistributionJobCreation::Off
-        );
-    }
-
-    #[test]
-    fn on_yields_on_and_is_never_silently_off() {
-        let _env = CreationEnv::set(Some("ON"));
-        for resolved in [
-            creation_from_env(),
-            creation_on_init(&["--distribution-job-creation", "ON"]),
-            creation_on_start(&["--distribution-job-creation", "ON"]),
-        ] {
-            assert_eq!(resolved, DistributionJobCreation::On);
-            assert_ne!(
-                resolved,
-                DistributionJobCreation::Off,
-                "ON must never be silently ignored on a production command path"
-            );
+    fn walk<'a>(command: &'a Command, out: &mut Vec<&'a Command>) {
+        out.push(command);
+        for sub in command.get_subcommands() {
+            walk(sub, out);
         }
     }
 
     #[test]
-    fn an_invalid_value_fails_startup_and_is_never_coerced_to_off() {
-        let _env = CreationEnv::set(Some("MAYBE"));
-
-        let from_env = parse_fresh().expect_err("an invalid environment value must fail parsing");
-        assert_eq!(from_env.kind(), clap::error::ErrorKind::InvalidValue);
-
-        for command_line in [
-            parse_init(&["--distribution-job-creation", "MAYBE"]),
-            parse_start(&["--distribution-job-creation", "MAYBE"]),
-        ] {
-            let error = command_line.expect_err("an invalid command-line value must fail parsing");
-            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
-        }
-
-        // Parsing fails, so no value is produced at all — least of all a
-        // silently coerced `Off` that would look like a deliberate decision.
-        assert!(parse_fresh().is_err());
-    }
-
-    #[test]
-    fn the_typed_parser_accepts_exactly_off_and_on() {
-        assert_eq!(
-            "OFF".parse::<DistributionJobCreation>(),
-            Ok(DistributionJobCreation::Off)
-        );
-        assert_eq!(
-            "ON".parse::<DistributionJobCreation>(),
-            Ok(DistributionJobCreation::On)
-        );
-        for invalid in ["", "off", "on", "true", "1", "ENABLED", "OFF "] {
-            assert!(
-                invalid.parse::<DistributionJobCreation>().is_err(),
-                "`{invalid}` must not parse"
-            );
-        }
-    }
-
-    // --- direct regression tests for the registration defect ----------------
-
-    #[test]
-    fn both_production_command_paths_register_the_argument() {
-        assert!(
-            commands::INIT
-                .get_arguments()
-                .any(|arg| arg.get_id() == "distribution-job-creation"),
-            "init must register distribution-job-creation: it dispatches into the \
-             graphql-api handler, which reads it"
-        );
-
-        let graphql_api = commands::start::COMMAND
-            .get_subcommands()
-            .find(|command| command.get_name() == "graphql-api")
-            .expect("start must declare graphql-api");
-        assert!(
-            graphql_api
-                .get_arguments()
-                .any(|arg| arg.get_id() == "distribution-job-creation"),
-            "start graphql-api must register distribution-job-creation"
-        );
-    }
-
-    #[test]
-    fn both_paths_bind_the_documented_variable_and_the_off_default() {
-        let graphql_api = commands::start::COMMAND
-            .get_subcommands()
-            .find(|command| command.get_name() == "graphql-api")
-            .expect("start must declare graphql-api");
-        let arguments = [
-            commands::INIT
-                .get_arguments()
-                .find(|arg| arg.get_id() == "distribution-job-creation")
-                .expect("distribution-job-creation on init"),
-            graphql_api
-                .get_arguments()
-                .find(|arg| arg.get_id() == "distribution-job-creation")
-                .expect("distribution-job-creation on start graphql-api"),
-        ];
-        for argument in arguments {
-            assert_eq!(
-                argument.get_env().and_then(|env| env.to_str()),
-                Some(CREATION_ENV)
-            );
-            assert_eq!(
-                argument.get_default_values(),
-                ["OFF"],
-                "the declared default must remain OFF, so the merged state is inactive"
-            );
-        }
-    }
-
-    #[test]
-    fn resolving_the_setting_does_not_panic_in_this_profile() {
+    fn no_command_registers_the_retired_flag_or_variable() {
         let _lock = super::test_env_lock::hold();
-        // In a debug build an unregistered argument makes `get_one` panic; in a
-        // release build it silently yields the fallback. Running this in both
-        // profiles pins both halves.
-        assert_eq!(
-            creation_on_init(&["--distribution-job-creation", "ON"]),
-            DistributionJobCreation::On
-        );
-        assert_eq!(
-            creation_on_start(&["--distribution-job-creation", "ON"]),
-            DistributionJobCreation::On
-        );
+        let mut all = Vec::new();
+        walk(&THOTH, &mut all);
+        for command in all {
+            for arg in command.get_arguments() {
+                assert_ne!(
+                    arg.get_long(),
+                    Some(&RETIRED_FLAG[2..]),
+                    "`{}` still registers the retired flag",
+                    command.get_name()
+                );
+                assert_ne!(
+                    arg.get_env().and_then(|value| value.to_str()),
+                    Some(RETIRED_ENV),
+                    "`{}` still binds the retired variable",
+                    command.get_name()
+                );
+            }
+        }
     }
 
     #[test]
-    fn an_invalid_value_error_leaks_no_secret_bearing_value() {
-        let secrets = [
-            ("DATABASE_URL", "postgres://sentinel-db-value"),
-            ("PRIVATE_KEY", "sentinel-private-key-value"),
-            ("AWS_SECRET_ACCESS_KEY", "sentinel-aws-secret-value"),
-        ];
-        let _env = CreationEnv::set(Some("MAYBE"));
-        let restore: Vec<_> = secrets
-            .iter()
-            .map(|(name, value)| {
-                let previous = var_os(name);
-                set_var(name, value);
-                (*name, previous)
-            })
-            .collect();
-
-        let rendered = parse_init(&["--distribution-job-creation", "MAYBE"])
-            .expect_err("an invalid value must fail parsing")
-            .to_string();
-
-        for (name, previous) in restore {
-            match previous {
-                Some(previous) => set_var(name, previous),
-                None => remove_var(name),
+    fn a_stale_environment_variable_is_ignored_on_every_path() {
+        for value in ["ON", "OFF", "not-a-value"] {
+            let _env = StaleEnv::set(value);
+            for argv in command_paths() {
+                THOTH
+                    .clone()
+                    .try_get_matches_from(&argv)
+                    .unwrap_or_else(|error| panic!("{argv:?} with a stale {value}: {error}"));
             }
         }
+    }
 
-        for (name, value) in secrets {
-            assert!(
-                !rendered.contains(value),
-                "the invalid-value error leaked the value bound to `{name}`"
+    #[test]
+    fn the_explicit_flag_fails_parsing_on_every_path() {
+        let _lock = super::test_env_lock::hold();
+        for argv in command_paths() {
+            let mut argv = argv;
+            argv.extend_from_slice(&[RETIRED_FLAG, "OFF"]);
+            let error = THOTH
+                .clone()
+                .try_get_matches_from(&argv)
+                .expect_err("the retired flag must be an unknown argument");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
             );
         }
     }
 
     #[test]
-    fn the_mutation_guard_mode_control_is_untouched() {
-        // `BE-04` adds a second, independent control on the same commands. It
-        // must not disturb the first one, and it deliberately shares no
-        // machinery with it.
-        let arg = commands::INIT
-            .get_arguments()
-            .find(|arg| arg.get_id() == "mutation-guard-mode")
-            .expect("mutation-guard-mode on init");
-        assert_eq!(
-            arg.get_env().and_then(|env| env.to_str()),
-            Some("THOTH_GRAPHQL_MUTATION_GUARD_MODE")
-        );
-        assert_eq!(arg.get_default_values(), ["OFF"]);
+    fn the_dry_run_production_flag_is_still_accepted() {
+        let _lock = super::test_env_lock::hold();
+        let mut argv = command_paths()[3].clone();
+        argv.push("--production");
+        THOTH
+            .clone()
+            .try_get_matches_from(&argv)
+            .expect("`--production` stays accepted as a no-op");
     }
 }
 
@@ -1012,20 +869,15 @@ mod metric_widget_control {
 
     #[test]
     fn the_other_controls_are_untouched() {
-        for (id, env) in [
-            ("mutation-guard-mode", "THOTH_GRAPHQL_MUTATION_GUARD_MODE"),
-            (
-                "distribution-job-creation",
-                "THOTH_DISTRIBUTION_JOB_CREATION",
-            ),
-        ] {
-            let arg = commands::INIT
-                .get_arguments()
-                .find(|arg| arg.get_id() == id)
-                .expect("control on init");
-            assert_eq!(arg.get_env().and_then(|value| value.to_str()), Some(env));
-            assert_eq!(arg.get_default_values(), ["OFF"]);
-        }
+        let arg = commands::INIT
+            .get_arguments()
+            .find(|arg| arg.get_id() == "mutation-guard-mode")
+            .expect("control on init");
+        assert_eq!(
+            arg.get_env().and_then(|value| value.to_str()),
+            Some("THOTH_GRAPHQL_MUTATION_GUARD_MODE")
+        );
+        assert_eq!(arg.get_default_values(), ["OFF"]);
     }
 }
 
@@ -1480,10 +1332,6 @@ mod metric_month_serving_control {
     fn the_other_controls_are_untouched() {
         for (id, env) in [
             ("mutation-guard-mode", "THOTH_GRAPHQL_MUTATION_GUARD_MODE"),
-            (
-                "distribution-job-creation",
-                "THOTH_DISTRIBUTION_JOB_CREATION",
-            ),
             ("metric-widget", "THOTH_METRIC_WIDGET"),
         ] {
             let arg = commands::INIT

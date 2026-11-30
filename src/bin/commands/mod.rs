@@ -33,12 +33,8 @@ lazy_static! {
         // panicked on the unknown argument (`THOTH-GQL-OPS-02`).
         .arg(arguments::mutation_guard_mode())
         // Same reason as `mutation-guard-mode` above, for the same dispatch:
-        // `init` reaches the `graphql_api` handler, which reads
-        // `distribution-job-creation`. Registering it on only one production
-        // command path is the exact defect `THOTH-GQL-OPS-02` had to fix.
-        .arg(arguments::distribution_job_creation())
-        // Same reason again: the `graphql_api` handler reads `metric-widget`
-        // (`MET-WP4-WIDGET-01`), and the image starts with `init`.
+        // the `graphql_api` handler reads `metric-widget` (`MET-WP4-WIDGET-01`),
+        // and the image starts with `init`.
         .arg(arguments::metric_widget())
         // And again for `metric-month-serving` (`MET-WP4-MONTH-01`).
         .arg(arguments::metric_month_serving())

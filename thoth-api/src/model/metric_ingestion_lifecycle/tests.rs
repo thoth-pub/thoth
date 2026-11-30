@@ -42,7 +42,6 @@ use super::{
     UpdateMetricSourceCheckpointInput, DEFAULT_PARTITION_KEY, MANAGED_IMPORT_MANIFEST_SCHEMA,
 };
 use crate::db::PgPool;
-use crate::model::distribution_job::DistributionJobCreation;
 use crate::model::metric_coverage::MetricCoverageStatus;
 use crate::model::metric_import::{MetricImport, MetricImportStatus};
 use crate::model::metric_ingestion::MetricIngestionErrorCode as Code;
@@ -2837,7 +2836,6 @@ fn revoke_metrics_collect(pool: &PgPool, publisher_id: Uuid) {
         &ServiceConfigurationWriteContext {
             source: PublisherServiceConfigurationSource::SuperuserApi,
             actor: CR1_ADMIN,
-            job_creation: DistributionJobCreation::Off,
         },
         &ReplacePublisherServiceConfigurationInput {
             publisher_id,
