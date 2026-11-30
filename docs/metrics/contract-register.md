@@ -498,6 +498,17 @@ SELECT
 FROM diff;
 ```
 
+**V-NATIVE at production size.** The statement above computes each cell's total
+with a correlated subquery and does not finish within 300 s on production-size
+tables. The equivalent faster form, `docs/metrics/vnative/vnative_counts_v2.sql`
+(and `vnative_keys_v2.sql` for the key form), pre-aggregates the served values
+per cell and mask (`mask_sum`) and sets `enable_nestloop = off` inside the
+read-only transaction. It returns the same twelve counts. It ran on a restore of
+the 2026-11-30 production snapshot (Postgres 17, one instance class below
+production) in 326 s with all twelve counts 0, so run it with
+`SET LOCAL statement_timeout = '600s'` and never on the live primary while an
+import runs.
+
 V-NATIVE's key form lists the rows behind the counts, identifiers only: the
 same statement with its final `SELECT` replaced by
 
