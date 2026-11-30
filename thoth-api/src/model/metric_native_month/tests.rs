@@ -4123,23 +4123,6 @@ fn the_quarter_migrations_revert_and_redo_on_populated_data_and_refuse_over_quar
         .collect();
     assert!(fx.ingest("months", false, &months).is_some());
     check(&fx, "month data");
-    let plain = |pool: &PgPool| {
-        [
-            "metric_native_month",
-            "metric_native_country_month",
-            "metric_native_institution_month",
-            "metric_native_refusal",
-        ]
-        .iter()
-        .map(|table| {
-            lines(
-                pool,
-                &format!("SELECT coalesce(md5(string_agg(t::text, ',' ORDER BY t::text)), '-') AS line FROM {table} t"),
-            )
-            .remove(0)
-        })
-        .collect::<Vec<_>>()
-    };
     let populated = actual(pool);
     assert!(populated.months.iter().all(|line| line.ends_with("|1")));
     let digest = |pool: &PgPool| {
@@ -4153,7 +4136,6 @@ fn the_quarter_migrations_revert_and_redo_on_populated_data_and_refuse_over_quar
         .remove(0)
     };
     let before = digest(pool);
-    let _ = plain;
 
     revert_quarter(&mut connection).expect("down.sql runs over span-1 data");
     let without = catalog(&mut connection);
