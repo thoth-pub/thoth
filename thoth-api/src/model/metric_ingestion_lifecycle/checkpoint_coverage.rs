@@ -377,6 +377,67 @@ mod tests {
         }
     }
 
+    /// Rule B with both registry flags: a period is native only on a pair
+    /// that lists its own grain, so a month on a `QUARTER`-only pair and a
+    /// quarter on a `MONTH`-only pair are refused, and a pair that lists
+    /// neither accepts neither.
+    #[test]
+    fn rule_b_accepts_a_period_only_on_a_pair_that_lists_its_grain() {
+        let (month, month_end) = (date(2026, 1, 1), date(2026, 2, 1));
+        let (quarter, quarter_end) = (date(2026, 1, 1), date(2026, 4, 1));
+        let flags = |period: (NaiveDate, NaiveDate), month_supported, quarter_supported| {
+            let group = CoverageGroup {
+                month_supported,
+                quarter_supported,
+                ..group(
+                    "proquest",
+                    "downloads",
+                    period.0,
+                    period.1,
+                    "COMPLETE",
+                    false,
+                    1,
+                )
+            };
+            verdict(&[group], period.0, true)
+        };
+        // (month_supported, quarter_supported) -> a month, then a quarter.
+        for (month_flag, quarter_flag, month_accepted, quarter_accepted) in [
+            (true, false, true, false),
+            (false, true, false, true),
+            (false, false, false, false),
+        ] {
+            assert_eq!(
+                flags((month, month_end), month_flag, quarter_flag),
+                (month_accepted, false),
+                "a month on month={month_flag} quarter={quarter_flag}"
+            );
+            assert_eq!(
+                flags((quarter, quarter_end), month_flag, quarter_flag),
+                (quarter_accepted, false),
+                "a quarter on month={month_flag} quarter={quarter_flag}"
+            );
+        }
+        // One refused group refuses the whole import, whatever the others are.
+        let quarter_group = quarter_group(quarter, quarter_end, "COMPLETE", true);
+        let stray_month = CoverageGroup {
+            quarter_supported: true,
+            ..group(
+                "proquest",
+                "downloads",
+                month,
+                month_end,
+                "COMPLETE",
+                false,
+                1,
+            )
+        };
+        assert_eq!(
+            verdict(&[quarter_group, stray_month], quarter, true),
+            (false, false)
+        );
+    }
+
     /// A group of one row on a non-allowlisted pair that the registry lists
     /// as `MONTH`-capable.
     fn other(start: NaiveDate, end: NaiveDate, status: &str) -> CoverageGroup {

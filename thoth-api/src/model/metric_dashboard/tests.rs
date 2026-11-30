@@ -11878,8 +11878,8 @@ fn oracle_coverage(
 
 /// Whether a native month lies wholly inside both the window and the bucket
 /// of `oracle_buckets` holding its first day (`MET-WP4-MONTH-01`).
-fn oracle_whole_month(window: &Window, month: NaiveDate) -> bool {
-    let next = month + chrono::Months::new(1);
+fn oracle_whole_month(window: &Window, month: NaiveDate, span: u32) -> bool {
+    let next = month + chrono::Months::new(span);
     month >= window.start
         && next <= window.end
         && oracle_buckets(window.start, window.end, window.grain)
@@ -11900,8 +11900,8 @@ fn oracle_cut(case: &EngineCase, platform_id: Uuid, measure_id: Uuid) -> Vec<boo
         .into_iter()
         .flatten()
     {
-        if native.conflict || !oracle_whole_month(window, *month) {
-            let next = *month + chrono::Months::new(1);
+        if native.conflict || !oracle_whole_month(window, *month, native.span) {
+            let next = *month + chrono::Months::new(native.span);
             for (at, day) in days.iter().enumerate() {
                 cut[at] |= month <= day && *day < next;
             }
@@ -12055,7 +12055,9 @@ fn day_oracle(
                 natives
                     .into_iter()
                     .flatten()
-                    .filter(|(month, _)| **month >= from && next_month(**month) <= to)
+                    .filter(|(month, native)| {
+                        **month >= from && **month + chrono::Months::new(native.span) <= to
+                    })
                     .filter_map(|(_, native)| native.total.map(|total| total.value())),
             );
             if !rows.is_empty() {
@@ -12746,6 +12748,48 @@ fn month01_random_natives(case: &mut EngineCase, rng: &mut Rng) {
             case.native.entry(pair).or_default().insert(month, native);
         }
     }
+    month01_quarter_natives(case);
+}
+
+/// MET-QUARTER-01: about a third of the pairs that drew native months hold
+/// quarters instead (a pair holds one native grain), each cell moved to the
+/// calendar quarter that contains it, so the span-3 paths of the value, the
+/// cut and the buckets are drawn at random: quarters wholly inside the range,
+/// cut by its start or end, or by a month or year bucket, and at times a
+/// `QUARTER` timeline. The draws come from a generator seeded by the case
+/// alone, so the main stream (and every other test's cases) is unchanged.
+fn month01_quarter_natives(case: &mut EngineCase) {
+    let seed = (case.window.start.num_days_from_ce() as u64) << 20
+        ^ (case.window.end.num_days_from_ce() as u64)
+        ^ 0x5155_4152_5445_5231;
+    let mut rng = Rng(seed | 1);
+    let mut quarter_grain = false;
+    for pair in case.combinations.clone() {
+        let Some(natives) = case.native.get(&pair).filter(|natives| !natives.is_empty()) else {
+            continue;
+        };
+        if rng.below(3) != 0 {
+            continue;
+        }
+        let mut moved: BTreeMap<NaiveDate, NativeMonth> = BTreeMap::new();
+        for (month, native) in natives {
+            let quarter = d(month.year(), (month.month() - 1) / 3 * 3 + 1, 1);
+            // Two cells of one quarter: the later one is dropped, as a pair
+            // holds at most one record per period.
+            moved
+                .entry(quarter)
+                .or_insert(NativeMonth { span: 3, ..*native });
+        }
+        case.native.insert(pair, moved);
+        quarter_grain = true;
+    }
+    if quarter_grain && rng.below(2) == 0 {
+        case.window = Window::new(
+            case.window.start,
+            case.window.end,
+            MetricTimelineGrain::Quarter,
+        );
+    }
 }
 
 /// A random start per pair: none, the served start, a later day, or a day
@@ -13048,7 +13092,9 @@ fn month01_null_from_cut(
             .into_iter()
             .flatten()
             .any(|(month, native)| {
-                *month >= from && next_month(*month) <= to && native.total.is_some()
+                *month >= from
+                    && *month + chrono::Months::new(native.span) <= to
+                    && native.total.is_some()
             });
     let days = index(from)..index(to);
     !rows
@@ -13200,6 +13246,17 @@ fn month01_count(
     if !case.native.is_empty() {
         hit("served fixtures with native months");
     }
+    if case
+        .native
+        .values()
+        .flatten()
+        .any(|(_, native)| native.span == 3)
+    {
+        hit("served fixtures with native quarters");
+    }
+    if window.grain == MetricTimelineGrain::Quarter && !case.native.is_empty() {
+        hit("a QUARTER timeline over native months");
+    }
     if !case.windows.is_empty() {
         hit("served fixtures with windows");
     }
@@ -13228,9 +13285,9 @@ fn month01_count(
             hit("a cut-month PARTIAL over COMPLETE runs");
             if aligned
                 && natives.iter().any(|(_, native)| native.conflict)
-                && natives
-                    .iter()
-                    .all(|(month, native)| native.conflict || oracle_whole_month(window, **month))
+                && natives.iter().all(|(month, native)| {
+                    native.conflict || oracle_whole_month(window, **month, native.span)
+                })
             {
                 hit("a conflicted month PARTIAL in a month-aligned read");
             }
@@ -13331,6 +13388,8 @@ fn the_interval_engine_equals_the_oracle_with_native_months_windows_and_pair_sta
         "a null bucket before a COMPLETE pair's start",
         "refused fixtures (an overlap inside a window)",
         "served fixtures with native months",
+        "served fixtures with native quarters",
+        "a QUARTER timeline over native months",
         "served fixtures with windows",
     ] {
         assert!(
