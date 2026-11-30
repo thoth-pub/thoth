@@ -1,5 +1,7 @@
 # Publisher Services Decision Summary
 
+Note: BE-04 is retired by [ADR-0016](../engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md), B3 (THOTH-ASYNC-01-RETIRE-01, [#1094](https://github.com/thoth-pub/thoth/issues/1094)): the BE-04 GraphQL surface, job creation and the `THOTH_DISTRIBUTION_JOB_CREATION` setting are removed; the three job tables stay until B4.
+
 Status: ACTIVE SUMMARY
 Last updated: 2026-11-10 (one `ADR-0014` note under Packages); 2026-08-14 (BE-02 and BE-03 closed as inactive merged foundations; the BE-03/BE-04/APP-01 phase boundary's authority condition is satisfied and the decision is approved under its own self-resolving construction, including the APP-01 reconciliation)
 Owner: CTO
