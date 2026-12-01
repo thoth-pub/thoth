@@ -2,8 +2,8 @@
 //!
 //! This is a deliberately thin CLI wiring: it parses only filesystem paths and
 //! simple operational arguments (database connection, manifest/plan/report paths,
-//! the expected reviewed-plan hash, the production-preflight flag, the effective
-//! automatic-job-creation setting and the optional per-publisher lock envelope)
+//! the expected reviewed-plan hash, the accepted no-op `--production` flag of
+//! `dry-run` and the optional per-publisher lock envelope)
 //! and hands them to the `thoth-api` `MIG-01` administrative facade.
 //!
 //! All domain behaviour — reading and parsing the manifest, generating and
@@ -28,7 +28,6 @@ use thoth::{
 };
 
 use crate::arguments;
-use crate::commands::start::distribution_job_creation;
 
 lazy_static! {
     pub(crate) static ref COMMAND: Command = Command::new("publisher-services")
@@ -53,8 +52,7 @@ lazy_static! {
                         .arg(manifest())
                         .arg(plan_out())
                         .arg(report_out())
-                        .arg(production())
-                        .arg(arguments::distribution_job_creation()),
+                        .arg(production()),
                 )
                 .subcommand(
                     Command::new("apply")
@@ -70,8 +68,7 @@ lazy_static! {
                         .arg(execution_mode())
                         .arg(max_works_per_publisher())
                         .arg(reviewed_report())
-                        .arg(expected_reviewed_report_sha256())
-                        .arg(arguments::distribution_job_creation()),
+                        .arg(expected_reviewed_report_sha256()),
                 ),
         );
 }
@@ -125,10 +122,13 @@ fn expected_plan_sha256() -> Arg {
         .num_args(1)
 }
 
+/// Accepted for compatibility with existing operator scripts and ignored: the
+/// strict production job-state preflight it used to require was retired with
+/// the legacy job tables' last reader (THOTH-ASYNC-01-RETIRE-01).
 fn production() -> Arg {
     Arg::new("production")
         .long("production")
-        .help("Require the strict production job-state preflight to pass first")
+        .help("Accepted for compatibility; has no effect")
         .action(ArgAction::SetTrue)
 }
 
@@ -196,8 +196,6 @@ pub fn dry_run(arguments: &ArgMatches) -> ThothResult<()> {
         manifest_path: arguments.get_one::<PathBuf>("manifest").unwrap(),
         plan_out_path: arguments.get_one::<PathBuf>("plan-out").unwrap(),
         report_out_path: arguments.get_one::<PathBuf>("report-out").unwrap(),
-        run_production_preflight: arguments.get_flag("production"),
-        job_creation: distribution_job_creation(arguments)?,
     };
     let outcome = run_dry_run(&pool, &request)?;
     println!("MIG-01 dry run complete.");
@@ -208,12 +206,6 @@ pub fn dry_run(arguments: &ArgMatches) -> ThothResult<()> {
         outcome.report.publishers_considered,
         outcome.report.affected_publishers,
         outcome.report.publishers_considered - outcome.report.affected_publishers,
-    );
-    println!(
-        "  expected distribution jobs/targets/attempts: {}/{}/{}",
-        outcome.report.expected_distribution_jobs,
-        outcome.report.expected_distribution_job_targets,
-        outcome.report.expected_distribution_job_attempts,
     );
     Ok(())
 }
@@ -251,7 +243,6 @@ pub fn apply(arguments: &ArgMatches) -> ThothResult<()> {
         expected_plan_sha256: arguments.get_one::<String>("expected-plan-sha256").unwrap(),
         report_out_path: arguments.get_one::<PathBuf>("report-out").unwrap(),
         mode,
-        job_creation: distribution_job_creation(arguments)?,
     };
     let outcome = run_apply(&pool, &request)?;
     println!("MIG-01 apply complete.");

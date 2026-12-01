@@ -5,8 +5,6 @@ pub mod types;
 mod async_job_tests;
 mod dataloader;
 #[cfg(test)]
-mod distribution_job_tests;
-#[cfg(test)]
 mod distribution_platform_tests;
 #[cfg(all(test, feature = "backend"))]
 mod metric_citation_read_tests;

@@ -38,11 +38,22 @@ fn superuser_context() -> ServiceConfigurationWriteContext<'static> {
     ServiceConfigurationWriteContext {
         source: PublisherServiceConfigurationSource::SuperuserApi,
         actor: ACTOR,
-        // `BE-03`'s own evidence is taken with automatic job creation `ON`, so
-        // these tests keep exercising the coordinator's committed behaviour for
-        // every activation they perform. `BE-04`'s switch evidence, which needs
-        // both positions, uses its own contexts.
-        job_creation: DistributionJobCreation::On,
+    }
+}
+
+/// The write context of the coordinator-mechanics tests.
+///
+/// Since `B3` (#1094) a `SUPERUSER_API` write refuses any `AutomaticPush`
+/// activation (step 9a'), and every linked group (`OAPEN`/`DOAB`) is
+/// `AutomaticPush`. The coordinator's token, audit, linked-membership, repair,
+/// staleness and cascade mechanics do not depend on the source, so these tests
+/// write as `MIGRATION_BACKFILL`, the remaining source that may activate such a
+/// group. The tests that assert the `SUPERUSER_API` audit source call
+/// [`replace_as_superuser`] with `PullFeed` platforms instead.
+fn mechanics_context() -> ServiceConfigurationWriteContext<'static> {
+    ServiceConfigurationWriteContext {
+        source: PublisherServiceConfigurationSource::MigrationBackfill,
+        actor: ACTOR,
     }
 }
 
@@ -60,9 +71,17 @@ fn input(
     }
 }
 
+/// Call the canonical coordinator with the mechanics write context.
+fn replace(
+    pool: &PgPool,
+    data: &ReplacePublisherServiceConfigurationInput,
+) -> ThothResult<PublisherServiceConfiguration> {
+    replace_publisher_service_configuration(pool, &mechanics_context(), data)
+}
+
 /// Call the canonical coordinator exactly as the GraphQL mutation does, with a
 /// superuser write context.
-fn replace(
+fn replace_as_superuser(
     pool: &PgPool,
     data: &ReplacePublisherServiceConfigurationInput,
 ) -> ThothResult<PublisherServiceConfiguration> {
@@ -242,12 +261,15 @@ fn a_committed_change_moves_the_token_and_writes_exactly_one_audit_row() {
     let publisher = test_db::create_publisher(&pool);
     let before = token(&pool, publisher.publisher_id);
 
-    let configuration = replace(
+    let configuration = replace_as_superuser(
         &pool,
         &input(
             publisher.publisher_id,
             ThothPackage::Sphinx,
-            &[DistributionPlatform::Zenodo, DistributionPlatform::Oapen],
+            &[
+                DistributionPlatform::ExLibrisKb,
+                DistributionPlatform::OclcKb,
+            ],
             before,
         ),
     )
@@ -266,9 +288,8 @@ fn a_committed_change_moves_the_token_and_writes_exactly_one_audit_row() {
     assert_eq!(
         enabled(&pool, publisher.publisher_id),
         vec![
-            DistributionPlatform::Oapen,
-            DistributionPlatform::Doab,
-            DistributionPlatform::Zenodo
+            DistributionPlatform::OclcKb,
+            DistributionPlatform::ExLibrisKb
         ]
     );
 
@@ -510,11 +531,11 @@ fn no_be03_path_writes_a_migration_backfill_source() {
     let mut current = token(&pool, publisher.publisher_id);
 
     for (package, platforms) in [
-        (ThothPackage::Obelisk, vec![DistributionPlatform::Oapen]),
-        (ThothPackage::Sphinx, vec![DistributionPlatform::Oapen]),
+        (ThothPackage::Obelisk, vec![DistributionPlatform::OclcKb]),
+        (ThothPackage::Sphinx, vec![DistributionPlatform::OclcKb]),
         (ThothPackage::Sphinx, vec![]),
     ] {
-        replace(
+        replace_as_superuser(
             &pool,
             &input(publisher.publisher_id, package, &platforms, current),
         )
@@ -530,6 +551,85 @@ fn no_be03_path_writes_a_migration_backfill_source() {
     assert!(rows
         .iter()
         .all(|row| row.source != PublisherServiceConfigurationSource::MigrationBackfill));
+}
+
+/// Step 9a' (`B3`, #1094): a `SUPERUSER_API` activation of an `AutomaticPush`
+/// group always fails closed and writes nothing; a `PullFeed` activation, a
+/// repair of an already active group and the `MIGRATION_BACKFILL` source all
+/// commit.
+#[test]
+fn a_superuser_automatic_push_activation_always_fails_closed() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let publisher = test_db::create_publisher(&pool);
+    let before = token(&pool, publisher.publisher_id);
+
+    for platforms in [
+        vec![DistributionPlatform::Zenodo],
+        vec![DistributionPlatform::Oapen],
+        vec![DistributionPlatform::OclcKb, DistributionPlatform::Zenodo],
+    ] {
+        let outcome = replace_as_superuser(
+            &pool,
+            &input(
+                publisher.publisher_id,
+                ThothPackage::Sphinx,
+                &platforms,
+                before,
+            ),
+        );
+        assert!(
+            matches!(outcome, Err(ThothError::AutomaticPushActivationUnavailable)),
+            "{platforms:?}: {outcome:?}"
+        );
+        assert_eq!(token(&pool, publisher.publisher_id), before);
+        assert!(enabled(&pool, publisher.publisher_id).is_empty());
+        assert!(audit_rows(&pool, publisher.publisher_id).is_empty());
+    }
+
+    // A `PullFeed` activation commits through the same source.
+    replace_as_superuser(
+        &pool,
+        &input(
+            publisher.publisher_id,
+            ThothPackage::Sphinx,
+            &[DistributionPlatform::OclcKb],
+            before,
+        ),
+    )
+    .expect("pull-feed activation");
+
+    // The migration backfill still activates an `AutomaticPush` group.
+    replace(
+        &pool,
+        &input(
+            publisher.publisher_id,
+            ThothPackage::Sphinx,
+            &[DistributionPlatform::OclcKb, DistributionPlatform::Oapen],
+            token(&pool, publisher.publisher_id),
+        ),
+    )
+    .expect("migration backfill activation");
+
+    // Re-submitting the active group as a superuser is no activation.
+    replace_as_superuser(
+        &pool,
+        &input(
+            publisher.publisher_id,
+            ThothPackage::Obelisk,
+            &[DistributionPlatform::OclcKb, DistributionPlatform::Oapen],
+            token(&pool, publisher.publisher_id),
+        ),
+    )
+    .expect("superuser change over an active group");
+    assert_eq!(
+        enabled(&pool, publisher.publisher_id),
+        vec![
+            DistributionPlatform::Oapen,
+            DistributionPlatform::Doab,
+            DistributionPlatform::OclcKb
+        ]
+    );
+    assert_eq!(audit_rows(&pool, publisher.publisher_id).len(), 3);
 }
 
 #[test]
@@ -1839,8 +1939,6 @@ fn summaries(
         publishers,
         packages,
         enabled_platforms,
-        vec![],
-        None,
     )
     .expect("report")
 }
@@ -1907,16 +2005,13 @@ fn the_report_filters_by_publisher_package_and_enabled_platforms() {
             vec![],
             vec![],
             vec![DistributionPlatform::Zenodo, DistributionPlatform::Oapen],
-            vec![],
-            None,
         )
         .expect("count"),
         1,
         "the count query applies the same predicates as the list query"
     );
     assert_eq!(
-        PublisherServiceConfiguration::count(&pool, vec![], vec![], vec![], vec![], None)
-            .expect("count"),
+        PublisherServiceConfiguration::count(&pool, vec![], vec![], vec![]).expect("count"),
         3
     );
 }
@@ -1928,23 +2023,23 @@ fn the_report_reports_the_latest_change_or_null() {
     let untouched = test_db::create_publisher(&pool);
 
     let start = token(&pool, changed.publisher_id);
-    replace(
+    replace_as_superuser(
         &pool,
         &input(
             changed.publisher_id,
             ThothPackage::Obelisk,
-            &[DistributionPlatform::Zenodo],
+            &[DistributionPlatform::OclcKb],
             start,
         ),
     )
     .expect("first replace");
     let second = token(&pool, changed.publisher_id);
-    replace(
+    replace_as_superuser(
         &pool,
         &input(
             changed.publisher_id,
             ThothPackage::Sphinx,
-            &[DistributionPlatform::Zenodo],
+            &[DistributionPlatform::OclcKb],
             second,
         ),
     )
@@ -2001,8 +2096,6 @@ fn the_report_orders_deterministically_with_a_publisher_id_tie_breaker() {
             vec![],
             vec![],
             vec![],
-            vec![],
-            None,
         )
         .expect("page");
         paged.extend(

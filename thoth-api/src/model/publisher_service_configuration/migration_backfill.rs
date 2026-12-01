@@ -17,7 +17,6 @@
 //! - applying only the pending entries through the **existing** canonical
 //!   coordinator ([`crud::replace_publisher_service_configuration`]) with a
 //!   fixed [`PublisherServiceConfigurationSource::MigrationBackfill`] source;
-//! - the production-mode job-state preflight;
 //! - the licence audit and bounded reconciliation reporting.
 //!
 //! It introduces **no** independent package/platform/audit SQL write path: every
@@ -47,15 +46,12 @@ use super::{
     ReplacePublisherServiceConfigurationInput, ServiceConfigurationWriteContext,
 };
 use crate::db::PgPool;
-use crate::model::distribution_job::DistributionJobCreation;
 use crate::model::publisher::{Publisher, ThothPackage};
 use crate::model::publisher_distribution_platform::{
     DistributionPlatform, DistributionPlatformGroup, PublisherDistributionPlatform,
 };
 use crate::model::{Crud, Timestamp};
-use crate::schema::{
-    distribution_job, distribution_job_attempt, distribution_job_target, imprint, publisher, work,
-};
+use crate::schema::{imprint, publisher, work};
 
 /// The only manifest schema version this Gate-B tool accepts.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -286,6 +282,10 @@ pub struct PlanExpected {
     pub assignment_disables: i64,
     pub assignment_noops: i64,
     pub audit_records: i64,
+    // The next three fields are inert since THOTH-ASYNC-01-RETIRE-01: they
+    // stay in the hashed, `deny_unknown_fields` schema v1 so every reviewed
+    // plan still parses, are always written as zero, and no database read
+    // stands behind them.
     pub distribution_jobs: i64,
     pub distribution_job_targets: i64,
     pub distribution_job_attempts: i64,
@@ -528,74 +528,6 @@ fn all_publisher_ids(db: &PgPool) -> ThothResult<Vec<Uuid>> {
 }
 
 // ---------------------------------------------------------------------------
-// Production job-state preflight
-// ---------------------------------------------------------------------------
-
-/// Refuse to proceed unless the strict production job-state precondition holds:
-/// automatic distribution-job creation effectively `OFF` and zero rows in each
-/// of the three distribution-job tables.
-///
-/// This is defence in depth. `MIGRATION_BACKFILL` is job-free by source
-/// semantics regardless, but the zero-row precondition additionally guarantees
-/// the coordinator's existing assignment-disable cancellation path cannot mutate
-/// any pre-existing pending job during a production apply.
-///
-/// Gate B authorises exercising this only against disposable/local state.
-pub fn production_job_state_preflight(
-    db: &PgPool,
-    job_creation: DistributionJobCreation,
-) -> ThothResult<()> {
-    if job_creation != DistributionJobCreation::Off {
-        return Err(ThothError::MigrationBackfillProductionPrecondition(
-            "automatic distribution-job creation is not effectively OFF".to_string(),
-        ));
-    }
-    let (jobs, targets, attempts) = job_table_counts(db)?;
-    if jobs != 0 || targets != 0 || attempts != 0 {
-        return Err(ThothError::MigrationBackfillProductionPrecondition(format!(
-            "distribution job state is not empty (jobs={jobs}, targets={targets}, attempts={attempts})"
-        )));
-    }
-    Ok(())
-}
-
-/// The mandatory production post-apply invariant: the three distribution-job
-/// tables must still be zero at the end of a production apply invocation.
-///
-/// `MIGRATION_BACKFILL` is job-free by source semantics, so this must always
-/// hold; the check is defence in depth. A violation fails closed — the apply
-/// does not claim successful reconciliation, attempts no cross-publisher
-/// rollback, and leaves the durable configuration audit rows as the recovery
-/// evidence.
-fn production_post_apply_job_invariant(db: &PgPool) -> ThothResult<()> {
-    let (jobs, targets, attempts) = job_table_counts(db)?;
-    if jobs != 0 || targets != 0 || attempts != 0 {
-        return Err(ThothError::MigrationBackfillProductionPrecondition(
-            format!(
-                "post-apply invariant violated: distribution job state is not empty \
-             (jobs={jobs}, targets={targets}, attempts={attempts})"
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// The row counts of the three distribution-job tables.
-fn job_table_counts(db: &PgPool) -> ThothResult<(i64, i64, i64)> {
-    let mut connection = db.get()?;
-    let jobs: i64 = distribution_job::table
-        .count()
-        .get_result(&mut connection)?;
-    let targets: i64 = distribution_job_target::table
-        .count()
-        .get_result(&mut connection)?;
-    let attempts: i64 = distribution_job_attempt::table
-        .count()
-        .get_result(&mut connection)?;
-    Ok((jobs, targets, attempts))
-}
-
-// ---------------------------------------------------------------------------
 // Bounded reconciliation report
 // ---------------------------------------------------------------------------
 
@@ -626,6 +558,8 @@ pub struct ReconciliationReport {
     pub unsupported_licences: Vec<LicenceFinding>,
     pub omitted_publishers: Vec<OmittedPublisher>,
     pub expected_audit_records: i64,
+    // Inert since THOTH-ASYNC-01-RETIRE-01: copied from the reviewed plan's
+    // inert schema-v1 fields, with no database read behind them.
     pub expected_distribution_jobs: i64,
     pub expected_distribution_job_targets: i64,
     pub expected_distribution_job_attempts: i64,
@@ -712,9 +646,6 @@ pub struct DryRunRequest<'a> {
     pub manifest_path: &'a Path,
     pub plan_out_path: &'a Path,
     pub report_out_path: &'a Path,
-    /// When set, the production job-state preflight must pass first.
-    pub run_production_preflight: bool,
-    pub job_creation: DistributionJobCreation,
 }
 
 /// The result of a dry run.
@@ -731,23 +662,20 @@ pub struct DryRunOutcome {
 /// structurally unrepresentable.
 ///
 /// In particular, `Production` **cannot** be constructed without a lock envelope:
-/// there is no "production with no approved envelope" value. Production execution
-/// additionally enforces the strict job-state preflight (before any write) and
-/// the post-apply zero-job invariant.
+/// there is no "production with no approved envelope" value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyExecutionMode<'a> {
-    /// Disposable/local execution. No production job-state preflight, no
-    /// production licence gate and no Gate-D reviewed-report evidence; an optional
-    /// lock envelope may still be supplied for testing or pacing.
+    /// Disposable/local execution. No production licence gate and no Gate-D
+    /// reviewed-report evidence; an optional lock envelope may still be supplied
+    /// for testing or pacing.
     Disposable {
         max_works_per_publisher: Option<i64>,
     },
     /// Production execution. A per-publisher work-count lock envelope **and** the
     /// exact Gate-D-reviewed dry-run reconciliation report (with its expected
     /// raw-byte SHA-256) are **required** by construction, so "production without
-    /// reviewed omission evidence" is unrepresentable. The strict job-state
-    /// preflight, the production licence fail-closed gate, the reviewed-report
-    /// omission-evidence binding (`B6`) and the post-apply zero-job invariant all
+    /// reviewed omission evidence" is unrepresentable. The production licence
+    /// fail-closed gate and the reviewed-report omission-evidence binding (`B6`)
     /// apply.
     Production {
         max_works_per_publisher: i64,
@@ -802,7 +730,6 @@ pub struct ApplyRequest<'a> {
     /// the required production envelope and reviewed report are supplied by
     /// Gate D/E.
     pub mode: ApplyExecutionMode<'a>,
-    pub job_creation: DistributionJobCreation,
 }
 
 /// The result of an apply.
@@ -825,9 +752,6 @@ pub fn dry_run(db: &PgPool, request: &DryRunRequest<'_>) -> ThothResult<DryRunOu
         ("plan output", request.plan_out_path),
         ("report output", request.report_out_path),
     ])?;
-    if request.run_production_preflight {
-        production_job_state_preflight(db, request.job_creation)?;
-    }
     let manifest_bytes = read_file(request.manifest_path)?;
     let manifest_sha256 = sha256_hex(&manifest_bytes);
     let manifest = parse_manifest(&manifest_bytes)?;
@@ -877,13 +801,8 @@ pub fn apply(db: &PgPool, request: &ApplyRequest<'_>) -> ThothResult<ApplyOutcom
     }
     assert_distinct_artifacts(&artifacts)?;
 
-    // Production apply requires the strict job-state precondition (switch
-    // effectively OFF and all three distribution-job tables empty) before any
-    // write. The required lock envelope is guaranteed by construction of
+    // The required lock envelope is guaranteed by construction of
     // `ApplyExecutionMode::Production`.
-    if production {
-        production_job_state_preflight(db, request.job_creation)?;
-    }
 
     // 1. Hash the exact raw plan bytes and compare with the expected reviewed
     //    plan SHA-256 before parsing for execution.
@@ -955,7 +874,6 @@ pub fn apply(db: &PgPool, request: &ApplyRequest<'_>) -> ThothResult<ApplyOutcom
     let write_context = ServiceConfigurationWriteContext {
         source: PublisherServiceConfigurationSource::MigrationBackfill,
         actor: &actor,
-        job_creation: request.job_creation,
     };
     let mut reviewed_noops = 0usize;
     let mut already_applied = 0usize;
@@ -996,13 +914,6 @@ pub fn apply(db: &PgPool, request: &ApplyRequest<'_>) -> ThothResult<ApplyOutcom
                 written += 1;
             }
         }
-    }
-
-    // B1: mandatory production post-apply invariant. Verify again that no
-    // distribution job/target/attempt row exists before claiming success. A
-    // violation fails closed with no reconciliation claim and no rollback.
-    if production {
-        production_post_apply_job_invariant(db)?;
     }
 
     let applied = AppliedSummary {
@@ -1691,8 +1602,6 @@ mod tests {
             manifest_path,
             plan_out_path: &plan_out,
             report_out_path: &report_out,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         let outcome = dry_run(pool, &request).expect("dry run");
         let bytes = std::fs::read(&plan_out).expect("plan bytes");
@@ -1712,8 +1621,6 @@ mod tests {
             manifest_path,
             plan_out_path: &plan_out,
             report_out_path: &report_out,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         let outcome = dry_run(pool, &request).expect("dry run");
         let plan_bytes = std::fs::read(&plan_out).expect("plan bytes");
@@ -1729,7 +1636,6 @@ mod tests {
         manifest_path: &std::path::Path,
         plan_bytes: &[u8],
         expected_plan_sha: &str,
-        job_creation: DistributionJobCreation,
         envelope: i64,
         reviewed_report_path: &std::path::Path,
         expected_report_sha: &str,
@@ -1739,7 +1645,6 @@ mod tests {
             manifest_path,
             plan_bytes,
             expected_plan_sha,
-            job_creation,
             ApplyExecutionMode::Production {
                 max_works_per_publisher: envelope,
                 reviewed_report_path,
@@ -1757,8 +1662,6 @@ mod tests {
             manifest_path,
             plan_out_path: &plan_out,
             report_out_path: &report_out,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         dry_run(pool, &request)
     }
@@ -1769,7 +1672,6 @@ mod tests {
         manifest_path: &std::path::Path,
         plan_bytes: &[u8],
         expected_sha: &str,
-        job_creation: DistributionJobCreation,
         max_works: Option<i64>,
     ) -> ThothResult<ApplyOutcome> {
         apply_plan_mode(
@@ -1777,7 +1679,6 @@ mod tests {
             manifest_path,
             plan_bytes,
             expected_sha,
-            job_creation,
             ApplyExecutionMode::Disposable {
                 max_works_per_publisher: max_works,
             },
@@ -1790,7 +1691,6 @@ mod tests {
         manifest_path: &std::path::Path,
         plan_bytes: &[u8],
         expected_sha: &str,
-        job_creation: DistributionJobCreation,
         mode: ApplyExecutionMode,
     ) -> ThothResult<ApplyOutcome> {
         let plan_path = tmp_path("reviewed-plan.json");
@@ -1802,12 +1702,14 @@ mod tests {
             expected_plan_sha256: expected_sha,
             report_out_path: &report_out,
             mode,
-            job_creation,
         };
         apply(pool, &request)
     }
 
     /// Drive the canonical coordinator to establish a publisher's current state.
+    ///
+    /// It writes as `SUPERUSER_API`, so since `B3` (#1094) it activates only
+    /// `PullFeed` or `Manual` platforms (step 9a' refuses `AutomaticPush`).
     fn set_state(
         pool: &PgPool,
         publisher_id: Uuid,
@@ -1817,7 +1719,6 @@ mod tests {
         let context = ServiceConfigurationWriteContext {
             source: PublisherServiceConfigurationSource::SuperuserApi,
             actor: "test-superuser",
-            job_creation: DistributionJobCreation::On,
         };
         let token = Publisher::from_id(pool, &publisher_id)
             .unwrap()
@@ -1848,17 +1749,6 @@ mod tests {
     fn mig_history(pool: &PgPool, publisher_id: Uuid) -> Vec<PublisherServiceConfigurationHistory> {
         let mut connection = pool.get().unwrap();
         migration_backfill_history(&mut connection, publisher_id).unwrap()
-    }
-
-    fn table_count(pool: &PgPool, sql: &str) -> i64 {
-        #[derive(diesel::QueryableByName)]
-        struct Count {
-            #[diesel(sql_type = diesel::sql_types::BigInt)]
-            count: i64,
-        }
-        let mut connection = pool.get().unwrap();
-        let rows: Vec<Count> = diesel::sql_query(sql).load(&mut connection).unwrap();
-        rows[0].count
     }
 
     // ---------------------------------------------------------------------
@@ -1954,7 +1844,7 @@ mod tests {
             &pool,
             publisher.publisher_id,
             ThothPackage::Obelisk,
-            &[DistributionPlatform::Zenodo],
+            &[DistributionPlatform::OclcKb],
         );
         let manifest = write_manifest(&manifest_value(&[(
             publisher.publisher_id,
@@ -2034,8 +1924,6 @@ mod tests {
             manifest_path: &manifest,
             plan_out_path: &plan_out,
             report_out_path: &report_out,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             dry_run(&pool, &request),
@@ -2057,8 +1945,6 @@ mod tests {
             manifest_path: &manifest,
             plan_out_path: &plan_out,
             report_out_path: &report_out,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             dry_run(&pool, &request),
@@ -2075,7 +1961,7 @@ mod tests {
             &pool,
             a.publisher_id,
             ThothPackage::Oasis,
-            &[DistributionPlatform::Zenodo],
+            &[DistributionPlatform::OclcKb],
         );
         // platform-only
         let b = create_publisher(&pool);
@@ -2083,7 +1969,7 @@ mod tests {
             &pool,
             b.publisher_id,
             ThothPackage::Obelisk,
-            &[DistributionPlatform::Zenodo],
+            &[DistributionPlatform::OclcKb],
         );
         // combined
         let c = create_publisher(&pool);
@@ -2094,14 +1980,14 @@ mod tests {
             &pool,
             d.publisher_id,
             ThothPackage::Sphinx,
-            &[DistributionPlatform::InternetArchive],
+            &[DistributionPlatform::ExLibrisKb],
         );
 
         let manifest = write_manifest(&manifest_value(&[
-            (a.publisher_id, "OBELISK", &["ZENODO"]), // package only
-            (b.publisher_id, "OBELISK", &["INTERNET_ARCHIVE"]), // platform only
-            (c.publisher_id, "SPHINX", &["ZENODO"]),  // combined
-            (d.publisher_id, "SPHINX", &["INTERNET_ARCHIVE"]), // no-op
+            (a.publisher_id, "OBELISK", &["OCLC_KB"]), // package only
+            (b.publisher_id, "OBELISK", &["EX_LIBRIS_KB"]), // platform only
+            (c.publisher_id, "SPHINX", &["ZENODO"]),   // combined
+            (d.publisher_id, "SPHINX", &["EX_LIBRIS_KB"]), // no-op
         ]));
         let (outcome, _bytes) = run_dry_run(&pool, &manifest);
         let by_id = |id: Uuid| {
@@ -2154,15 +2040,7 @@ mod tests {
         );
 
         let sha = outcome.plan_sha256.clone();
-        apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .unwrap();
+        apply_plan(&pool, &manifest, &bytes, &sha, None).unwrap();
         let mut enabled = enabled_now(&pool, publisher.publisher_id);
         enabled.sort_by_key(|p| platform_index(*p));
         assert_eq!(
@@ -2187,15 +2065,7 @@ mod tests {
         )]));
         let (outcome, bytes) = run_dry_run(&pool, &manifest);
         let sha = outcome.plan_sha256.clone();
-        let applied = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .expect("apply");
+        let applied = apply_plan(&pool, &manifest, &bytes, &sha, None).expect("apply");
         assert_eq!(applied.written, 1);
 
         let history = mig_history(&pool, publisher.publisher_id);
@@ -2234,26 +2104,10 @@ mod tests {
         let (outcome, bytes) = run_dry_run(&pool, &manifest);
         let sha = outcome.plan_sha256.clone();
 
-        let first = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .unwrap();
+        let first = apply_plan(&pool, &manifest, &bytes, &sha, None).unwrap();
         assert_eq!(first.written, 1);
         // Re-applying the same reviewed plan writes nothing.
-        let second = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .unwrap();
+        let second = apply_plan(&pool, &manifest, &bytes, &sha, None).unwrap();
         assert_eq!(second.written, 0);
         assert_eq!(second.already_applied, 1);
         assert_eq!(
@@ -2299,7 +2153,6 @@ mod tests {
         let context = ServiceConfigurationWriteContext {
             source: PublisherServiceConfigurationSource::MigrationBackfill,
             actor: &actor,
-            job_creation: DistributionJobCreation::Off,
         };
         let input = ReplacePublisherServiceConfigurationInput {
             publisher_id: a.publisher_id,
@@ -2311,15 +2164,7 @@ mod tests {
 
         // Resuming the same reviewed plan recognises A as already applied and
         // writes only B.
-        let resumed = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .unwrap();
+        let resumed = apply_plan(&pool, &manifest, &bytes, &sha, None).unwrap();
         assert_eq!(resumed.already_applied, 1);
         assert_eq!(resumed.written, 1);
         assert_eq!(
@@ -2396,14 +2241,7 @@ mod tests {
         // A concurrent superuser change moves the token after review: the reviewed
         // token is now stale and the entry classifies as drift.
         set_state(&pool, publisher.publisher_id, ThothPackage::Pyramid, &[]);
-        let result = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        );
+        let result = apply_plan(&pool, &manifest, &bytes, &sha, None);
         assert!(matches!(result, Err(ThothError::MigrationBackfillDrift(_))));
         // No MIG-01 write occurred; the only state is the concurrent superuser one.
         assert!(mig_history(&pool, publisher.publisher_id).is_empty());
@@ -2429,14 +2267,7 @@ mod tests {
         )]));
         let (_outcome, bytes) = run_dry_run(&pool, &manifest);
         let wrong = "0".repeat(64);
-        let result = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &wrong,
-            DistributionJobCreation::Off,
-            None,
-        );
+        let result = apply_plan(&pool, &manifest, &bytes, &wrong, None);
         assert!(matches!(
             result,
             Err(ThothError::MigrationBackfillPlanHashMismatch)
@@ -2463,14 +2294,7 @@ mod tests {
             "SPHINX",
             &["ZENODO"],
         )]));
-        let result = apply_plan(
-            &pool,
-            &tampered,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        );
+        let result = apply_plan(&pool, &tampered, &bytes, &sha, None);
         assert!(matches!(
             result,
             Err(ThothError::MigrationBackfillManifestHashMismatch)
@@ -2483,115 +2307,26 @@ mod tests {
     // ---------------------------------------------------------------------
 
     #[test]
-    fn migration_backfill_creates_no_job_with_switch_off_or_on() {
-        for switch in [DistributionJobCreation::Off, DistributionJobCreation::On] {
-            let (_guard, pool) = setup_test_db();
-            let publisher = create_publisher(&pool);
-            set_state(&pool, publisher.publisher_id, ThothPackage::Oasis, &[]);
-            // ZENODO is an AUTOMATIC_PUSH destination: a SUPERUSER_API activation
-            // would qualify for a job. MIGRATION_BACKFILL must not create one.
-            let manifest = write_manifest(&manifest_value(&[(
-                publisher.publisher_id,
-                "OBELISK",
-                &["ZENODO"],
-            )]));
-            let (outcome, bytes) = run_dry_run(&pool, &manifest);
-            let sha = outcome.plan_sha256.clone();
-            apply_plan(&pool, &manifest, &bytes, &sha, switch, None).unwrap();
-            assert_eq!(
-                table_count(&pool, "SELECT count(*) AS count FROM distribution_job"),
-                0
-            );
-            assert_eq!(
-                table_count(
-                    &pool,
-                    "SELECT count(*) AS count FROM distribution_job_target"
-                ),
-                0
-            );
-            assert_eq!(
-                table_count(
-                    &pool,
-                    "SELECT count(*) AS count FROM distribution_job_attempt"
-                ),
-                0
-            );
-        }
-    }
-
-    #[test]
-    fn production_preflight_passes_only_when_off_and_empty() {
-        let (_guard, pool) = setup_test_db();
-        // OFF + empty job state passes.
-        production_job_state_preflight(&pool, DistributionJobCreation::Off)
-            .expect("clean preflight");
-        // Switch ON is refused.
-        assert!(matches!(
-            production_job_state_preflight(&pool, DistributionJobCreation::On),
-            Err(ThothError::MigrationBackfillProductionPrecondition(_))
-        ));
-    }
-
-    #[test]
-    fn production_preflight_rejects_nonzero_job_target_and_attempt() {
+    fn migration_backfill_commits_an_automatic_push_activation() {
         let (_guard, pool) = setup_test_db();
         let publisher = create_publisher(&pool);
-        let activation = Uuid::new_v4();
-        // The stored deduplication key must satisfy the database formula check.
-        let dedup_key = format!(
-            "PUBLISHER_BACK_CATALOGUE:{}:{activation}",
-            publisher.publisher_id
+        set_state(&pool, publisher.publisher_id, ThothPackage::Oasis, &[]);
+        // ZENODO is an AUTOMATIC_PUSH destination: a SUPERUSER_API activation
+        // fails closed. MIGRATION_BACKFILL is job-free by design and commits.
+        let manifest = write_manifest(&manifest_value(&[(
+            publisher.publisher_id,
+            "OBELISK",
+            &["ZENODO"],
+        )]));
+        let (outcome, bytes) = run_dry_run(&pool, &manifest);
+        let sha = outcome.plan_sha256.clone();
+        let applied = apply_plan(&pool, &manifest, &bytes, &sha, None).unwrap();
+        assert_eq!(applied.written, 1);
+        assert_eq!(
+            enabled_now(&pool, publisher.publisher_id),
+            vec![DistributionPlatform::Zenodo]
         );
-        {
-            let mut connection = pool.get().unwrap();
-            sql_query(format!(
-                "INSERT INTO distribution_job (kind, publisher_id, activation_id, deduplication_key) \
-                 VALUES ('PUBLISHER_BACK_CATALOGUE', '{}', '{activation}', '{dedup_key}')",
-                publisher.publisher_id
-            ))
-            .execute(&mut connection)
-            .unwrap();
-        }
-        let job_id = table_count(&pool, "SELECT count(*) AS count FROM distribution_job");
-        assert_eq!(job_id, 1);
-        let job_uuid: String = {
-            #[derive(diesel::QueryableByName)]
-            struct Row {
-                #[diesel(sql_type = diesel::sql_types::Text)]
-                id: String,
-            }
-            let mut connection = pool.get().unwrap();
-            let rows: Vec<Row> = diesel::sql_query(
-                "SELECT distribution_job_id::text AS id FROM distribution_job LIMIT 1",
-            )
-            .load(&mut connection)
-            .unwrap();
-            rows[0].id.clone()
-        };
-        {
-            let mut connection = pool.get().unwrap();
-            sql_query(format!(
-                "INSERT INTO distribution_job_target (distribution_job_id, platform) \
-                 VALUES ('{job_uuid}', 'ZENODO')"
-            ))
-            .execute(&mut connection)
-            .unwrap();
-            sql_query(format!(
-                "INSERT INTO distribution_job_attempt \
-                 (distribution_job_id, attempt_number, claim_token, claimed_by) \
-                 VALUES ('{job_uuid}', 1, gen_random_uuid(), 'worker')"
-            ))
-            .execute(&mut connection)
-            .unwrap();
-        }
-        // Even with the switch OFF, any non-empty job state is refused, and the
-        // message reflects all three table counts.
-        let error = production_job_state_preflight(&pool, DistributionJobCreation::Off)
-            .expect_err("nonempty job state must be refused");
-        let message = error.to_string();
-        assert!(message.contains("jobs=1"), "{message}");
-        assert!(message.contains("targets=1"), "{message}");
-        assert!(message.contains("attempts=1"), "{message}");
+        assert_eq!(mig_history(&pool, publisher.publisher_id).len(), 1);
     }
 
     // ---------------------------------------------------------------------
@@ -2655,15 +2390,8 @@ mod tests {
         }
         // Envelope 5 >= new current count 4: apply still succeeds (the reviewed
         // configuration state and token are unchanged).
-        let applied = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            Some(5),
-        )
-        .expect("within-envelope apply succeeds despite work drift");
+        let applied = apply_plan(&pool, &manifest, &bytes, &sha, Some(5))
+            .expect("within-envelope apply succeeds despite work drift");
         assert_eq!(applied.written, 1);
         assert_eq!(package_now(&pool, publisher_id), ThothPackage::Obelisk);
     }
@@ -2685,14 +2413,7 @@ mod tests {
         for _ in 0..4 {
             create_work(&pool, &imprint);
         }
-        let stopped = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            Some(4),
-        );
+        let stopped = apply_plan(&pool, &manifest, &bytes, &sha, Some(4));
         assert!(matches!(
             stopped,
             Err(ThothError::MigrationBackfillLockEnvelopeExceeded(_))
@@ -2718,14 +2439,7 @@ mod tests {
         let sha = outcome.plan_sha256.clone();
 
         // Over-envelope (envelope 2 < 3 works) stops before any write.
-        let stopped = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            Some(2),
-        );
+        let stopped = apply_plan(&pool, &manifest, &bytes, &sha, Some(2));
         assert!(matches!(
             stopped,
             Err(ThothError::MigrationBackfillLockEnvelopeExceeded(_))
@@ -2733,15 +2447,7 @@ mod tests {
         assert!(mig_history(&pool, publisher.publisher_id).is_empty());
 
         // Within-envelope (envelope 3) applies.
-        let applied = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            Some(3),
-        )
-        .unwrap();
+        let applied = apply_plan(&pool, &manifest, &bytes, &sha, Some(3)).unwrap();
         assert_eq!(applied.written, 1);
     }
 
@@ -2884,7 +2590,7 @@ mod tests {
     }
 
     #[test]
-    fn production_apply_succeeds_only_off_empty_and_leaves_zero_jobs() {
+    fn production_apply_succeeds_with_unchanged_omissions() {
         let (_guard, pool) = setup_test_db();
         let publisher = create_publisher(&pool);
         set_state(&pool, publisher.publisher_id, ThothPackage::Oasis, &[]);
@@ -2901,122 +2607,12 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
         )
-        .expect("production apply succeeds under OFF + empty job state with unchanged omissions");
+        .expect("production apply succeeds with unchanged omissions");
         assert_eq!(applied.written, 1);
-        // The post-apply invariant held: job tables remain empty.
-        assert_eq!(
-            table_count(&pool, "SELECT count(*) AS count FROM distribution_job"),
-            0
-        );
-    }
-
-    #[test]
-    fn production_apply_rejects_switch_on_before_any_write() {
-        let (_guard, pool) = setup_test_db();
-        let publisher = create_publisher(&pool);
-        set_state(&pool, publisher.publisher_id, ThothPackage::Oasis, &[]);
-        let manifest = write_manifest(&manifest_value(&[(
-            publisher.publisher_id,
-            "OBELISK",
-            &["ZENODO"],
-        )]));
-        let (outcome, bytes, report_path, report_sha) = dry_run_artifacts(&pool, &manifest);
-        let sha = outcome.plan_sha256.clone();
-        // The job-state preflight runs before the reviewed-report check, so a
-        // valid report is supplied but the switch-ON precondition stops first.
-        let result = apply_production(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::On,
-            10,
-            &report_path,
-            &report_sha,
-        );
-        assert!(matches!(
-            result,
-            Err(ThothError::MigrationBackfillProductionPrecondition(_))
-        ));
-        assert!(mig_history(&pool, publisher.publisher_id).is_empty());
-    }
-
-    #[test]
-    fn production_apply_rejects_nonzero_job_state_before_any_write() {
-        let (_guard, pool) = setup_test_db();
-        let publisher = create_publisher(&pool);
-        set_state(&pool, publisher.publisher_id, ThothPackage::Oasis, &[]);
-        // A pre-existing job makes the strict production precondition fail.
-        let activation = Uuid::new_v4();
-        let dedup_key = format!(
-            "PUBLISHER_BACK_CATALOGUE:{}:{activation}",
-            publisher.publisher_id
-        );
-        {
-            let mut connection = pool.get().unwrap();
-            sql_query(format!(
-                "INSERT INTO distribution_job (kind, publisher_id, activation_id, deduplication_key) \
-                 VALUES ('PUBLISHER_BACK_CATALOGUE', '{}', '{activation}', '{dedup_key}')",
-                publisher.publisher_id
-            ))
-            .execute(&mut connection)
-            .unwrap();
-        }
-        let manifest = write_manifest(&manifest_value(&[(
-            publisher.publisher_id,
-            "OBELISK",
-            &["ZENODO"],
-        )]));
-        let (outcome, bytes, report_path, report_sha) = dry_run_artifacts(&pool, &manifest);
-        let sha = outcome.plan_sha256.clone();
-        let result = apply_production(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            10,
-            &report_path,
-            &report_sha,
-        );
-        assert!(matches!(
-            result,
-            Err(ThothError::MigrationBackfillProductionPrecondition(_))
-        ));
-        assert!(mig_history(&pool, publisher.publisher_id).is_empty());
-    }
-
-    #[test]
-    fn post_apply_job_invariant_detects_a_nonzero_job_table() {
-        // The end-of-invocation invariant fails closed if a job row exists, and
-        // passes on an empty job state.
-        let (_guard, pool) = setup_test_db();
-        production_post_apply_job_invariant(&pool).expect("empty job state passes");
-        let publisher = create_publisher(&pool);
-        let activation = Uuid::new_v4();
-        let dedup_key = format!(
-            "PUBLISHER_BACK_CATALOGUE:{}:{activation}",
-            publisher.publisher_id
-        );
-        {
-            let mut connection = pool.get().unwrap();
-            sql_query(format!(
-                "INSERT INTO distribution_job (kind, publisher_id, activation_id, deduplication_key) \
-                 VALUES ('PUBLISHER_BACK_CATALOGUE', '{}', '{activation}', '{dedup_key}')",
-                publisher.publisher_id
-            ))
-            .execute(&mut connection)
-            .unwrap();
-        }
-        assert!(matches!(
-            production_post_apply_job_invariant(&pool),
-            Err(ThothError::MigrationBackfillProductionPrecondition(_))
-        ));
     }
 
     // ---------------------------------------------------------------------
@@ -3041,7 +2637,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
@@ -3080,7 +2675,6 @@ mod tests {
                 &manifest,
                 &bytes,
                 &sha,
-                DistributionJobCreation::Off,
                 10,
                 &report_path,
                 &report_sha,
@@ -3107,7 +2701,6 @@ mod tests {
                 &manifest,
                 &bytes,
                 &sha,
-                DistributionJobCreation::Off,
                 10,
                 &report_path,
                 &report_sha,
@@ -3132,15 +2725,7 @@ mod tests {
         let manifest = write_manifest(&manifest_value(&[(publisher_id, "OBELISK", &["ZENODO"])]));
         let (outcome, bytes) = run_dry_run(&pool, &manifest);
         let sha = outcome.plan_sha256.clone();
-        let applied = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .unwrap();
+        let applied = apply_plan(&pool, &manifest, &bytes, &sha, None).unwrap();
         assert_eq!(applied.written, 1);
     }
 
@@ -3189,7 +2774,6 @@ mod tests {
         let context = ServiceConfigurationWriteContext {
             source: PublisherServiceConfigurationSource::MigrationBackfill,
             actor: &actor,
-            job_creation: DistributionJobCreation::Off,
         };
         replace_publisher_service_configuration(
             &pool,
@@ -3211,14 +2795,7 @@ mod tests {
 
         // Re-applying the SAME reviewed plan fails closed on B's drift and writes
         // nothing new. A is not double-written; B is not written.
-        let result = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        );
+        let result = apply_plan(&pool, &manifest, &bytes, &sha, None);
         assert!(matches!(result, Err(ThothError::MigrationBackfillDrift(_))));
         assert_eq!(
             mig_history(&pool, a.publisher_id).len(),
@@ -3300,8 +2877,6 @@ mod tests {
             manifest_path: &manifest,
             plan_out_path: &manifest,
             report_out_path: &report,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             dry_run(&pool, &request),
@@ -3313,8 +2888,6 @@ mod tests {
             manifest_path: &manifest,
             plan_out_path: &plan_out,
             report_out_path: &plan_out,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             dry_run(&pool, &request),
@@ -3350,7 +2923,6 @@ mod tests {
             mode: ApplyExecutionMode::Disposable {
                 max_works_per_publisher: None,
             },
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             apply(&pool, &request),
@@ -3366,7 +2938,6 @@ mod tests {
             mode: ApplyExecutionMode::Disposable {
                 max_works_per_publisher: None,
             },
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             apply(&pool, &request),
@@ -3382,7 +2953,6 @@ mod tests {
             mode: ApplyExecutionMode::Disposable {
                 max_works_per_publisher: None,
             },
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(matches!(
             apply(&pool, &request),
@@ -3412,8 +2982,6 @@ mod tests {
             manifest_path: &absolute,
             plan_out_path: &alias,
             report_out_path: &report,
-            run_production_preflight: false,
-            job_creation: DistributionJobCreation::Off,
         };
         assert!(
             matches!(
@@ -3430,8 +2998,6 @@ mod tests {
                 manifest_path: &absolute,
                 plan_out_path: &link,
                 report_out_path: &report,
-                run_production_preflight: false,
-                job_creation: DistributionJobCreation::Off,
             };
             assert!(
                 matches!(
@@ -3468,7 +3034,7 @@ mod tests {
     }
 
     /// A production apply that is expected to reach the reviewed-report check:
-    /// a fresh disposable DB (zero jobs), switch OFF, no licences, envelope large.
+    /// a fresh disposable DB, no licences, envelope large.
     fn setup_reachable_production(pool: &PgPool) -> (Uuid, std::path::PathBuf) {
         let publisher = create_publisher(pool);
         set_state(pool, publisher.publisher_id, ThothPackage::Oasis, &[]);
@@ -3492,7 +3058,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &"0".repeat(64),
@@ -3520,7 +3085,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &garbage_path,
             &garbage_sha,
@@ -3545,7 +3109,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &variant_path,
             &variant_sha,
@@ -3571,7 +3134,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &variant_path,
             &variant_sha,
@@ -3597,7 +3159,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &variant_path,
             &variant_sha,
@@ -3623,7 +3184,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
@@ -3663,7 +3223,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
@@ -3692,7 +3251,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &variant_path,
             &variant_sha,
@@ -3722,7 +3280,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
@@ -3763,7 +3320,6 @@ mod tests {
         let context = ServiceConfigurationWriteContext {
             source: PublisherServiceConfigurationSource::MigrationBackfill,
             actor: &actor,
-            job_creation: DistributionJobCreation::Off,
         };
         replace_publisher_service_configuration(
             &pool,
@@ -3786,7 +3342,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
@@ -3822,7 +3377,6 @@ mod tests {
         let context = ServiceConfigurationWriteContext {
             source: PublisherServiceConfigurationSource::MigrationBackfill,
             actor: &actor,
-            job_creation: DistributionJobCreation::Off,
         };
         replace_publisher_service_configuration(
             &pool,
@@ -3848,7 +3402,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,
@@ -3889,7 +3442,6 @@ mod tests {
                 reviewed_report_path,
                 expected_reviewed_report_sha256: expected_report_sha,
             },
-            job_creation: DistributionJobCreation::Off,
         }
     }
 
@@ -3995,15 +3547,8 @@ mod tests {
         // A new omission appears; disposable apply carries no reviewed report and
         // is deliberately not gated by the omission-evidence binding.
         let _newcomer = create_publisher(&pool);
-        let applied = apply_plan(
-            &pool,
-            &manifest,
-            &bytes,
-            &sha,
-            DistributionJobCreation::Off,
-            None,
-        )
-        .expect("disposable apply does not require reviewed-report evidence");
+        let applied = apply_plan(&pool, &manifest, &bytes, &sha, None)
+            .expect("disposable apply does not require reviewed-report evidence");
         assert_eq!(applied.written, 1);
         assert_eq!(package_now(&pool, publisher_id), ThothPackage::Obelisk);
     }
@@ -4030,7 +3575,6 @@ mod tests {
             &manifest,
             &bytes,
             &sha,
-            DistributionJobCreation::Off,
             10,
             &report_path,
             &report_sha,

@@ -6,8 +6,8 @@ use thoth::{
         async_worker::{launch, WorkerArgs},
         graphql::MutationGuardMode,
         model::{
-            distribution_job::DistributionJobCreation, metric_citation::MetricCitationsServing,
-            metric_dashboard::MetricMonthServing, metric_widget::MetricWidgetSwitch,
+            metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
+            metric_widget::MetricWidgetSwitch,
         },
     },
     api_server,
@@ -32,7 +32,6 @@ lazy_static! {
                 .arg(arguments::key())
                 .arg(arguments::zitadel_url())
                 .arg(arguments::mutation_guard_mode())
-                .arg(arguments::distribution_job_creation())
                 .arg(arguments::metric_widget())
                 .arg(arguments::metric_month_serving())
                 .arg(arguments::metric_citations_serving())
@@ -87,27 +86,6 @@ pub(crate) fn mutation_guard_mode(arguments: &ArgMatches) -> ThothResult<Mutatio
         .map(String::as_str)
         .unwrap_or("OFF")
         .parse::<MutationGuardMode>()
-        .map_err(ThothError::InternalError)
-}
-
-/// Resolve the effective automatic distribution-job creation setting from parsed
-/// arguments.
-///
-/// This is the single accessor every command path uses, so a command that
-/// dispatches here must register [`arguments::distribution_job_creation`]. Both
-/// `start graphql-api` and `init` do.
-///
-/// Defaults to `OFF`; `clap`'s `value_parser` has already restricted the string
-/// to the two accepted values, so an invalid value fails during parsing rather
-/// than reaching this function.
-pub(crate) fn distribution_job_creation(
-    arguments: &ArgMatches,
-) -> ThothResult<DistributionJobCreation> {
-    arguments
-        .get_one::<String>("distribution-job-creation")
-        .map(String::as_str)
-        .unwrap_or("OFF")
-        .parse::<DistributionJobCreation>()
         .map_err(ThothError::InternalError)
 }
 
@@ -176,7 +154,6 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
         .unwrap()
         .to_owned();
     let mutation_guard_mode = mutation_guard_mode(arguments)?;
-    let distribution_job_creation = distribution_job_creation(arguments)?;
     let metric_widget = metric_widget(arguments)?;
     let metric_month_serving = metric_month_serving(arguments)?;
     let metric_citations_serving = metric_citations_serving(arguments)?;
@@ -192,7 +169,6 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
         private_key,
         zitadel_url,
         mutation_guard_mode,
-        distribution_job_creation,
         metric_widget,
         metric_month_serving,
         metric_citations_serving,

@@ -20,8 +20,8 @@ use thoth_api::{
         create_schema, run_mutation_guard, Context, GraphQLRequest, MutationGuardMode, Schema,
     },
     model::{
-        distribution_job::DistributionJobCreation, metric_citation::MetricCitationsServing,
-        metric_dashboard::MetricMonthServing, metric_widget::MetricWidgetSwitch,
+        metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
+        metric_widget::MetricWidgetSwitch,
     },
     storage::{create_cloudfront_client, create_s3_client, CloudFrontClient, S3Client},
 };
@@ -101,7 +101,6 @@ async fn graphql(
     s3_client: Data<S3Client>,
     cloudfront_client: Data<CloudFrontClient>,
     guard_mode: Data<MutationGuardMode>,
-    distribution_job_creation: Data<DistributionJobCreation>,
     metric_widget: Data<MetricWidgetSwitch>,
     metric_month_serving: Data<MetricMonthServing>,
     metric_citations_serving: Data<MetricCitationsServing>,
@@ -110,12 +109,9 @@ async fn graphql(
     data: Json<GraphQLRequest>,
 ) -> Result<HttpResponse, Error> {
     let mode = *guard_mode.into_inner().as_ref();
-    // Unlike the guard mode, this value must reach the resolver: the
-    // configuration coordinator takes it as an explicit parameter and makes no
-    // ambient environment lookup of its own.
-    let job_creation = *distribution_job_creation.into_inner().as_ref();
-    // The public widget read's switch (`MET-WP4-WIDGET-01`) also reaches the
-    // resolver, through the request context; it is read once at start.
+    // Unlike the guard mode, the public widget read's switch
+    // (`MET-WP4-WIDGET-01`) reaches the resolver, through the request context;
+    // it is read once at start.
     let metric_widget = *metric_widget.into_inner().as_ref();
     // Whether both Metrics reads serve `MONTH` records (`MET-WP4-MONTH-01`),
     // read once at start like the widget switch.
@@ -147,7 +143,6 @@ async fn graphql(
                 user,
                 s3_client.into_inner(),
                 cloudfront_client.into_inner(),
-                job_creation,
             )
             .with_metric_widget(metric_widget)
             .with_metric_month_serving(metric_month_serving)
@@ -177,7 +172,6 @@ pub async fn start_server(
     private_key: String,
     zitadel_url: String,
     mutation_guard_mode: MutationGuardMode,
-    distribution_job_creation: DistributionJobCreation,
     metric_widget: MetricWidgetSwitch,
     metric_month_serving: MetricMonthServing,
     metric_citations_serving: MetricCitationsServing,
@@ -228,7 +222,6 @@ pub async fn start_server(
             .app_data(Data::new(cloudfront_client.clone()))
             .app_data(Data::new(Arc::new(create_schema())))
             .app_data(Data::new(mutation_guard_mode))
-            .app_data(Data::new(distribution_job_creation))
             .app_data(Data::new(metric_widget))
             .app_data(Data::new(metric_month_serving))
             .app_data(Data::new(metric_citations_serving))
@@ -303,10 +296,6 @@ mod tests {
                 .app_data(Data::new(cloudfront_client))
                 .app_data(Data::new(Arc::new(create_schema())))
                 .app_data(Data::new(mode))
-                // `BE-04`: the handler extracts this alongside the guard mode,
-                // and registers the merged default here so these tests keep
-                // exercising the production-default configuration.
-                .app_data(Data::new(DistributionJobCreation::default()))
                 // `MET-WP4-WIDGET-01`: the public widget read's switch, at its
                 // default `OFF`, so no widget request here reaches the database.
                 .app_data(Data::new(MetricWidgetSwitch::default()))

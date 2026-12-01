@@ -16,14 +16,12 @@ pub(crate) enum Role {
     PublisherUser,
     WorkLifecycle,
     CdnWrite,
-    /// The `BE-04`/`DIS-02` durable distribution worker
+    /// The `DIS-02` durable distribution worker
     /// ([ADR-0008](../../docs/engineering/decisions/ADR-0008-machine-roles-and-durable-job-primitives.md)
     /// section 3.2).
     ///
     /// This is a **Publisher-Services-specific** machine role, not a generic
-    /// service role. It permits exactly the three `BE-04` operations
-    /// (`claimDistributionJobs`, `completeDistributionJob` and
-    /// `failDistributionJob`) and, since `THOTH-ASYNC-01-ENGINE-01B`, the async
+    /// service role. Since `THOTH-ASYNC-01-ENGINE-01B` it permits the async
     /// job executor operations (`claimAsyncJobs`, `renewAsyncJobLease`,
     /// `markAsyncJobEffectStarted`, `markAsyncJobEffectConfirmed`,
     /// `waitAsyncJob`, `completeAsyncJob`, `failAsyncJob`, `releaseAsyncJob`,
@@ -313,9 +311,8 @@ pub(crate) trait PolicyContext {
     /// role.
     ///
     /// This is the one explicit guard for the role's permitted operations: the
-    /// three `BE-04` worker operations and the async job executor operations
-    /// of `THOTH-ASYNC-01-ENGINE-01B`, whose engine then admits only kinds of
-    /// the `Dissemination` domain. It mirrors [`Self::require_superuser`] in
+    /// async job executor operations of `THOTH-ASYNC-01-ENGINE-01B`, whose
+    /// engine then admits only kinds of the `Dissemination` domain. It mirrors [`Self::require_superuser`] in
     /// shape and in nothing else: `SUPERUSER` does **not** satisfy it, and this
     /// guard confers no publisher scope, no administrative authority and no
     /// capability of any other role. A principal that must genuinely act as
