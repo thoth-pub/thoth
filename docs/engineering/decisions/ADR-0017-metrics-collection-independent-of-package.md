@@ -104,7 +104,7 @@ These are conditions on enabling an account and on deploying the mapping change 
 
 ### 4.7 Existing accounts: the mapping change is gated
 
-Every existing publisher defaults to `OASIS`, and source accounts may already be enabled for some of them (for example on a shared platform source) and be refused today only by the package check. Deploying the mapping would make every such account claimable at once. So the follow-on stage must not be deployed until a read-only check (enabled source accounts joined to their publisher's package, counts and codes only) lists every enabled account of an `OASIS` publisher and each one either is disabled first or has the CTO's recorded go under section 4.4. The check's result is recorded on the owning issue before deployment.
+Every existing publisher defaults to `OASIS`, and source accounts may already be enabled for some of them (for example on a shared platform source) and be refused today only by the package check. Deploying the mapping would make every such account claimable at once. So the follow-on stage must not be deployed until a read-only check (enabled source accounts joined to their publisher's package, counts and codes only) lists every enabled account of an `OASIS` publisher and each one either is disabled first or has the CTO's recorded go under section 4.4 and the section 4.5 records. The check's result is recorded on the owning issue before deployment.
 
 ### 4.6 Downgrade
 
@@ -161,7 +161,7 @@ Operations (not repository work): the read-only census, per-platform provisionin
 
 ## 8. Migration, rollout and rollback
 
-Migration: none. The mapping is code-derived and no schema or data changes. Existing `OASIS` publishers gain the capability on deploy of the follow-on stage, and nothing is collected for them until accounts are enabled.
+Migration: none. The mapping is code-derived and no schema or data changes. Existing `OASIS` publishers gain the capability on deploy of the follow-on stage, and nothing is collected for them until accounts are enabled; because some accounts may already be enabled, the stage is not deployed before section 4.7's check.
 
 Rollout: this ADR is documentation only and has no runtime effect. The follow-on stage rolls out as a normal release. Each platform's collection starts only by section 4.4's go.
 
