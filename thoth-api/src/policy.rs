@@ -317,7 +317,7 @@ pub(crate) trait PolicyContext {
     /// guard confers no publisher scope, no administrative authority and no
     /// capability of any other role. A principal that must genuinely act as
     /// both is granted both roles explicitly, and may then exercise exactly the
-    /// operations each is independently allowed — which is a `BE-04` matrix
+    /// operations each is independently allowed — which is a per-operation
     /// decision and not a general role-composition rule.
     ///
     /// # Errors

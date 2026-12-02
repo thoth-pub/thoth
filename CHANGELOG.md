@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Removed
   - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Retire the unused legacy distribution-job API ([ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md)): the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations and their types, `PublisherServiceConfigurationSummary.latestBackCatalogueJob`, the `jobStatuses` and `withoutBackCatalogueJob` report arguments, and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting (a leftover environment variable is ignored; the `--distribution-job-creation` flag is now rejected). A superuser activation of an automatic-push destination still fails with `DISTRIBUTION_JOB_CREATION_DISABLED`; the three job tables stay until a later release
+  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Correct the `replacePublisherServiceConfiguration` description, which still said activation creates a distribution job, and note that the `--production` flag of `publisher-services dry-run` is now accepted and ignored
 
 ## [[1.16.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.16.0) - 2026-11-27
 ### Added

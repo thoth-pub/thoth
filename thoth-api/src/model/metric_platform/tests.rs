@@ -6,8 +6,8 @@
 //! the `MET-WP1-01` registry migration itself has been reverted** and then
 //! re-running every pending migration. Later repository migrations are
 //! deliberately tolerated: nothing here assumes the registry migration is
-//! the newest one, mirroring the durable `revert_through_be04` pattern in
-//! `distribution_job/tests.rs`. This bounded targeted revert is still
+//! the newest one, mirroring the durable revert-through-target pattern (formerly
+//! `revert_through_be04`, removed with the legacy job tests). This bounded targeted revert is still
 //! rollback behaviour the repository CLI's `cargo run migrate --revert`
 //! (`revert_all_migrations`) cannot evidence.
 
@@ -39,8 +39,8 @@ pub(crate) const MET_WP1_01_MIGRATION_VERSION: &str = "20260826";
 /// while it happens to be the newest applied migration; once any later
 /// repository migration exists, that call would silently revert the later
 /// migration instead. Reverting down to and including the target keeps the
-/// meaning under any migration order — the same durable pattern as
-/// `revert_through_be04` in `distribution_job/tests.rs` — and the caller's
+/// meaning under any migration order — the same durable pattern the
+/// removed legacy job tests used (`revert_through_be04`) — and the caller's
 /// subsequent `run_pending_migrations` re-applies everything in order. No
 /// future migration name is assumed or hard-coded.
 pub(crate) fn revert_through_registry_migration(connection: &mut PgConnection) {
