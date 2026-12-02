@@ -44,6 +44,23 @@ fn write_full_element_block<W: Write, F: Fn(&mut EventWriter<W>) -> ThothResult<
     w.write(event).map_err(|e| e.into())
 }
 
+/// Whether a character is allowed by the XML 1.0 `Char` production.
+fn is_xml_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
+/// Remove characters that are illegal in XML 1.0 (such as C0 control characters
+/// pasted into metadata), which would make the whole file unparseable.
+fn strip_illegal_xml_chars(xml: &str) -> String {
+    if xml.chars().all(is_xml_char) {
+        return xml.to_string();
+    }
+    xml.chars().filter(|c| is_xml_char(*c)).collect()
+}
+
 pub(crate) trait XmlSpecification {
     fn generate(&self, works: &[Work], doctype: Option<&str>) -> ThothResult<String> {
         let mut buffer = format!("{}{}", XML_DECLARATION, doctype.unwrap_or_default())
@@ -57,6 +74,7 @@ pub(crate) trait XmlSpecification {
             .map(|_| buffer)
             .and_then(|onix| {
                 String::from_utf8(onix)
+                    .map(|xml| strip_illegal_xml_chars(&xml))
                     .map_err(|_| ThothError::InternalError("Could not parse XML".to_string()))
             })
     }
@@ -140,3 +158,20 @@ mod marc21xml_thoth;
 pub(crate) use marc21xml_thoth::Marc21XmlThoth;
 mod onix21_proquest_ebrary;
 pub(crate) use onix21_proquest_ebrary::Onix21ProquestEbrary;
+
+#[cfg(test)]
+mod tests {
+    use super::strip_illegal_xml_chars;
+
+    #[test]
+    fn strips_control_characters_but_keeps_whitespace() {
+        let input = "<a>x\u{1e}y\u{0}z\u{b}\u{c}\u{1f}\u{fffe}\u{ffff}\tq\r\nw</a>";
+        assert_eq!(strip_illegal_xml_chars(input), "<a>xyz\tq\r\nw</a>");
+    }
+
+    #[test]
+    fn leaves_valid_text_unchanged() {
+        let input = "<a>Café — 日本語 😀 &amp; \u{fffd}</a>";
+        assert_eq!(strip_illegal_xml_chars(input), input);
+    }
+}
