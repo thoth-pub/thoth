@@ -397,7 +397,7 @@ impl MutationRoot {
     }
 
     #[graphql(
-        description = "Replace a publisher's complete desired service configuration under optimistic concurrency control. Superuser only. Newly activating an AUTOMATIC_PUSH destination fails with DISTRIBUTION_JOB_CREATION_DISABLED and rolls back in full, because automatic distribution is not available yet. No change creates a job, and this mutation performs no dissemination."
+        description = "Replace a publisher's complete desired service configuration under optimistic concurrency control. Superuser only. Newly activating an AUTOMATIC_PUSH destination is rejected and rolls back in full, because automatic distribution is not available yet. No change creates a job, and this mutation performs no dissemination."
     )]
     fn replace_publisher_service_configuration(
         context: &Context,
