@@ -1613,20 +1613,7 @@ fn the_migration_adds_exactly_its_schema_populates_exactly_and_rolls_back_only_w
 
     revert(&mut connection).expect("down.sql runs with no window or succession");
     let without = catalog(&mut connection);
-    // Objects of migrations that landed after this stage are reverted with it
-    // (see `revert`), so they appear in the difference too: skip them.
-    let later_migrations: BTreeSet<String> = [
-        "function work_bump_related_works_updated_at_with_relations()",
-        "trigger work set_related_works_updated_at_with_relations",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    let added: BTreeSet<String> = with
-        .difference(&without)
-        .filter(|line| !later_migrations.contains(*line))
-        .cloned()
-        .collect();
+    let added: BTreeSet<String> = with.difference(&without).cloned().collect();
     assert_eq!(added, migration_lines(), "exactly section 4.1's schema");
     assert!(without.is_subset(&with), "the migration removes nothing");
 

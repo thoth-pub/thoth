@@ -6,8 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Fixed
-  - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every XML export, so they no longer make a Crossref deposit fail
-  - [1101](https://github.com/thoth-pub/thoth/issues/1101) - A change to a work, such as a chapter's abstract, now also refreshes the export freshness (`updatedAtWithRelations`) of the works that embed it, so a book's cached exports and its Crossref deposit pick up chapter edits
+  - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
 ### Removed
   - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Retire the unused legacy distribution-job API ([ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md)): the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations and their types, `PublisherServiceConfigurationSummary.latestBackCatalogueJob`, the `jobStatuses` and `withoutBackCatalogueJob` report arguments, and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting (a leftover environment variable is ignored; the `--distribution-job-creation` flag is now rejected). A superuser activation of an automatic-push destination still fails with `DISTRIBUTION_JOB_CREATION_DISABLED`; the three job tables stay until a later release
 

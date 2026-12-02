@@ -54,9 +54,9 @@ fn is_xml_char(c: char) -> bool {
 
 /// Remove characters that are illegal in XML 1.0 (such as C0 control characters
 /// pasted into metadata), which would make the whole file unparseable.
-fn strip_illegal_xml_chars(xml: &str) -> String {
+fn strip_illegal_xml_chars(xml: String) -> String {
     if xml.chars().all(is_xml_char) {
-        return xml.to_string();
+        return xml;
     }
     xml.chars().filter(|c| is_xml_char(*c)).collect()
 }
@@ -74,7 +74,7 @@ pub(crate) trait XmlSpecification {
             .map(|_| buffer)
             .and_then(|onix| {
                 String::from_utf8(onix)
-                    .map(|xml| strip_illegal_xml_chars(&xml))
+                    .map(strip_illegal_xml_chars)
                     .map_err(|_| ThothError::InternalError("Could not parse XML".to_string()))
             })
     }
@@ -166,12 +166,15 @@ mod tests {
     #[test]
     fn strips_control_characters_but_keeps_whitespace() {
         let input = "<a>x\u{1e}y\u{0}z\u{b}\u{c}\u{1f}\u{fffe}\u{ffff}\tq\r\nw</a>";
-        assert_eq!(strip_illegal_xml_chars(input), "<a>xyz\tq\r\nw</a>");
+        assert_eq!(
+            strip_illegal_xml_chars(input.to_string()),
+            "<a>xyz\tq\r\nw</a>"
+        );
     }
 
     #[test]
     fn leaves_valid_text_unchanged() {
         let input = "<a>Café — 日本語 😀 &amp; \u{fffd}</a>";
-        assert_eq!(strip_illegal_xml_chars(input), input);
+        assert_eq!(strip_illegal_xml_chars(input.to_string()), input);
     }
 }
