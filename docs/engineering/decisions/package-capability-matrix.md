@@ -7,7 +7,7 @@ Approved by: Javi, CTO
 Approval date: 2026-07-28
 Approval PR: [#772](https://github.com/thoth-pub/thoth/pull/772)
 `METRICS_WIDGET` row of section 2: approved by Javi, CTO, on 2026-11-10 under `ADR-0014`; the 2026-07-28 approval and PR #772 do not cover that row's current text
-`OASIS` metrics-collection rules (the `OASIS` row of section 3, the `OASIS` paragraph of section 4, the last bullet of section 7, the matching test bullet of section 8 and the first checkbox of section 9): PROPOSED under `ADR-0017`, awaiting approval by the CTO; the 2026-07-28 approval and PR #772 do not cover their current text
+`OASIS` metrics-collection rules (the `OASIS` row of section 3, the `OASIS` paragraph of section 4, the last bullet of section 7, the matching test bullet of section 8 and the first checkbox of section 9): approved by Javi, CTO, on 2026-12-02 under `ADR-0017`; the 2026-07-28 approval and PR #772 do not cover their current text
 
 ## 1. Package order
 
@@ -199,11 +199,10 @@ It must also test:
 
 The CTO must explicitly confirm:
 
-- [ ] OASIS holds `METRICS_COLLECT` and no other capability, so collection is
+- [x] OASIS holds `METRICS_COLLECT` and no other capability, so collection is
   independent of package and collected data stays private (`ADR-0017`,
-  PROPOSED; this box is checked when the CTO approves `ADR-0017`). The
-  2026-07-28 approval of the previous wording, that OASIS has no
-  `METRICS_COLLECT` entitlement, is superseded by it.
+  approved 2026-12-02). The 2026-07-28 approval of the previous wording, that
+  OASIS has no `METRICS_COLLECT` entitlement, is superseded by it.
 - [x] OBELISK has `METRICS_COLLECT` but no metrics serving/import/export.
 - [x] OBELISK collection is configured, private and non-blocking for unrelated
   operations.

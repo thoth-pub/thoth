@@ -1,7 +1,9 @@
 # ADR-0017 - Metrics collection is independent of package
 
-Status: PROPOSED
+Status: APPROVED
 Date: 2026-12-02
+Approved by: Javi, CTO
+Approval date: 2026-12-02
 Decision owner: CTO
 Decision input: Javi, CTO, 2026-12-02 (recorded in the Sphinx collection thread): collect usage metrics for every publisher and platform where data exists, and approve letting `OASIS` publishers in.
 Programmes affected: Thoth Metrics (collection, Sphinx); Publisher Services (package capabilities)
@@ -175,4 +177,4 @@ Rollback of the decision requires a further superseding ADR. Rolling back the ma
 
 ## 10. Approval
 
-Status: PROPOSED. Approval is pending from Javi, CTO, the decision owner. Javi has approved collecting `OASIS` publishers and a read-only census (2026-12-02); this approves neither the exact text nor the mapping change. On approval, one bounded approval-state commit records `APPROVED`, the approver and the approval date in the ADR, and makes the matrix header, the section 9 checkbox and the register wording truthful. Repository authority follows only from independent exact-head review and merge into `develop`; the mapping stage may rely on this ADR only after that.
+Approved by Javi, CTO, on 2026-12-02, on pull request thoth-pub/thoth#1104. The approval covers this exact decision content and the `package-capability-matrix.md` edits for the `OASIS` metrics-collection rules, including the matrix's split-ownership record. Repository authority follows only from independent exact-head review and merge into `develop`; the mapping stage may rely on this ADR only after that, and section 4.7 and the section 4.5 conditions still apply before any `OASIS` account is enabled.
