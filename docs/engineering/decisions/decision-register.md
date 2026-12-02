@@ -2,7 +2,7 @@
 
 Status: ACTIVE
 Owner: CTO
-Last updated: 2026-11-27
+Last updated: 2026-12-02
 
 | ADR | Decision | Status | Programmes | Approval blocker |
 |---|---|---|---|---|

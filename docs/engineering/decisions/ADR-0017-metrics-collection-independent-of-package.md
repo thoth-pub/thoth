@@ -5,7 +5,7 @@ Date: 2026-12-02
 Decision owner: CTO
 Decision input: Javi, CTO, 2026-12-02 (recorded in the Sphinx collection thread): collect usage metrics for every publisher and platform where data exists, and approve letting `OASIS` publishers in.
 Programmes affected: Thoth Metrics (collection, Sphinx); Publisher Services (package capabilities)
-Repositories affected: `thoth` (documentation now; one mapping line and its tests in a separate stage); `thoth-sphinx` (no code change; operational provisioning only)
+Repositories affected: `thoth` (documentation now; one mapping line, its tests and one GraphQL description in a separate stage); `thoth-sphinx` (no code change; operational provisioning only); `thoth-app` and `metrics-dashboard` (no change expected; the follow-on stage records that `effectiveCapabilities` for `OASIS` changes from empty to `METRICS_COLLECT` and that neither consumer treats `METRICS_COLLECT` as a serving or subscription signal)
 Supersedes in part: `ADR-0001` section 4.2 (the `OASIS` row of the package mapping) and its statements that `OASIS` has no `METRICS_COLLECT` capability, and the `METRICS_COLLECT` row and `OASIS` rules of its normative appendix `package-capability-matrix.md` (section 3 `OASIS` row, the `OASIS` paragraph of section 4, the last bullet of section 7, the first checkbox of section 9, and the matching test bullet of section 8)
 Superseded by: None
 
@@ -23,7 +23,7 @@ That context has changed. Sphinx now collects from platforms (publisher websites
 
 - The package-to-capability mapping is code-derived (`thoth-api/src/model/publisher/mod.rs`, `OASIS_CAPABILITIES` is empty) and not stored.
 - `METRICS_COLLECT` is checked when a source account is claimed (the metric ingestion lifecycle), at ingest and at citation write, with a recheck at the final boundary, as `ADR-0001` and matrix section 7 require. A publisher on `OASIS` is refused at each of them.
-- Sphinx has no package gate of its own. It claims, and logs `nothing-claimed` when nothing is claimable.
+- Sphinx has no package gate of its own (a finding of the Sphinx collection thread; it is not verifiable from this repository). It claims through Thoth and logs `nothing-claimed` when Thoth offers nothing.
 - `OBELISK` already collects privately. Reading what was collected needs `METRICS_DASHBOARD` (`metricDashboard`, `metricCitations`) or `METRICS_WIDGET` (`metricWidget`), which `OBELISK` lacks.
 - So `OASIS` is the only package excluded. This also keeps out `OASIS` publishers whose titles sit on a platform that Thoth already collects (for example publishers with Google Books accounts).
 
@@ -47,9 +47,9 @@ No change. `OASIS` publishers have no history on upgrade, however long their tit
 
 ### Option B - Give `OASIS` `METRICS_COLLECT` (chosen)
 
-One mapping line, no migration, no new code, no API change beyond what `OBELISK` already has. The same checks and the same final-boundary rechecks apply. Serving stays gated by the other capabilities.
+One mapping line and its tests, no migration, no new code path. The only API-visible change is that `effectiveCapabilities` for an `OASIS` publisher reports `METRICS_COLLECT`, which it already does for `OBELISK`, and the description of the `OASIS` package value stops saying it has no capabilities. The same checks and the same final-boundary rechecks apply. Serving stays gated by the other capabilities.
 
-- After this, all four packages hold `METRICS_COLLECT`, so the capability no longer separates packages. It stays as the single code-level switch that a later package or a later decision could withhold, and as the check that fails closed if a mapping is ever changed. Section 5 records this.
+- After this, all four packages hold `METRICS_COLLECT`, so the capability no longer separates packages. It stays as the single code-level switch that a later decision could withhold again from a package, and as the check that fails closed if a mapping is ever changed. Section 5 records this.
 
 ### Option C - Remove the `METRICS_COLLECT` check from collection
 
@@ -100,7 +100,11 @@ The CTO decides, before the first `OASIS` account is enabled on a platform, and 
 2. database capacity for the added history (the production database was raised to 40 GiB on 2026-12-01);
 3. which dashboards list publishers, so that an `OASIS` publisher with collected data does not appear in a publisher list or filter it cannot read. This ADR requires that a publisher without a serving capability is never listed to others as having data. It does not decide each dashboard's list.
 
-These are conditions on enabling an account. They do not block merge of this ADR or of the mapping change.
+These are conditions on enabling an account and on deploying the mapping change (section 4.7). They do not block merge of this ADR.
+
+### 4.7 Existing accounts: the mapping change is gated
+
+Every existing publisher defaults to `OASIS`, and source accounts may already be enabled for some of them (for example on a shared platform source) and be refused today only by the package check. Deploying the mapping would make every such account claimable at once. So the follow-on stage must not be deployed until a read-only check (enabled source accounts joined to their publisher's package, counts and codes only) lists every enabled account of an `OASIS` publisher and each one either is disabled first or has the CTO's recorded go under section 4.4. The check's result is recorded on the owning issue before deployment.
 
 ### 4.6 Downgrade
 
@@ -129,12 +133,12 @@ Risks:
 ## 6. Invariants created by this decision
 
 1. Every package holds `METRICS_COLLECT`; collection is checked against the current package's capabilities and not against package names.
-2. A package that lacks a serving capability never has collected data served, listed or exported on that basis.
+2. A publisher whose package lacks a serving capability never has its collected data served, listed or exported, and `METRICS_COLLECT` is never read as a serving or subscription signal.
 3. A capability never creates a source account, enables a platform or activates a schedule.
-4. No source account is enabled for an `OASIS` publisher on a platform until the CTO's per-platform go and the section 4.5 records exist.
+4. No source account of an `OASIS` publisher is claimable on a platform until the CTO's per-platform go and the section 4.5 records exist; the mapping change is not deployed before section 4.7's check.
 5. A downgrade, to any package, retains canonical history; a downgrade never stops collection by itself.
 6. Collection for any publisher is non-blocking for unrelated operations, and missing data is never zero.
-7. Matrix section 5's final-boundary recheck of `METRICS_COLLECT` is unchanged.
+7. Matrix section 5's final-boundary recheck of `METRICS_COLLECT` is unchanged in the code. With every package granting it, a package change can no longer make it fail; it still fails closed for a mapping change, and the recheck's tests move to a test-only mapping or capability stub that withholds it (section 7).
 
 ## 7. Implementation impact
 
@@ -148,7 +152,10 @@ Follow-on, separately specified, reviewed and authorized (HIGH risk; waits until
 
 - `thoth-api/src/model/publisher/mod.rs`: `OASIS_CAPABILITIES` takes `MetricsCollect`;
 - tests of every package/capability pair, of the downgrade to `OASIS` (collection permitted, the other five denied) and of the final-boundary recheck;
-- the stale text in `docs/metrics/decisions.md` section 2, which copies the matrix, and the changelog.
+- the tests that use `OASIS` as the "no `METRICS_COLLECT`" fixture, which move to a test-only mapping or another stub (`publisher/tests.rs`, `service_configuration_tests.rs`, the metric ingestion lifecycle tests, `metric_ingestion/tests.rs`, `metric_citation/write_tests.rs`), and the `OASIS` package value's GraphQL description ("Default package, with no publisher-service capabilities");
+- the stale duplicate text: `docs/metrics/decisions.md` section 2, `docs/publisher-services/decisions.md`, and the `ADR-0001` lines that state the old rule (superseded in part by this ADR once approved: sections 4.2, 4.3, 5 and 7, the decision list and the test list), plus `docs/engineering/repository-map/contracts.md` and `control-gaps.md` if they repeat it;
+- the changelog entry;
+- section 4.7's pre-deploy check, before deployment.
 
 Operations (not repository work): the read-only census, per-platform provisioning and enabling, owned by the Sphinx collection thread and governed by section 4.4.
 
@@ -158,7 +165,7 @@ Migration: none. The mapping is code-derived and no schema or data changes. Exis
 
 Rollout: this ADR is documentation only and has no runtime effect. The follow-on stage rolls out as a normal release. Each platform's collection starts only by section 4.4's go.
 
-Rollback of the decision requires a further superseding ADR. Rolling back the mapping change in code withholds collection from `OASIS` again, at the next claim and at the final-boundary recheck; it deletes nothing, and retained history stays (`ADR-0001`).
+Rollback of the decision requires a further superseding ADR. Rolling back the mapping change in code withholds collection from `OASIS` again, at the next claim and at the final-boundary recheck; it deletes nothing, and data already collected stays (`ADR-0001`). It does not stop a claim already in flight before that recheck, which fails closed at it.
 
 ## 9. Validation
 
@@ -168,4 +175,4 @@ Rollback of the decision requires a further superseding ADR. Rolling back the ma
 
 ## 10. Approval
 
-Status: PROPOSED. Approval is pending from Javi, CTO, the decision owner. Javi has approved collecting `OASIS` publishers and a read-only census (2026-12-02); this approves neither the exact text nor the mapping change. On approval, one bounded approval-state commit records `APPROVED`, the approver and the approval date. Repository authority follows only from independent exact-head review and merge into `develop`; the mapping stage may rely on this ADR only after that.
+Status: PROPOSED. Approval is pending from Javi, CTO, the decision owner. Javi has approved collecting `OASIS` publishers and a read-only census (2026-12-02); this approves neither the exact text nor the mapping change. On approval, one bounded approval-state commit records `APPROVED`, the approver and the approval date in the ADR, and makes the matrix header, the section 9 checkbox and the register wording truthful. Repository authority follows only from independent exact-head review and merge into `develop`; the mapping stage may rely on this ADR only after that.
