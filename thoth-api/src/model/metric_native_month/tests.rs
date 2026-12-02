@@ -359,9 +359,9 @@ fn flag(value: bool) -> &'static str {
 fn actual(pool: &PgPool) -> Projection {
     let set = |statement: &str| lines(pool, statement).into_iter().collect();
     Projection {
-        months: set("SELECT concat_ws('|', work_id, platform_id, measure_id, month_start, coalesce(value::text, 'null'), live, requires_country_coverage, requires_institution_coverage, country_ambiguous, institution_ambiguous) AS line FROM metric_native_month"),
-        countries: set("SELECT concat_ws('|', work_id, platform_id, measure_id, month_start, country_code, value, requires_institution_coverage) AS line FROM metric_native_country_month"),
-        institutions: set("SELECT concat_ws('|', work_id, platform_id, measure_id, month_start, institution_id, value, requires_country_coverage) AS line FROM metric_native_institution_month"),
+        months: set("SELECT concat_ws('|', work_id, platform_id, measure_id, month_start, coalesce(value::text, 'null'), live, requires_country_coverage, requires_institution_coverage, country_ambiguous, institution_ambiguous, span_months) AS line FROM metric_native_month"),
+        countries: set("SELECT concat_ws('|', work_id, platform_id, measure_id, month_start, country_code, value, requires_institution_coverage, span_months) AS line FROM metric_native_country_month"),
+        institutions: set("SELECT concat_ws('|', work_id, platform_id, measure_id, month_start, institution_id, value, requires_country_coverage, span_months) AS line FROM metric_native_institution_month"),
         refusals: set("SELECT concat_ws('|', work_id, platform_id, measure_id, period_start, period_end, inconsistent) AS line FROM metric_native_refusal"),
     }
 }
@@ -421,18 +421,24 @@ fn records(pool: &PgPool) -> Vec<Record> {
 enum Kind {
     Withdrawn,
     ActiveReportingPeriod,
-    ServedMonth,
+    /// A `CURRENT` calendar `MONTH` (span 1) or `QUARTER` (span 3).
+    Served(u32),
     Inconsistent,
 }
 
 fn kind(record: &Record) -> Kind {
-    let calendar = record.start.day() == 1 && record.start + Months::new(1) == record.end;
+    let month = record.start.day() == 1 && record.start + Months::new(1) == record.end;
+    let quarter = record.start.day() == 1
+        && record.start.month() % 3 == 1
+        && record.start + Months::new(3) == record.end;
     if record.status == "RETRACTED" && record.currents == 0 {
         Kind::Withdrawn
     } else if record.grain == "REPORTING_PERIOD" && record.status == "CURRENT" {
         Kind::ActiveReportingPeriod
-    } else if record.grain == "MONTH" && record.status == "CURRENT" && calendar {
-        Kind::ServedMonth
+    } else if record.grain == "MONTH" && record.status == "CURRENT" && month {
+        Kind::Served(1)
+    } else if record.grain == "QUARTER" && record.status == "CURRENT" && quarter {
+        Kind::Served(3)
     } else {
         Kind::Inconsistent
     }
@@ -458,20 +464,59 @@ fn least_bearing(masks: &BTreeSet<u8>, bit: u8) -> (Option<u8>, bool) {
 
 fn oracle(pool: &PgPool) -> Projection {
     let records = records(pool);
+    // The served periods of each (work, platform, measure), with their spans.
+    // A start is conflicted when it holds two spans, or when a served period
+    // of another start overlaps one of its periods: both sides of an overlap
+    // are conflicted (MET-QUARTER-01's symmetric rule), and a conflicted
+    // start's records are refused, never served.
+    let mut served: BTreeMap<[String; 3], Vec<(NaiveDate, NaiveDate, u32)>> = BTreeMap::new();
+    for record in &records {
+        if let Kind::Served(span) = kind(record) {
+            served
+                .entry(record.key.clone())
+                .or_default()
+                .push((record.start, record.end, span));
+        }
+    }
+    let conflicted = |record: &Record, span: u32| {
+        served.get(&record.key).is_some_and(|others| {
+            others.iter().any(|(start, end, other)| {
+                (*start == record.start && *other != span)
+                    || (*start != record.start && *start < record.end && *end > record.start)
+            })
+        })
+    };
+    // A start is conflicted if any served record at it is.
+    let mut conflicted_starts: BTreeSet<([String; 3], NaiveDate)> = BTreeSet::new();
+    for record in &records {
+        if let Kind::Served(span) = kind(record) {
+            if conflicted(record, span) {
+                conflicted_starts.insert((record.key.clone(), record.start));
+            }
+        }
+    }
     let mut cells: BTreeMap<(String, String, String, NaiveDate), Vec<&Record>> = BTreeMap::new();
+    let mut spans: BTreeMap<(String, String, String, NaiveDate), u32> = BTreeMap::new();
     let mut refusals: BTreeMap<String, bool> = BTreeMap::new();
     for record in &records {
-        match kind(record) {
+        let kind = match kind(record) {
+            Kind::Served(_) if conflicted_starts.contains(&(record.key.clone(), record.start)) => {
+                Kind::Inconsistent
+            }
+            other => other,
+        };
+        match kind {
             Kind::Withdrawn => {}
-            Kind::ServedMonth => cells
-                .entry((
+            Kind::Served(span) => {
+                let cell = (
                     record.key[0].clone(),
                     record.key[1].clone(),
                     record.key[2].clone(),
                     record.start,
-                ))
-                .or_default()
-                .push(record),
+                );
+                spans.insert(cell.clone(), span);
+                cells.entry(cell).or_default().push(record);
+            }
             other => {
                 let line = format!(
                     "{}|{}|{}|{}|{}",
@@ -507,8 +552,9 @@ fn oracle(pool: &PgPool) -> Projection {
         });
         let (country, country_ambiguous) = least_bearing(&masks, 2);
         let (institution, institution_ambiguous) = least_bearing(&masks, 1);
+        let span = spans[&(work.clone(), platform.clone(), measure.clone(), month)];
         projection.months.insert(format!(
-            "{head}|{}|{}|{}|{}|{}|{}",
+            "{head}|{}|{}|{}|{}|{}|{}|{span}",
             value.map_or("null".to_string(), |v| v.to_string()),
             flag(cell.iter().any(|record| record.value != 0)),
             flag(total.is_some_and(|mask| mask & 2 != 0)),
@@ -522,9 +568,10 @@ fn oracle(pool: &PgPool) -> Projection {
                 *sums.entry(record.country.as_str()).or_default() += record.value;
             }
             for (code, sum) in sums {
-                projection
-                    .countries
-                    .insert(format!("{head}|{code}|{sum}|{}", flag(mask & 1 != 0)));
+                projection.countries.insert(format!(
+                    "{head}|{code}|{sum}|{}|{span}",
+                    flag(mask & 1 != 0)
+                ));
             }
         }
         if let Some(mask) = institution {
@@ -535,7 +582,7 @@ fn oracle(pool: &PgPool) -> Projection {
             for (id, sum) in sums {
                 projection
                     .institutions
-                    .insert(format!("{head}|{id}|{sum}|{}", flag(mask & 2 != 0)));
+                    .insert(format!("{head}|{id}|{sum}|{}|{span}", flag(mask & 2 != 0)));
             }
         }
     }
@@ -679,6 +726,31 @@ fn repair(pool: &PgPool, publisher: Uuid) -> super::MetricNativeMonthRecomputeRe
     recompute_metric_native_months(pool, publisher).expect("the repair succeeds")
 }
 
+/// Both fixture measures list `MONTH` (`quarter` false) or `QUARTER` (true),
+/// set directly because the registry guard forbids a change while a record of
+/// the other grain exists; `title_sessions` keeps `DAY`.
+fn step_grains(fx: &Fx, quarter: bool) {
+    let grain = if quarter { "QUARTER" } else { "MONTH" };
+    for (measure, grains) in [
+        (
+            fx.title_sessions,
+            format!("'DAY','{grain}','REPORTING_PERIOD'"),
+        ),
+        (
+            measure_id(fx, "net_units"),
+            format!("'{grain}','REPORTING_PERIOD'"),
+        ),
+    ] {
+        exec(
+            &fx.pool,
+            &format!(
+                "UPDATE metric_platform_measure SET supported_grains = ARRAY[{grains}]::metric_reporting_grain[] \
+                  WHERE measure_id = '{measure}'"
+            ),
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // T15: projection exactness
 // ---------------------------------------------------------------------------
@@ -704,19 +776,37 @@ fn the_projection_equals_the_oracle_after_every_request_and_v_native_finds_every
         month_obs(2, false, april, 3, 5),
         month_obs(0, true, april, 5, 2),
         month_obs(0, true, april, 3, -2),
+        // A negative served month, clear of every plan window below.
+        month_obs(1, true, date(2026, 8, 1), 0, -3),
     ];
     assert!(fx.ingest("designed", false, &designed).is_some());
     check(&fx, "designed");
 
     let mut generator = Generator(0x4d45_545f_4d4f_4e54);
     let months = [date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)];
+    // MET-QUARTER-01: a step is a quarter step or a month step (the registry
+    // lists one native grain per pair). 2026-Q1 overlaps every random month;
+    // 2025-Q4 overlaps none of them.
+    let quarters = [date(2026, 1, 1), date(2025, 10, 1)];
+    let mut quarter_mode = false;
     let mut history: Vec<Obs> = Vec::new();
-    for step in 0..90 {
+    for step in 0..120 {
         let account_b = generator.below(6) == 0;
+        let quarter_step = generator.below(4) == 0;
+        if quarter_step != quarter_mode {
+            step_grains(&fx, quarter_step);
+            quarter_mode = quarter_step;
+        }
         let mut batch = Vec::new();
         for _ in 0..1 + generator.below(4) {
-            let obs = if !history.is_empty() && generator.below(3) == 0 {
-                let mut again = history[generator.below(history.len() as u64) as usize];
+            let again = (!history.is_empty() && generator.below(3) == 0)
+                .then(|| history[generator.below(history.len() as u64) as usize])
+                .filter(|obs| match obs.grain {
+                    MetricReportingGrain::Month => !quarter_step,
+                    MetricReportingGrain::Quarter => quarter_step,
+                    _ => true,
+                });
+            let obs = if let Some(mut again) = again {
                 match generator.below(4) {
                     0 => {}
                     1 => again.value += 1 + generator.below(3) as i64,
@@ -728,7 +818,12 @@ fn the_projection_equals_the_oracle_after_every_request_and_v_native_finds_every
                 }
                 again
             } else {
-                let start = months[generator.below(3) as usize];
+                let start = if quarter_step {
+                    quarters[generator.below(2) as usize]
+                } else {
+                    months[generator.below(3) as usize]
+                };
+                let span = if quarter_step { 3 } else { 1 };
                 let reporting_period = generator.below(8) == 0;
                 let net = generator.below(2) == 0;
                 Obs {
@@ -738,10 +833,12 @@ fn the_projection_equals_the_oracle_after_every_request_and_v_native_finds_every
                     end: if reporting_period {
                         start + Days::new(10 + generator.below(50))
                     } else {
-                        start + Months::new(1)
+                        start + Months::new(span)
                     },
                     grain: if reporting_period {
                         MetricReportingGrain::ReportingPeriod
+                    } else if quarter_step {
+                        MetricReportingGrain::Quarter
                     } else {
                         MetricReportingGrain::Month
                     },
@@ -806,6 +903,22 @@ fn the_projection_equals_the_oracle_after_every_request_and_v_native_finds_every
         if fields[9] == "t" {
             bump("institution-ambiguous cell");
         }
+        if fields[10] == "3" {
+            bump("served quarter");
+        }
+    }
+    for line in &expected.refusals {
+        let fields: Vec<&str> = line.split('|').collect();
+        let (start, end) = (
+            NaiveDate::parse_from_str(fields[3], "%Y-%m-%d").expect("a date"),
+            NaiveDate::parse_from_str(fields[4], "%Y-%m-%d").expect("a date"),
+        );
+        if fields[5] == "t" && start + Months::new(3) == end {
+            bump("refused quarter");
+        }
+        if fields[5] == "t" && start + Months::new(1) == end {
+            bump("refused month");
+        }
     }
     for name in [
         "winner",
@@ -819,6 +932,9 @@ fn the_projection_equals_the_oracle_after_every_request_and_v_native_finds_every
         "negative month",
         "country-ambiguous cell",
         "institution-ambiguous cell",
+        "served quarter",
+        "refused quarter",
+        "refused month",
     ] {
         assert!(
             counters.get(name).copied().unwrap_or(0) > 0,
@@ -3745,4 +3861,681 @@ fn the_widget_keeps_a_pair_whose_only_data_is_a_quarter_starting_before_the_rang
             .collect::<Vec<_>>(),
         vec![known("9"), known("0")]
     );
+}
+
+// ---------------------------------------------------------------------------
+// MET-QUARTER-01 follow-up (thoth#1092): edge cases of quarters
+// ---------------------------------------------------------------------------
+
+/// A widget read of the fixture work `work` under `serving`.
+fn native_widget_serving(
+    fx: &Fx,
+    work: usize,
+    (start, end): (Option<NaiveDate>, NaiveDate),
+    grain: MetricWidgetGrain,
+    serving: MetricMonthServing,
+) -> Result<MetricWidget, MetricWidgetError> {
+    let doi = fx.dois[work]
+        .trim_start_matches("https://doi.org/")
+        .to_string();
+    metric_widget_with_month_serving(
+        &fx.pool,
+        MetricWidgetSwitch::On,
+        serving,
+        &AtomicUsize::new(0),
+        &MetricWidgetInput {
+            doi: Doi(doi),
+            chapter_dois: None,
+            start_date: start,
+            end_date: end,
+            timeline_grain: Some(grain),
+        },
+    )
+}
+
+/// `net_units` reported by day or by quarter, whichever the test lists.
+fn net_units_day_and_quarter(fx: &Fx) {
+    net_units_grains(fx, "'DAY','QUARTER','REPORTING_PERIOD'");
+}
+
+/// The values of one measure's buckets, and its range total.
+fn measure_values(
+    dashboard: &MetricDashboard,
+    measure: Uuid,
+) -> (Option<String>, Vec<Option<String>>) {
+    (
+        dashboard
+            .totals
+            .iter()
+            .find(|total| total.measure_id == measure)
+            .and_then(|total| total.value)
+            .map(|value| value.to_string()),
+        dashboard
+            .timeline
+            .iter()
+            .filter(|bucket| bucket.measure_id == measure)
+            .map(|bucket| bucket.value.map(|value| value.to_string()))
+            .collect(),
+    )
+}
+
+/// `OFF` reads a quarter as it reads a month: the `CURRENT` form is
+/// refused as an unsupported source grain; the contradictory-pointer form
+/// fails as `Unavailable` (an internal error) under `OFF` and `ON`; and the
+/// widget under `OFF` answers `Ok` without the pair of a work whose only data
+/// is a quarter, exactly as it does for a work whose only data is a month.
+#[test]
+fn under_off_a_quarter_is_read_as_a_month_is() {
+    let (_guard, fx) = setup();
+    let (start, end) = (date(2026, 1, 1), date(2026, 7, 1));
+    entitle_and_cover(&fx, start, end);
+    let net_units = measure_id(&fx, "net_units");
+    let request = |grain| {
+        native_request(
+            &fx,
+            &[],
+            &[net_units],
+            (Some(start), end),
+            grain,
+            (false, false),
+        )
+    };
+    // Work 1 holds only a month, work 0 only a quarter.
+    net_units_grains(&fx, "'MONTH','REPORTING_PERIOD'");
+    fx.ingest(
+        "month",
+        false,
+        &[month_obs(1, true, date(2026, 2, 1), 0, 5)],
+    )
+    .expect("the month is ingested");
+    net_units_grains(&fx, "'QUARTER','REPORTING_PERIOD'");
+    let quarter = quarter_obs(0, start, 0, 9);
+    fx.ingest("quarter", false, &[quarter])
+        .expect("the quarter is ingested");
+    let has_pair = |widget: &MetricWidget| {
+        widget
+            .work
+            .timeline
+            .iter()
+            .any(|bucket| bucket.measure_id == net_units)
+    };
+    for (work, grain) in [
+        (0, MetricWidgetGrain::Quarter),
+        (0, MetricWidgetGrain::Month),
+        (1, MetricWidgetGrain::Month),
+    ] {
+        let on =
+            native_widget_serving(&fx, work, (Some(start), end), grain, MetricMonthServing::On)
+                .expect("an ON widget read");
+        assert!(has_pair(&on), "work {work} {grain:?}: served under ON");
+        let off = native_widget_serving(
+            &fx,
+            work,
+            (Some(start), end),
+            grain,
+            MetricMonthServing::Off,
+        )
+        .unwrap_or_else(|error| panic!("work {work} {grain:?}: {error:?}"));
+        assert!(
+            !has_pair(&off),
+            "work {work} {grain:?}: the quarter-only pair is left out under OFF, as a month-only one is"
+        );
+    }
+
+    // The dashboard refuses the CURRENT quarter under OFF, as it refuses a month.
+    assert_eq!(
+        metric_dashboard_with_month_serving(
+            &fx.pool,
+            &request(MetricTimelineGrain::Quarter),
+            MetricMonthServing::Off
+        ),
+        Err(MetricReadError::UnsupportedSourceGrain)
+    );
+    // A contradictory pointer on the quarter fails under both servings.
+    exec(
+        &fx.pool,
+        &format!(
+            "UPDATE metric_record_revision SET status = 'SUPERSEDED' \
+              WHERE record_revision_id = (SELECT current_revision_id FROM metric_record WHERE {})",
+            fx.record_where(&quarter)
+        ),
+    );
+    repair(&fx.pool, fx.publisher_id);
+    check(&fx, "a contradictory quarter pointer");
+    for serving in [MetricMonthServing::Off, MetricMonthServing::On] {
+        assert_eq!(
+            metric_dashboard_with_month_serving(
+                &fx.pool,
+                &request(MetricTimelineGrain::Quarter),
+                serving
+            ),
+            Err(MetricReadError::Unavailable),
+            "{serving:?}"
+        );
+    }
+}
+
+/// One work holds Q1, February and March (each month a different cell from
+/// the quarter's, so ingestion accepts all three): every one is refused. A
+/// retraction of February, once its key is recomputed, leaves the quarter
+/// refused while March still overlaps it; retracting March too and
+/// recomputing its key serves the quarter. At each step V-NATIVE reads 0 and
+/// the repair equals ingestion.
+#[test]
+fn a_retracted_month_clears_its_quarters_refusal_only_when_no_other_month_overlaps() {
+    let (_guard, fx) = setup();
+    let (q1, feb, mar) = (date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1));
+    net_units_grains(&fx, "'MONTH','REPORTING_PERIOD'");
+    let (february, march) = (month_obs(0, true, feb, 0, 5), month_obs(0, true, mar, 0, 4));
+    fx.ingest("months", false, &[february, march])
+        .expect("the months are ingested");
+    net_units_grains(&fx, "'QUARTER','REPORTING_PERIOD'");
+    let mut quarter = quarter_obs(0, q1, 2, 9);
+    quarter.country = 1;
+    fx.ingest("quarter", false, &[quarter])
+        .expect("the quarter is ingested");
+    let refusals = |fx: &Fx| {
+        lines(
+            &fx.pool,
+            "SELECT concat_ws('|', period_start, period_end, inconsistent) AS line \
+               FROM metric_native_refusal ORDER BY period_start",
+        )
+    };
+    assert!(spans(&fx.pool).is_empty(), "all three are refused");
+    assert_eq!(
+        refusals(&fx),
+        [
+            "2026-01-01|2026-04-01|t",
+            "2026-02-01|2026-03-01|t",
+            "2026-03-01|2026-04-01|t"
+        ]
+    );
+    check(&fx, "all three refused");
+
+    let recompute_key = |obs: &Obs| {
+        let keys: NativeMonthKeys = [NativeMonthKey {
+            work_id: fx.works[obs.work],
+            platform_id: fx.platform_id,
+            measure_id: measure_id(&fx, "net_units"),
+            period_start: obs.start,
+        }]
+        .into_iter()
+        .collect();
+        let mut connection = fx.pool.get().expect("a connection");
+        connection
+            .transaction(|connection| recompute(connection, &keys))
+            .expect("the recompute succeeds");
+    };
+    let retract = |obs: &Obs| {
+        exec(
+            &fx.pool,
+            &format!(
+                "UPDATE metric_record_revision SET status = 'RETRACTED' \
+                  WHERE record_revision_id = (SELECT current_revision_id FROM metric_record WHERE {})",
+                fx.record_where(obs)
+            ),
+        );
+    };
+
+    retract(&february);
+    recompute_key(&february);
+    assert!(
+        spans(&fx.pool).is_empty(),
+        "March still overlaps the quarter, so it stays refused: {:?}",
+        spans(&fx.pool)
+    );
+    assert_eq!(
+        refusals(&fx),
+        ["2026-01-01|2026-04-01|t", "2026-03-01|2026-04-01|t"],
+        "February's refusal is gone"
+    );
+    check(&fx, "February retracted");
+
+    retract(&march);
+    recompute_key(&march);
+    assert_eq!(spans(&fx.pool), ["2026-01-01|3|9"], "the quarter is served");
+    assert!(refusals(&fx).is_empty());
+    check(&fx, "March retracted too");
+}
+
+/// Both span-1 and span-3 data on populated tables: the quarter migrations
+/// revert and re-apply losslessly over month data, `down.sql` refuses over
+/// quarter data and leaves everything as it was, and the new CHECKs hold.
+#[test]
+fn the_quarter_migrations_revert_and_redo_on_populated_data_and_refuse_over_quarters() {
+    let (_guard, fx) = setup();
+    let pool = fx.pool.as_ref();
+    let mut connection = PgConnection::establish(&test_db_url()).expect("a connection");
+    let with = catalog(&mut connection);
+    let months: Vec<Obs> = (0..8_u8)
+        .flat_map(|mask| {
+            [
+                month_obs(
+                    usize::from(mask % 3),
+                    false,
+                    date(2026, 1, 1),
+                    mask,
+                    1 + i64::from(mask),
+                ),
+                month_obs(0, true, date(2026, 2, 1), mask, i64::from(mask) - 3),
+            ]
+        })
+        .collect();
+    assert!(fx.ingest("months", false, &months).is_some());
+    check(&fx, "month data");
+    let populated = actual(pool);
+    assert!(populated.months.iter().all(|line| line.ends_with("|1")));
+    let digest = |pool: &PgPool| {
+        // The tables without the span column, which the revert drops.
+        lines(
+            pool,
+            "SELECT md5(string_agg(concat_ws('|', work_id, platform_id, measure_id, month_start, \
+                    coalesce(value::text, 'null'), live), ',' ORDER BY work_id, platform_id, measure_id, month_start)) AS line \
+               FROM metric_native_month",
+        )
+        .remove(0)
+    };
+    let before = digest(pool);
+
+    revert_quarter(&mut connection).expect("down.sql runs over span-1 data");
+    let without = catalog(&mut connection);
+    assert!(
+        without.iter().all(|line| !line.contains("span_months")),
+        "the span column and its CHECKs are gone"
+    );
+    assert_eq!(digest(pool), before, "the rows are untouched by the revert");
+    apply(&mut connection);
+    assert_eq!(catalog(&mut connection), with, "a redo restores the schema");
+    assert_eq!(actual(pool), populated, "and every row, each with span 1");
+    check(&fx, "redone over month data");
+
+    // The CHECKs on the populated tables.
+    for (statement, name) in [
+        (format!("INSERT INTO metric_native_month (work_id, platform_id, measure_id, month_start, span_months, value, live, requires_country_coverage, requires_institution_coverage, country_ambiguous, institution_ambiguous) VALUES ('{0}', '{0}', '{0}', '2026-01-01', 2, 1, TRUE, FALSE, FALSE, FALSE, FALSE)", Uuid::new_v4()), "span_months"),
+        (format!("INSERT INTO metric_native_month (work_id, platform_id, measure_id, month_start, span_months, value, live, requires_country_coverage, requires_institution_coverage, country_ambiguous, institution_ambiguous) VALUES ('{0}', '{0}', '{0}', '2026-02-01', 3, 1, TRUE, FALSE, FALSE, FALSE, FALSE)", Uuid::new_v4()), "month_start"),
+        (format!("INSERT INTO metric_native_month (work_id, platform_id, measure_id, month_start, span_months, value, live, requires_country_coverage, requires_institution_coverage, country_ambiguous, institution_ambiguous) VALUES ('{0}', '{0}', '{0}', '2026-04-02', 3, 1, TRUE, FALSE, FALSE, FALSE, FALSE)", Uuid::new_v4()), "month_start"),
+    ] {
+        let error = sql_query(&statement).execute(&mut connection).expect_err(name);
+        assert!(error.to_string().contains(name), "{statement}: {error}");
+    }
+    for grains in ["'MONTH','QUARTER'", "'QUARTER','QUARTER'"] {
+        let error = sql_query(format!(
+            "UPDATE metric_platform_measure SET supported_grains = ARRAY[{grains}]::metric_reporting_grain[] \
+              WHERE measure_id = '{}'",
+            fx.title_sessions
+        ))
+        .execute(&mut connection)
+        .expect_err(grains);
+        assert!(
+            error.to_string().contains("supported_grains_check"),
+            "{grains}: {error}"
+        );
+    }
+
+    // Quarter data: the down refuses with its fixed message, changes nothing,
+    // and a re-apply restores the newer migrations it first reverted.
+    net_units_grains(&fx, "'QUARTER','REPORTING_PERIOD'");
+    let mut quarter = quarter_obs(2, date(2026, 4, 1), 2, 8);
+    quarter.country = 1;
+    assert!(fx.ingest("quarter", false, &[quarter]).is_some());
+    check(&fx, "a quarter beside the months");
+    let with_quarter = actual(pool);
+    assert!(with_quarter.months.iter().any(|line| line.ends_with("|3")));
+    let error = revert_quarter(&mut connection).expect_err("down.sql refuses over quarters");
+    assert!(
+        error.contains("MET-QUARTER-01 down refused"),
+        "the fixed message: {error}"
+    );
+    apply(&mut connection);
+    assert_eq!(catalog(&mut connection), with, "nothing is dropped");
+    assert_eq!(actual(pool), with_quarter, "no row changed");
+    check(&fx, "after the refused down");
+}
+
+/// Revert the two MET-QUARTER-01 migrations (and any newer one first).
+fn revert_quarter(connection: &mut PgConnection) -> Result<(), String> {
+    loop {
+        let latest = connection
+            .applied_migrations()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|version| version.to_string())
+            .max()
+            .expect("migrations are applied");
+        connection
+            .revert_last_migration(MIGRATIONS)
+            .map_err(|error| error.to_string())?;
+        if latest.as_str() <= "20261128" {
+            return Ok(());
+        }
+    }
+}
+
+/// V-MONTH applies the period rule per grain: a quarter record is counted in
+/// its own `QUARTER` row, a misaligned one is an invalid period, a
+/// contradictory pointer is inconsistent, and the `MONTH` row is independent.
+#[test]
+fn v_month_counts_quarters_in_their_own_row() {
+    let (_guard, fx) = setup();
+    let pool = fx.pool.as_ref();
+    net_units_grains(&fx, "'MONTH','REPORTING_PERIOD'");
+    fx.ingest(
+        "month",
+        false,
+        &[month_obs(1, true, date(2026, 2, 1), 0, 5)],
+    )
+    .expect("a month");
+    assert!(
+        !v_month(pool).contains_key("QUARTER"),
+        "a grain with no row passes"
+    );
+    net_units_grains(&fx, "'QUARTER','REPORTING_PERIOD'");
+    let q1 = quarter_obs(0, date(2026, 1, 1), 0, 9);
+    let q2 = quarter_obs(2, date(2026, 4, 1), 0, 4);
+    fx.ingest("quarters", false, &[q1, q2])
+        .expect("two quarters");
+    let counts = |grain: &str| {
+        let rows = v_month(pool);
+        let row = &rows[grain];
+        [
+            "records",
+            "active",
+            "invalid_periods",
+            "inconsistent_pointers",
+            "non_additive",
+        ]
+        .map(|name| row[name].as_i64().expect("a count"))
+    };
+    assert_eq!(counts("QUARTER"), [2, 2, 0, 0, 0]);
+    assert_eq!(counts("MONTH"), [1, 1, 0, 0, 0], "the MONTH row is its own");
+
+    let record_id = |obs: &Obs| {
+        lines(
+            pool,
+            &format!(
+                "SELECT record_id::text AS line FROM metric_record WHERE {}",
+                fx.record_where(obs)
+            ),
+        )
+        .remove(0)
+    };
+    let (q1_id, q2_id) = (record_id(&q1), record_id(&q2));
+    let move_q1 = |start: &str, end: &str| {
+        exec(
+            pool,
+            &format!("UPDATE metric_record SET period_start = '{start}', period_end = '{end}' WHERE record_id = '{q1_id}'"),
+        );
+    };
+    // A quarter that starts in a month that is not a quarter's first.
+    move_q1("2026-02-01", "2026-05-01");
+    assert_eq!(counts("QUARTER"), [2, 2, 1, 0, 0], "a shifted quarter");
+    move_q1("2026-01-01", "2026-03-01");
+    assert_eq!(counts("QUARTER"), [2, 2, 1, 0, 0], "a two-month quarter");
+    move_q1("2026-01-01", "2026-04-01");
+    assert_eq!(counts("QUARTER"), [2, 2, 0, 0, 0], "restored");
+    // A contradictory pointer.
+    exec(
+        pool,
+        &format!(
+            "UPDATE metric_record_revision SET status = 'SUPERSEDED' \
+              WHERE record_revision_id = (SELECT current_revision_id FROM metric_record WHERE record_id = '{q2_id}')"
+        ),
+    );
+    assert_eq!(
+        counts("QUARTER"),
+        [2, 1, 0, 1, 0],
+        "a contradictory pointer"
+    );
+    assert_eq!(counts("MONTH"), [1, 1, 0, 0, 0]);
+}
+
+/// Live days in a quarter's second or third month make the quarter
+/// conflicted: it is cut (its own value is not counted), the days' sum is the
+/// bucket, the pair is `PARTIAL`, and V-CONFLICT and V-PLAN see the overlap.
+#[test]
+fn live_days_in_a_quarters_second_or_third_month_cut_the_quarter() {
+    for (label, day, month_label) in [
+        ("second month", date(2026, 2, 10), 1),
+        ("third month", date(2026, 3, 10), 2),
+    ] {
+        let (_guard, fx) = setup();
+        let (start, end) = (date(2026, 1, 1), date(2026, 7, 1));
+        entitle_and_cover(&fx, start, end);
+        net_units_day_and_quarter(&fx);
+        let net_units = measure_id(&fx, "net_units");
+        fx.ingest("quarter", false, &[quarter_obs(0, start, 0, 100)])
+            .expect("the quarter");
+        // A country row: a different cell from the quarter's undimensioned one.
+        fx.ingest("day", false, &[day_obs(0, true, day, 2, (0, 0), 2)])
+            .expect("the day");
+        apply_all(&fx.pool);
+        let read = |grain| {
+            metric_dashboard_with_month_serving(
+                &fx.pool,
+                &native_request(
+                    &fx,
+                    &[],
+                    &[net_units],
+                    (Some(start), end),
+                    grain,
+                    (false, false),
+                ),
+                MetricMonthServing::On,
+            )
+            .unwrap_or_else(|error| panic!("{label} {grain:?}: {error:?}"))
+        };
+        let quarters = read(MetricTimelineGrain::Quarter);
+        assert_eq!(
+            measure_values(&quarters, net_units),
+            (known("2"), vec![known("2"), known("0")]),
+            "{label}: the quarter's own 100 is not counted"
+        );
+        assert_eq!(
+            quarters.coverage.status,
+            MetricCoverageStatus::Partial,
+            "{label}"
+        );
+        let months = read(MetricTimelineGrain::Month);
+        let mut expected = vec![None, None, None, known("0"), known("0"), known("0")];
+        expected[month_label] = known("2");
+        // Every month of the cut quarter without a value of its own is null.
+        assert_eq!(
+            measure_values(&months, net_units).1,
+            expected,
+            "{label}: only the day's month has a value"
+        );
+        assert_eq!(v_conflict(&fx.pool), 1, "{label}: V-CONFLICT");
+        assert_eq!(
+            v_plan(
+                &fx.pool,
+                fx.publisher_id,
+                fx.platform_id,
+                day,
+                day + Days::new(10)
+            ),
+            1,
+            "{label}: V-PLAN over the day"
+        );
+        assert_eq!(
+            v_plan(
+                &fx.pool,
+                fx.publisher_id,
+                fx.platform_id,
+                date(2026, 5, 1),
+                date(2026, 5, 31)
+            ),
+            0,
+            "{label}: V-PLAN over May"
+        );
+        assert_eq!(v_native_total(&fx.pool), 0, "{label}: V-NATIVE");
+    }
+}
+
+/// A signed day side that nets to 0 still marks the quarter conflicted: the
+/// bucket is 0 (the days' sum), the pair `PARTIAL`, V-CONFLICT 1.
+#[test]
+fn a_signed_day_side_netting_to_zero_still_cuts_the_quarter() {
+    let (_guard, fx) = setup();
+    let (start, end) = (date(2026, 1, 1), date(2026, 7, 1));
+    entitle_and_cover(&fx, start, end);
+    net_units_day_and_quarter(&fx);
+    let net_units = measure_id(&fx, "net_units");
+    fx.ingest("quarter", false, &[quarter_obs(0, start, 0, 100)])
+        .expect("the quarter");
+    let feb = date(2026, 2, 10);
+    fx.ingest(
+        "days",
+        false,
+        &[
+            day_obs(0, true, feb, 2, (0, 0), 5),
+            day_obs(0, true, feb, 2, (1, 0), -5),
+        ],
+    )
+    .expect("the signed days");
+    apply_all(&fx.pool);
+    let quarters = metric_dashboard_with_month_serving(
+        &fx.pool,
+        &native_request(
+            &fx,
+            &[],
+            &[net_units],
+            (Some(start), end),
+            MetricTimelineGrain::Quarter,
+            (false, false),
+        ),
+        MetricMonthServing::On,
+    )
+    .expect("a served read");
+    assert_eq!(
+        measure_values(&quarters, net_units),
+        (known("0"), vec![known("0"), known("0")])
+    );
+    assert_eq!(quarters.coverage.status, MetricCoverageStatus::Partial);
+    assert_eq!(v_conflict(&fx.pool), 1);
+    assert_eq!(v_native_total(&fx.pool), 0);
+}
+
+/// Quarter buckets over day and quarter data, clipped at both ends of the
+/// range; the same range at `DAY`, `MONTH` and `YEAR`; `AUTO` never picks
+/// `QUARTER`; an all-time read; and a quarter's institution section.
+#[test]
+fn quarter_reads_clip_at_both_ends_and_agree_across_grains() {
+    let (_guard, fx) = setup();
+    let (start, end) = (date(2025, 11, 17), date(2026, 8, 9));
+    entitle_and_cover(&fx, date(2025, 1, 1), date(2026, 9, 1));
+    net_units_day_and_quarter(&fx);
+    let net_units = measure_id(&fx, "net_units");
+    let mut q1 = quarter_obs(0, date(2026, 1, 1), 1, 30);
+    q1.institution = 0;
+    fx.ingest(
+        "data",
+        false,
+        &[
+            q1,
+            day_obs(0, true, date(2025, 11, 20), 0, (0, 0), 4),
+            day_obs(0, true, date(2025, 12, 5), 0, (0, 0), 6),
+            day_obs(0, true, date(2026, 4, 3), 0, (0, 0), 8),
+            day_obs(0, true, date(2026, 6, 30), 0, (0, 0), 1),
+            day_obs(0, true, date(2026, 7, 1), 0, (0, 0), 2),
+        ],
+    )
+    .expect("the data");
+    apply_all(&fx.pool);
+    let read = |range: (Option<NaiveDate>, NaiveDate), grain, institutions| {
+        metric_dashboard_with_month_serving(
+            &fx.pool,
+            &native_request(&fx, &[], &[net_units], range, grain, (false, institutions)),
+            MetricMonthServing::On,
+        )
+        .unwrap_or_else(|error| panic!("{range:?} {grain:?}: {error:?}"))
+    };
+    let some = |texts: &[&str]| texts.iter().map(|text| known(text)).collect::<Vec<_>>();
+
+    // 10 in the clipped fourth quarter, the served quarter's 30, 9 in the
+    // second quarter and 2 in the clipped third.
+    let quarters = read((Some(start), end), MetricTimelineGrain::Quarter, true);
+    assert_eq!(
+        measure_values(&quarters, net_units),
+        (known("51"), some(&["10", "30", "9", "2"]))
+    );
+    assert_eq!(
+        quarters
+            .timeline
+            .iter()
+            .map(|bucket| (bucket.start_date, bucket.end_date))
+            .collect::<Vec<_>>(),
+        [
+            (date(2025, 11, 17), date(2026, 1, 1)),
+            (date(2026, 1, 1), date(2026, 4, 1)),
+            (date(2026, 4, 1), date(2026, 7, 1)),
+            (date(2026, 7, 1), date(2026, 8, 9)),
+        ],
+        "clipped at both ends"
+    );
+    assert_eq!(quarters.coverage.status, MetricCoverageStatus::Complete);
+    // The quarter's institution section.
+    assert_eq!(
+        quarters
+            .institutions
+            .iter()
+            .map(|row| row.value.to_string())
+            .collect::<Vec<_>>(),
+        ["30"],
+        "a quarter's institution row"
+    );
+
+    let years = read((Some(start), end), MetricTimelineGrain::Year, false);
+    assert_eq!(
+        measure_values(&years, net_units),
+        (known("51"), some(&["10", "41"]))
+    );
+    let months = read((Some(start), end), MetricTimelineGrain::Month, false);
+    let (total, buckets) = measure_values(&months, net_units);
+    assert_eq!(total, known("51"), "the total counts the whole quarter");
+    assert_eq!(buckets.len(), 10);
+    assert_eq!(&buckets[..2], &some(&["4", "6"])[..]);
+    assert_eq!(&buckets[2..5], &[None, None, None], "the quarter is cut");
+    assert_eq!(&buckets[5..], &some(&["8", "0", "1", "2", "0"])[..]);
+    assert_eq!(months.coverage.status, MetricCoverageStatus::Partial);
+    let days = read((Some(start), end), MetricTimelineGrain::Day, false);
+    let (total, buckets) = measure_values(&days, net_units);
+    assert_eq!(total, known("51"));
+    assert_eq!(buckets.len(), (end - start).num_days() as usize);
+    let sum: i64 = buckets
+        .iter()
+        .flatten()
+        .map(|value| value.parse::<i64>().unwrap())
+        .sum();
+    assert_eq!(
+        sum, 21,
+        "the days outside the quarter; its own days are null"
+    );
+    assert!(days
+        .timeline
+        .iter()
+        .filter(
+            |bucket| bucket.start_date >= date(2026, 1, 1) && bucket.start_date < date(2026, 4, 1)
+        )
+        .all(|bucket| bucket.value.is_none()));
+    assert_eq!(days.coverage.status, MetricCoverageStatus::Partial);
+
+    // AUTO resolves to a day or a month timeline, never a quarter.
+    for range in [
+        (Some(date(2026, 1, 1)), date(2026, 4, 1)),
+        (Some(start), end),
+        (Some(date(2020, 1, 1)), end),
+        (None, end),
+    ] {
+        let auto = read(range, MetricTimelineGrain::Auto, false);
+        assert!(
+            auto.timeline
+                .iter()
+                .all(|bucket| (bucket.end_date - bucket.start_date).num_days() <= 31),
+            "{range:?}: a bucket longer than a month"
+        );
+    }
+
+    // An all-time read serves the same total.
+    let all_time = read((None, end), MetricTimelineGrain::Quarter, false);
+    assert_eq!(measure_values(&all_time, net_units).0, known("51"));
 }

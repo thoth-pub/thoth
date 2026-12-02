@@ -297,11 +297,11 @@ type MetricNativeMonthRecomputeResult {
 
 **V-MONTH (PRE-1)**, before each deploy of a server at or after
 `MET-WP4-MONTH-01`, at each monthly-serving activation step and after every
-`MONTH` import chunk. `HOLD` unless `invalid_periods` and
-`inconsistent_pointers` are 0 for both grains and `non_additive` is 0 for
-`MONTH`; a grain with no row passes. `active` reports how many records a
-server with monthly serving `ON` serves (`MONTH`) or refuses on
-(`REPORTING_PERIOD`), and an `earliest` period before 2000-01-01 is a
+`MONTH` or `QUARTER` import chunk. `HOLD` unless `invalid_periods` and
+`inconsistent_pointers` are 0 for every grain it lists and `non_additive` is 0
+for `MONTH` and `QUARTER`; a grain with no row passes. `active` reports how
+many records a server with monthly serving `ON` serves (`MONTH`, `QUARTER`) or
+refuses on (`REPORTING_PERIOD`), and an `earliest` period before 2000-01-01 is a
 `HOLD`: it would refuse every all-time read of its scope, as any evidence
 before the floor does.
 
@@ -327,7 +327,7 @@ WHERE r.reporting_grain <> 'DAY' GROUP BY 1;
 ```
 
 **V-NATIVE**, after each deploy, before each switch to `ON`, after every
-`MONTH` import chunk, at the interval the CTO sets at production activation,
+`MONTH` or `QUARTER` import chunk, at the interval the CTO sets at production activation,
 and after any time a server older than `MET-WP4-MONTH-01` ran. It derives the
 expected rows of the four native-month tables (section 3.6) from
 `metric_record` and its current revisions, in SQL that shares no text with the
@@ -498,6 +498,17 @@ SELECT
 FROM diff;
 ```
 
+**V-NATIVE at production size.** The statement above computes each cell's total
+with a correlated subquery and does not finish within 300 s on production-size
+tables. The equivalent faster form, `docs/metrics/vnative/vnative_counts_v2.sql`
+(and `vnative_keys_v2.sql` for the key form), pre-aggregates the served values
+per cell and mask (`mask_sum`) and sets `enable_nestloop = off` inside the
+read-only transaction. It returns the same twelve counts. It ran on a restore of
+the 2026-11-30 production snapshot (Postgres 17, one instance class below
+production) in 326 s with all twelve counts 0, so run it with
+`SET LOCAL statement_timeout = '600s'` and never on the live primary while an
+import runs.
+
 V-NATIVE's key form lists the rows behind the counts, identifiers only: the
 same statement with its final `SELECT` replaced by
 
@@ -508,8 +519,8 @@ ORDER BY relation, kind, work_id, platform_id, measure_id, period_start, detail;
 ```
 
 **V-CONFLICT**, once rollups report `exhausted`: at the staging check of
-monthly history, before production `ON`, after every `MONTH` import chunk,
-after every `DAY` backfill or onboarding on a platform with monthly history,
+monthly history, before production `ON`, after every `MONTH` or `QUARTER` import chunk,
+after every `DAY` backfill or onboarding on a platform with monthly or quarterly history,
 and, from production `ON`, after every scheduled production rollups run. The
 number of base cells where both sides are live (section 4.1); it must be 0, or
 its key list must hold only the standing cells the CTO has recorded. It reads
@@ -534,7 +545,7 @@ day_live AS (
 SELECT count(*) FROM native_live JOIN day_live USING (work_id, platform_id, measure_id, month_start);
 ```
 
-**V-PLAN**, with no `MONTH` import chunk in progress, before a `DAY` backfill
+**V-PLAN**, with no `MONTH` or `QUARTER` import chunk in progress, before a `DAY` backfill
 or onboarding of a publisher (`$1`) on a platform (`$2`) over the days `$3` to
 `$4`, inclusive: V-CONFLICT's `native_live` restricted to that publisher
 (through `work` and `imprint`), that platform and those days. Its count must
@@ -3428,7 +3439,7 @@ Scope boundaries a consumer must not infer:
 [`ADR-0014`](../engineering/decisions/ADR-0014-public-widget-metrics.md))
 adds one public, read-only query for the embeddable `metrics-widget`
 package: one work (a book or a chapter) and its child works, by DOI, with a
-monthly or yearly timeline, for publishers whose package grants
+monthly, quarterly or yearly timeline, for publishers whose package grants
 `METRICS_WIDGET`, serving only measures the registry marks public, with the
 per-pair value and coverage semantics of sections 4.1-4.3 over its own
 month-aligned range. `MET-WP4-WIDGET-ALLTIME` (issue #1019, specification

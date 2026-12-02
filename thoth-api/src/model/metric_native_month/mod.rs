@@ -2,7 +2,9 @@
 //!
 //! Four derived tables hold, per work, platform, measure and month, the
 //! resolved total, country and institution values of the canonical `MONTH`
-//! records, and every non-`DAY` period that must refuse a Metrics read:
+//! and `QUARTER` records (a quarter is one row with `span_months` 3, keyed by
+//! its first month; a month is a row with `span_months` 1), and every non-`DAY`
+//! period that must refuse a Metrics read:
 //!
 //! - `metric_native_month`: one row per key holding a served month, with its
 //!   resolved total (`NULL` when the cell is total-ambiguous), whether it is

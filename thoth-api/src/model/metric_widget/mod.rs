@@ -2,7 +2,7 @@
 //! widget (`MET-WP4-WIDGET-01`, under `ADR-0014`).
 //!
 //! An anonymous caller names one work by DOI (a book, or a chapter), a
-//! whole-month range and a monthly or yearly timeline; for a book it may also
+//! whole-month range and a monthly, quarterly or yearly timeline; for a book it may also
 //! narrow the child works. A yearly read may omit its start to serve all
 //! history (`MET-WP4-WIDGET-ALLTIME`), from one served start shared by both
 //! sections. The read
@@ -155,7 +155,7 @@ impl std::fmt::Display for MetricWidgetSwitch {
     feature = "backend",
     derive(juniper::GraphQLInputObject),
     graphql(
-        description = "A public widget request: one work by DOI, optionally some of its child works, a range of whole calendar months, and a monthly or yearly timeline"
+        description = "A public widget request: one work by DOI, optionally some of its child works, a range of whole calendar months, and a monthly, quarterly or yearly timeline"
     )
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,14 +177,14 @@ pub struct MetricWidgetInput {
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "First day of the range, inclusive: the first day of a month, on or after 2000-01-01. Required for a MONTH timeline; for a YEAR timeline it may be omitted to serve all history"
+            description = "First day of the range, inclusive: the first day of a month, on or after 2000-01-01. Required for a MONTH timeline; for a QUARTER or YEAR timeline it may be omitted to serve all history"
         )
     )]
     pub start_date: Option<NaiveDate>,
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "First day of the month after the range, exclusive, later than startDate and at most 366 days after today (UTC). A MONTH timeline may cover at most 12 months; a YEAR timeline has no maximum. When startDate is omitted, endDate must be after 2000-01-01"
+            description = "First day of the month after the range, exclusive, later than startDate and at most 366 days after today (UTC). A MONTH timeline may cover at most 12 months; a QUARTER or YEAR timeline has no maximum. When startDate is omitted, endDate must be after 2000-01-01"
         )
     )]
     pub end_date: NaiveDate,
@@ -334,7 +334,7 @@ pub struct MetricWidgetSection {
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "One bucket per calendar month, or per calendar year clipped to the served range, for each served platform and measure, ordered by platform ID, measure ID and bucket start"
+            description = "One bucket per calendar month, quarter or year, clipped to the served range for a quarter or year, for each served platform and measure, ordered by platform ID, measure ID and bucket start"
         )
     )]
     pub timeline: Vec<MetricTimeBucket>,
@@ -1160,7 +1160,7 @@ impl ValidatedInput {
     }
 
     /// Timeline buckets per pair over `[start, end)`, both first days of
-    /// months: one per calendar month, or per calendar year it touches.
+    /// months: one per calendar month, quarter or year it touches.
     fn buckets(&self) -> usize {
         let last = self.end.pred_opt().unwrap_or(self.end);
         let count = match self.grain {

@@ -20,7 +20,6 @@ use super::dataloader::fixture::{BatchStats, SqlProbe};
 use super::dataloader::RequestLoaders;
 use super::{create_schema, Context, GraphQLRequest, Schema};
 use crate::db::PgPool;
-use crate::model::distribution_job::DistributionJobCreation;
 use crate::model::publisher::{Publisher, PublisherCapability, ThothPackage};
 use crate::model::publisher_distribution_platform::DistributionPlatform;
 use crate::model::publisher_service_configuration::crud::replace_publisher_service_configuration;
@@ -137,6 +136,10 @@ fn token(pool: &PgPool, publisher_id: Uuid) -> Timestamp {
 /// Commit a configuration change through the canonical coordinator, so a
 /// GraphQL-level test can establish a fixture without asserting the write path
 /// twice.
+///
+/// The fixture writes as `MIGRATION_BACKFILL`: since `B3` (#1094) a
+/// `SUPERUSER_API` write refuses any `AutomaticPush` activation, and the
+/// migration backfill is the remaining source that establishes such a state.
 fn seed_configuration(
     pool: &PgPool,
     publisher_id: Uuid,
@@ -146,11 +149,8 @@ fn seed_configuration(
     replace_publisher_service_configuration(
         pool,
         &ServiceConfigurationWriteContext {
-            source: PublisherServiceConfigurationSource::SuperuserApi,
-            actor: "fixture-superuser",
-            // Fixtures seed real activations, so they run with creation `ON`;
-            // the switch's own fail-closed evidence is separate.
-            job_creation: DistributionJobCreation::On,
+            source: PublisherServiceConfigurationSource::MigrationBackfill,
+            actor: "fixture-migration-backfill",
         },
         &ReplacePublisherServiceConfigurationInput {
             publisher_id,
@@ -162,21 +162,14 @@ fn seed_configuration(
     .expect("seed configuration");
 }
 
-/// A superuser context that permits automatic distribution-job creation.
+/// A superuser context for the configuration write path.
 ///
-/// `BE-03`'s write-path evidence activates `AutomaticPush` destinations, and
-/// `BE-04` refuses to **commit** such an activation while creation is `OFF`
-/// (fail-closed, `BE-04` specification section 9.4.2). These tests are about the
-/// configuration write path rather than about the switch, so they run with
-/// creation `ON` and keep asserting exactly what they asserted before. The
-/// switch's own evidence — both positions, and the `OFF` rollback — lives in
-/// `BE-04`'s own tests.
+/// Since `B3` (#1094) a `SUPERUSER_API` write refuses to commit any
+/// `AutomaticPush` activation, so the GraphQL write-path tests activate only
+/// `PullFeed` or `Manual` platforms (`OCLC_KB`, `EX_LIBRIS_KB`,
+/// `SCIENCE_OPEN`). The refusal itself is pinned in `legacy_job_proof_tests`.
 fn superuser_writer(pool: Arc<PgPool>, user_id: &str) -> Context {
-    test_db::test_context_with_job_creation(
-        pool,
-        Some(test_db::test_superuser(user_id)),
-        DistributionJobCreation::On,
-    )
+    test_db::test_context_with_user(pool, test_db::test_superuser(user_id))
 }
 
 fn capabilities_of(value: &JsonValue) -> Vec<String> {
@@ -436,7 +429,7 @@ async fn only_a_superuser_may_replace_the_configuration() {
     let org = org_of(&publisher);
     let schema = create_schema();
     let current = token(&pool, publisher.publisher_id);
-    let query = mutation(publisher.publisher_id, "SPHINX", "ZENODO", &current);
+    let query = mutation(publisher.publisher_id, "SPHINX", "OCLC_KB", &current);
 
     let denied_contexts = vec![
         test_db::test_context_anonymous(Arc::clone(&pool)),
@@ -651,7 +644,7 @@ async fn a_platform_only_change_leaves_effective_capabilities_unchanged() {
         &mutation(
             publisher.publisher_id,
             "OBELISK",
-            "OAPEN",
+            "OCLC_KB, EX_LIBRIS_KB",
             &token(&pool, publisher.publisher_id),
         ),
     )
@@ -1000,11 +993,11 @@ async fn every_committed_change_issues_exactly_one_publisher_update() {
     // (case, package, platforms, expected publisher UPDATEs)
     let cases: [(&str, &str, &str, usize); 6] = [
         ("package-only", "SPHINX", "OAPEN, DOAB", 1),
-        ("platform-only", "OASIS", "OAPEN, DOAB, ZENODO", 1),
+        ("platform-only", "OASIS", "OAPEN, DOAB, OCLC_KB", 1),
         ("linked repair", "OASIS", "OAPEN, DOAB", 1),
-        ("combined package and platform", "PYRAMID", "ZENODO", 1),
+        ("combined package and platform", "PYRAMID", "OCLC_KB", 1),
         ("true no-op", "OASIS", "OAPEN, DOAB", 0),
-        ("stale", "SPHINX", "ZENODO", 0),
+        ("stale", "SPHINX", "OCLC_KB", 0),
     ];
 
     for (case, package, platforms, expected_updates) in cases {
@@ -1192,7 +1185,12 @@ async fn catalogue_scale_write_amplification_is_measured_in_a_disposable_environ
     let response = run(
         &schema,
         &context,
-        &mutation(target.publisher_id, "SPHINX", "OAPEN, ZENODO", &current),
+        &mutation(
+            target.publisher_id,
+            "SPHINX",
+            "OCLC_KB, EX_LIBRIS_KB",
+            &current,
+        ),
     )
     .await;
     let elapsed = started.elapsed();
@@ -1291,20 +1289,14 @@ fn no_second_assignment_loader_was_introduced() {
     let source = include_str!("dataloader.rs");
     // The batcher inventory is named rather than counted, so an authorized
     // addition is visible as an addition and an unauthorized one still fails.
-    // `BE-04` adds exactly three, each with a different key, value and
-    // statement; `BE-03` still adds none.
-    for batcher in [
-        "pub(crate) struct PublisherDistributionPlatformBatcher",
-        "pub(crate) struct LatestBackCatalogueJobBatcher",
-        "pub(crate) struct DistributionJobTargetBatcher",
-        "pub(crate) struct DistributionJobAttemptBatcher",
-    ] {
-        assert_eq!(
-            source.matches(batcher).count(),
-            1,
-            "`{batcher}` exists once"
-        );
-    }
+    // `BE-04`'s three were retired by THOTH-ASYNC-01-RETIRE-01; `BE-03` still
+    // adds none.
+    let batcher = "pub(crate) struct PublisherDistributionPlatformBatcher";
+    assert_eq!(
+        source.matches(batcher).count(),
+        1,
+        "`{batcher}` exists once"
+    );
     let declared: Vec<&str> = source
         .lines()
         .map(str::trim)
@@ -1312,8 +1304,8 @@ fn no_second_assignment_loader_was_introduced() {
         .collect();
     assert_eq!(
         declared.len(),
-        4,
-        "exactly four batcher structs exist, and no fifth was introduced: {declared:?}"
+        1,
+        "exactly one batcher struct exists, and no second was introduced: {declared:?}"
     );
     let bundle = source
         .split_once("pub(crate) struct RequestLoaders {")

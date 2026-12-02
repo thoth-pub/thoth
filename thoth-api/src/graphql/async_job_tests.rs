@@ -3225,96 +3225,45 @@ const NEW_ROOT_FIELDS: [&str; 19] = [
 
 const ROOTS: [&str; 2] = ["type QueryRoot {", "type MutationRoot {"];
 
-/// The SHA-256 of each BE-04 declaration's SDL chunk, computed on the base
-/// commit; a byte change in any of them fails.
-const BE04_DECLARATIONS: [(&str, &str); 12] = [
-    (
-        "enum DistributionJobAttemptResult {",
-        "55f1739a1a248b3cfa931e227cf1e8512bb146de29f99d284f2f454cd278d02d",
-    ),
-    (
-        "enum DistributionJobCancellationReason {",
-        "a9f516acc48a202519a92c988bd930f1cc82f3192a1c25ee48fe31e5b7c3a6ce",
-    ),
-    (
-        "enum DistributionJobKind {",
-        "8837f6bd1307810c320467c4121037748b0e11bf2c9b7d47cd34319eeaf9867a",
-    ),
-    (
-        "enum DistributionJobStatus {",
-        "7a95563d346d1f195dc988d71de404a8ab44a1f06fadf52c0fc7b689a2244e94",
-    ),
-    (
-        "input CancelDistributionJobInput {",
-        "c83a0dab628655884fe743f7403a86e404dbc068022b588474126ece712df065",
-    ),
-    (
-        "input ClaimDistributionJobsInput {",
-        "cc608c2e1af86ef986d9aaf9b6cce979cb37f14b6cba400617da96199ac3d024",
-    ),
-    (
-        "input CompleteDistributionJobInput {",
-        "15f99ec4031a16f01656a0189a2383b0e3d1c1411b303fb6098b9df7f5f51dba",
-    ),
-    (
-        "input FailDistributionJobInput {",
-        "220e35b2b890060ae0585462fd64a498e199ba0cefb5aea89bbd6cc21a50b518",
-    ),
-    (
-        "type ClaimedDistributionJob {",
-        "27058c957a3000f3592350d46485fcd3382fa88a58d5b65e5ec5001b13d33bd6",
-    ),
-    (
-        "type DistributionJob {",
-        "58a51485abb547e94fa4946ffa725526726251d7fbe1fc5f81b7e6abd82fe713",
-    ),
-    (
-        "type DistributionJobAttempt {",
-        "928cdfb43f5dcfdaefd5ccc88d160479720a10fe15c0ae74e74bb19c51f592f4",
-    ),
-    (
-        "type DistributionJobTarget {",
-        "801096add3111e0f86c831636eb463d124b02bcb9861df452a8abf1b7358aecd",
-    ),
+/// Every SDL name THOTH-ASYNC-01-RETIRE-01 (B3) removed with the legacy
+/// `BE-04` distribution-job API: the declarations, the root fields, the
+/// summary field and the two report arguments. Each must be absent.
+// legacy-job-audit: allow-begin
+const RETIRED_BE04_NAMES: [&str; 19] = [
+    "DistributionJob",
+    "DistributionJobTarget",
+    "DistributionJobAttempt",
+    "ClaimedDistributionJob",
+    "DistributionJobKind",
+    "DistributionJobStatus",
+    "DistributionJobAttemptResult",
+    "DistributionJobCancellationReason",
+    "ClaimDistributionJobsInput",
+    "CompleteDistributionJobInput",
+    "FailDistributionJobInput",
+    "CancelDistributionJobInput",
+    "claimDistributionJobs",
+    "completeDistributionJob",
+    "failDistributionJob",
+    "cancelDistributionJob",
+    "latestBackCatalogueJob",
+    "jobStatuses",
+    "withoutBackCatalogueJob",
 ];
+// legacy-job-audit: allow-end
 
-/// The SHA-256 of each BE-04 field's description and declaration lines,
-/// computed on the base commit.
-const BE04_FIELDS: [(&str, &str, &str); 7] = [
-    (
-        "type MutationRoot {",
-        "claimDistributionJobs(",
-        "772771061bf58cef7b66ee34a9a294ac9c1a5648fe0046de404358d696b078f5",
-    ),
-    (
-        "type MutationRoot {",
-        "completeDistributionJob(",
-        "b1a7d04e44f7a60ee48b46f38d7b840dafe10e056ae8baa8764c8fa523212429",
-    ),
-    (
-        "type MutationRoot {",
-        "failDistributionJob(",
-        "bb3786b991fb2210e0b01bdb14e849cc4d44b1ae4fe5009ed033e28a724be058",
-    ),
-    (
-        "type MutationRoot {",
-        "cancelDistributionJob(",
-        "db83faa10603adf61c4cec51046e0351cefff9fec2a9876ece9a8116383e3fa0",
-    ),
+/// The SHA-256 of the description and declaration lines of each field whose
+/// argument list B3 changed, computed at the B3 head.
+const B3_REPINNED_FIELDS: [(&str, &str, &str); 2] = [
     (
         "type QueryRoot {",
         "publisherServiceConfigurations(",
-        "be6fd342f04afe6602138e47a164cd889d3dba2552b350f466a74d9e32aac576",
+        "0ad7c98b16ff7c3ceb4354a41ff91b135c93e4af9730c6d57351577b1bf994c3",
     ),
     (
         "type QueryRoot {",
         "publisherServiceConfigurationCount(",
-        "7d3d4f6937aa275ed914bc447c445ed9e11f3bb1281014c7a512d1d444c038bf",
-    ),
-    (
-        "type PublisherServiceConfigurationSummary {",
-        "latestBackCatalogueJob:",
-        "7578d3d56dce81936ba4cc266f094818106665ed6fa0e5552c548158e626d3e3",
+        "f680296f7be310086b8eca23b5d19b92834403e2788076c56dfdd1907347e6ae",
     ),
 ];
 
@@ -3595,16 +3544,13 @@ fn only_a_claim_result_carries_a_claim_token_and_only_the_claim_fields_return_on
 }
 
 #[test]
-fn the_be04_sdl_elements_are_byte_identical_to_the_base() {
+fn the_retired_be04_sdl_elements_are_absent_and_the_changed_fields_are_pinned() {
     let sdl = sdl();
-    for (declaration, expected) in BE04_DECLARATIONS {
-        assert_eq!(
-            sha256(sdl_chunk(&sdl, declaration)),
-            expected,
-            "{declaration}"
-        );
+    let code = without_strings(&sdl);
+    for name in RETIRED_BE04_NAMES {
+        assert!(!word(name).is_match(&code), "`{name}` is still in the SDL");
     }
-    for (owner, prefix, expected) in BE04_FIELDS {
+    for (owner, prefix, expected) in B3_REPINNED_FIELDS {
         let lines: Vec<&str> = sdl_chunk(&sdl, owner).lines().collect();
         let at: Vec<usize> = lines
             .iter()

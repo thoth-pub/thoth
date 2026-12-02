@@ -10,7 +10,6 @@ use fs2::FileExt;
 use serde_json::Value;
 use thoth_api::db::{init_pool, run_migrations, PgPool};
 use thoth_api::graphql::{create_schema, Context, GraphQLRequest};
-use thoth_api::model::distribution_job::DistributionJobCreation;
 use thoth_api::storage::{create_cloudfront_client, create_s3_client, CloudFrontClient, S3Client};
 use zitadel::actix::introspection::IntrospectedUser;
 
@@ -42,8 +41,34 @@ pub fn test_db_url() -> String {
     env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set for backend tests")
 }
 
+/// Rename back any legacy job table a killed THOTH-ASYNC-01-RETIRE-01 proof
+/// test run left under its `legacy_` name, before migrations run (mirrors
+/// `heal_renamed_legacy_tables` in `thoth-api/src/model/tests.rs`).
+fn heal_renamed_legacy_tables(url: &str) {
+    use diesel::{Connection, PgConnection};
+    let mut connection =
+        PgConnection::establish(url).expect("Failed to connect to the test database");
+    for name in [
+        "distribution_job",
+        "distribution_job_target",
+        "distribution_job_attempt",
+    ] {
+        diesel::sql_query(format!(
+            "DO $$ BEGIN \
+               IF to_regclass('public.legacy_{name}') IS NOT NULL \
+                  AND to_regclass('public.{name}') IS NULL THEN \
+                 ALTER TABLE public.legacy_{name} RENAME TO {name}; \
+               END IF; \
+             END $$"
+        ))
+        .execute(&mut connection)
+        .expect("Failed to restore a renamed legacy job table");
+    }
+}
+
 pub fn db_pool() -> Arc<PgPool> {
     let url = test_db_url();
+    heal_renamed_legacy_tables(&url);
     let migrations = MIGRATIONS
         .get_or_init(|| run_migrations(&url).map_err(|err| err.to_string()))
         .clone();
@@ -99,13 +124,7 @@ pub async fn execute_graphql(
 ) -> Value {
     let schema = create_schema();
     let (s3_client, cloudfront_client) = test_clients();
-    let ctx = Context::new(
-        pool,
-        user,
-        s3_client,
-        cloudfront_client,
-        DistributionJobCreation::default(),
-    );
+    let ctx = Context::new(pool, user, s3_client, cloudfront_client);
 
     let request_json = match variables {
         Some(vars) => serde_json::json!({ "query": query, "variables": vars }),

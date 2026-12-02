@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
+### Removed
+  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Remove the unused legacy distribution-job API (the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations, `latestBackCatalogueJob`, and the `jobStatuses` and `withoutBackCatalogueJob` report arguments) and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting, as in [ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md); activating an automatic-push destination still fails, and the job tables stay until a later release
+
 ## [[1.16.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.16.0) - 2026-11-27
 ### Added
   - [1074](https://github.com/thoth-pub/thoth/issues/1074) - Add the `metricCitations` read of citation links with a summary and cursor paging, for the metrics read service, behind `THOTH_METRIC_CITATIONS_SERVING` (off by default)

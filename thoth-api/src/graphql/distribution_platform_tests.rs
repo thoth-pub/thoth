@@ -679,13 +679,10 @@ fn the_production_bundle_uses_the_explicit_200_10_configuration() {
         .0;
     assert_eq!(
         constructor.matches("configured_loader(").count(),
-        4,
-        "every one of the four production loaders is explicitly configured"
+        1,
+        "the one production loader is explicitly configured"
     );
     assert!(constructor.contains("PublisherDistributionPlatformBatcher"));
-    assert!(constructor.contains("LatestBackCatalogueJobBatcher"));
-    assert!(constructor.contains("DistributionJobTargetBatcher"));
-    assert!(constructor.contains("DistributionJobAttemptBatcher"));
     assert_eq!(
         source.matches("Loader::new(").count(),
         1,
