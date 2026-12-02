@@ -5,11 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-### Changed
-  - [1104](https://github.com/thoth-pub/thoth/pull/1104) - Add [ADR-0017](docs/engineering/decisions/ADR-0017-metrics-collection-independent-of-package.md): metrics collection independent of package (`OASIS` would hold `METRICS_COLLECT`; documentation only, nothing changes until a separate stage ships)
+
+## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
 ### Removed
-  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Retire the unused legacy distribution-job API ([ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md)): the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations and their types, `PublisherServiceConfigurationSummary.latestBackCatalogueJob`, the `jobStatuses` and `withoutBackCatalogueJob` report arguments, and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting (a leftover environment variable is ignored; the `--distribution-job-creation` flag is now rejected). A superuser activation of an automatic-push destination still fails with `DISTRIBUTION_JOB_CREATION_DISABLED`; the three job tables stay until a later release
-  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Correct the `replacePublisherServiceConfiguration` description, which still said activation creates a distribution job, and note that the `--production` flag of `publisher-services dry-run` is now accepted and ignored
+  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Remove the unused legacy distribution-job API (the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations, `latestBackCatalogueJob`, and the `jobStatuses` and `withoutBackCatalogueJob` report arguments) and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting, as in [ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md); activating an automatic-push destination still fails, and the job tables stay until a later release
 
 ## [[1.16.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.16.0) - 2026-11-27
 ### Added
