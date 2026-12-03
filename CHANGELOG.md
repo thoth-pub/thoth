@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+  - [1111](https://github.com/thoth-pub/thoth/issues/1111) - Propose [ADR-0018](docs/engineering/decisions/ADR-0018-thoth-managed-identity-administration.md), managing publisher user accounts through Thoth's API (documentation only; nothing changes until it is approved)
 
 ## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
 ### Removed

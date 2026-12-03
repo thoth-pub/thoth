@@ -5,13 +5,14 @@ Date: 2026-12-03
 Approved by: None
 Approval date: None
 Decision owner: CTO
-Decision input: Javi, CTO, 2026-12-03 (recorded on issue [#1111](https://github.com/thoth-pub/thoth/issues/1111) and in the scope document it links): staff should manage publisher user accounts from thoth-app with a much simpler workflow, the ZITADEL structure stays as it is, and publishers should later manage their own users. His answers of the same day to the scope's open questions are recorded in section 4 where they decide something.
+Decision input: Javi, CTO, 2026-12-03 (his request and his answers to the scope's open questions are quoted in a comment on issue [#1111](https://github.com/thoth-pub/thoth/issues/1111)): staff should manage publisher user accounts from thoth-app with a much simpler workflow, the ZITADEL structure stays as it is, and publishers should later manage their own users. His answers of the same day to the scope's open questions are recorded in section 4 where they decide something.
 Programmes affected: Staff Operations Console; shared backend/authorization; Publisher Services (package capabilities)
-Repositories affected: `thoth` (documentation now; the identity module, GraphQL operations, one migration and tests in later stages); `thoth-app` (Admin pages in later stages; no new credential and no authorization policy); `infrastructure` (one new secret and configuration for the GraphQL API task in a later stage)
+Repositories affected: `thoth` (documentation now; the identity module, GraphQL operations, identity jobs, one migration and tests in later stages); `thoth-app` (Admin pages in later stages; no new credential and no authorization policy); `infrastructure` (one new secret and configuration for the GraphQL API task and the worker task in a later stage)
 Supersedes: None
+Supersedes in part: `ADR-0001` section 4.2, only in that the package mapping implementation gains a second output beside capability codes: the publisher-scoped roles a package allows (section 4.7). No capability code and no row of `package-capability-matrix.md` changes.
 Superseded by: None
 
-Decision: Identity administration for publishers is a backend-owned Thoth capability. thoth-app calls GraphQL operations of Thoth's API; Thoth's API authorizes the caller, applies Thoth's rules and calls ZITADEL's management APIs with a dedicated service account that only the API holds. thoth-app never calls a ZITADEL management API and holds no ZITADEL management credential. ZITADEL stays the only store of users and role grants, and its structure does not change. Thoth records every identity change it makes in its own audit record, and keeps publisher role grants in step with one package-to-role matrix.
+Decision: Identity administration for publishers is a backend-owned Thoth capability. thoth-app calls GraphQL operations of Thoth's API; Thoth's API authorizes the caller, applies Thoth's rules and calls ZITADEL's management APIs with a dedicated service account that only Thoth's backend holds. thoth-app never calls a ZITADEL management API and holds no ZITADEL management credential. ZITADEL stays the only store of users and role grants, and its structure does not change. Thoth records every identity change it makes in its own audit record, keeps publisher role grants in step with one package-to-role matrix, and counts a publisher-scoped role only while the publisher's package allows it.
 
 Authority condition: this ADR becomes repository-authoritative only when this exact version is `APPROVED`, has received independent exact-head review and is reachable from `develop`. It decides architecture only. It authorizes no implementation, schema change, migration execution, ZITADEL write, credential creation, infrastructure change, deployment or activation.
 
@@ -25,7 +26,7 @@ Thoth authenticates with ZITADEL. The observed state, checked against the code o
 
 - A publisher is linked to one ZITADEL organisation by `publisher.zitadel_id` (unique when set). Only a superuser may change it (`thoth-api/src/model/publisher/policy.rs`).
 - Authorization reads project roles from the introspected token. A publisher-scoped role (`PUBLISHER_USER`, `PUBLISHER_ADMIN`, `WORK_LIFECYCLE`, `CDN_WRITE`) counts only for the organisation it was granted in, which Thoth matches to the publisher's `zitadel_id`. `SUPERUSER` and the machine roles of `ADR-0008` are unscoped (`thoth-api/src/policy.rs`).
-- Thoth's API reaches ZITADEL only for token introspection, with the API application's key (`thoth-api-server/src/lib.rs`). It holds no credential that can change anything in ZITADEL. A ZITADEL management client exists only in the one-time CLI command `thoth zitadel setup` (`src/bin/commands/zitadel.rs`), which does not declare `WORK_LIFECYCLE` or `CDN_WRITE`.
+- Thoth's API reaches ZITADEL only for token introspection, with the API application's key (`thoth-api-server/src/lib.rs`). It holds no credential that can change anything in ZITADEL. A ZITADEL management client exists only in the one-time CLI command `thoth zitadel setup` (`src/bin/commands/zitadel.rs`), which does not declare `WORK_LIFECYCLE` or `CDN_WRITE`. A publisher's package is changed only by a superuser.
 - thoth-app signs users in through ZITADEL (OIDC), hands the session's access token to the browser, and the browser calls Thoth's GraphQL API. The scope that would let that token reach ZITADEL's management API is disabled (`thoth-app`: `src/shared/lib/auth/scopes.ts`). `/admin` is gated on `me.isSuperuser`.
 - `ADR-0010` makes Thoth's API the authorization boundary for staff commands: they are backend-owned, audited and fail closed (section 4.7), and thoth-app must not hold a second authorization policy.
 - Operational facts not verifiable from this repository, from the CTO and project records: one ZITADEL Cloud instance serves test and production; the organisation that owns Thoth holds two projects, one per environment; staff follow a written procedure.
@@ -39,7 +40,7 @@ The problems are: rules held in staff memory, an ID copied by hand, easy duplica
 - One authorization boundary. Who may manage whose access must be decided where every other Thoth permission is decided.
 - A credential able to create organisations and users is the most powerful one in the system and must have the smallest exposure.
 - An identity change must be attributable to the person who asked for it and to the publisher it concerned.
-- ZITADEL can say who may manage users of an organisation. It cannot limit which role keys are granted, tie a role to a package, or forbid `SUPERUSER`.
+- ZITADEL can say who may manage users of an organisation, and an organisation's project grant caps the role keys that can be granted in it. It cannot tie a role to a package, apply Thoth's presets, or protect the last admin of a publisher.
 - Setting up a publisher writes to two systems. It must survive an interruption without leaving a half-built publisher.
 - Publisher self-management must be an extension of the same design, not a second one.
 - The ZITADEL structure is not to change.
@@ -76,15 +77,15 @@ Rejected for now: it adds a deployable and a second authorization implementation
 
 ### 4.2 The identity module
 
-Thoth's API gains one module that owns every ZITADEL management call, behind an interface with a test double. No other code in Thoth calls ZITADEL's management APIs. The module is configured per deployment with the ZITADEL URL, its credential and the one project ID that deployment manages.
+Thoth's API gains one module that owns every ZITADEL management call, behind an interface with a test double. No other code in Thoth's API or worker calls ZITADEL's management APIs. The one exception is the bootstrap CLI command `thoth zitadel setup`, which is not part of this capability; it grants `SUPERUSER` to every user it lists, so it must not be run against the shared instance again. The module is configured per deployment with the ZITADEL URL, its credential and the one project ID that deployment manages.
 
 ### 4.3 Service account
 
 1. A dedicated ZITADEL machine user per environment, used for nothing else. Existing administrative machine users are not reused.
 2. It authenticates with a key that expires and has a recorded rotation date, not a non-expiring token.
-3. The credential is a secret of the GraphQL API task alone.
-4. Creating organisations needs an instance-level manager role, and the instance is shared by test and production. The CTO accepted on 2026-12-03 that Thoth's API holds an instance-wide role. The role set is the smallest that the pre-implementation check of section 9 shows to be sufficient, and it is recorded on the stage issue.
-5. The project-ID pin of section 4.2 limits what Thoth asks for. It is not a limit on the credential, so the test credential is protected as carefully as the production one.
+3. The credential is a secret of the GraphQL API task and of the worker task that runs the identity jobs of section 4.8, and of nothing else.
+4. Creating organisations needs an instance-level manager role, and the instance is shared by test and production. The CTO accepted on 2026-12-03 that Thoth's backend holds an instance-wide role. The role set is the smallest that the pre-implementation check of section 9 shows to be sufficient, and it is recorded on the stage issue.
+5. The project-ID pin of section 4.2 limits which role grants Thoth makes. It is not a limit on the credential, and it does not limit operations on organisations or on accounts as a whole. Section 4.5 rules 4 and 5 are the limits for those, and the test credential is protected as carefully as the production one.
 
 ### 4.4 System of record
 
@@ -96,64 +97,77 @@ Thoth's API gains one module that owns every ZITADEL management call, behind an 
 
 Phase 1 operations require `SUPERUSER` (`require_superuser`), checked before any ZITADEL call:
 
-- set up identity for a publisher: create the organisation, set its domain, grant the project with the publisher roles, store `zitadel_id`;
-- invite a person to a publisher: reuse the account when the email already has one, otherwise create it in the publisher's organisation and send ZITADEL's invitation; then grant roles;
-- change a person's role for a publisher; remove a person from a publisher;
-- resend an invitation; deactivate or reactivate an account;
-- delete an account; change an account's email; send a password reset; reset an account's second factors (included in phase 1 by the CTO on 2026-12-03);
+- set up identity for a publisher: create the organisation, set its domain, grant the project with the roles the publisher's package allows, store `zitadel_id`;
+- invite a person to a publisher: reuse the account when the email already has one (rule 6), otherwise create it in the publisher's organisation and have ZITADEL send its invitation; then grant roles. A staff invitation grants at once, as the manual procedure does;
+- change a person's preset for a publisher; remove a person from a publisher;
+- resend an invitation to an account that has not been activated;
+- account-level operations (included in phase 1 by the CTO on 2026-12-03): deactivate or reactivate an account, delete an account, change an account's email, send a password reset, reset an account's second factors;
 - read the directory, one person, one publisher's access and its setup status.
 
 Rules that hold for every caller:
 
-1. Clients name a role preset, never a role key or a project ID. `USER` is `PUBLISHER_USER` and `WORK_LIFECYCLE`; `ADMIN` adds `PUBLISHER_ADMIN`. Package-dependent roles come from section 4.7.
-2. `SUPERUSER` and the machine roles of `ADR-0008` are never granted, changed or removed through these operations.
-3. Account-level operations (deactivate, delete, change email, password reset, second-factor reset) refuse to act on an account that holds `SUPERUSER` or a machine role, and delete also refuses the caller's own account.
-4. Thoth never sets, receives or relays a password. A password reset asks ZITADEL to send its own message.
-5. A second-factor reset and an account deletion require a staff reason, which is recorded.
-6. ZITADEL's own invitation message is the only message sent to a new user (CTO, 2026-12-03). Thoth sends no email.
+1. Clients name a role preset, never a role key or a project ID. `USER` is `PUBLISHER_USER` and `WORK_LIFECYCLE`; `ADMIN` adds `PUBLISHER_ADMIN`. Each preset also carries the package-dependent roles that section 4.7 allows for the publisher.
+2. The managed roles are `PUBLISHER_USER`, `PUBLISHER_ADMIN`, `WORK_LIFECYCLE` and `CDN_WRITE`. These operations, the role sync and the reconcile grant, change and remove only those four role keys, in the pinned project. Every other role key, `SUPERUSER` and every present or future unscoped role included, is never touched.
+3. A protected account is one that, in either environment's project, holds `SUPERUSER` or any unscoped role, or that holds any ZITADEL manager role, or that is a machine user. No account-level operation acts on a protected account, and delete also refuses the caller's own account.
+4. Account-level operations are enabled by a deployment setting of their own, and only the production deployment may have it on without limit. A deployment that is not production acts at account level only on an account that holds no grant outside its pinned project and whose home organisation is linked to one of its publishers. If the service account cannot read what rules 3 and 4 need (grants of the other project, manager roles), account-level operations stay off on that deployment.
+5. An organisation is created only by publisher setup, for a publisher that has none. The organisation that owns Thoth's projects is never a target of any operation, sync or reconcile, whatever a `zitadel_id` says.
+6. An existing account is reused only when exactly one human account holds the address as a verified email. More than one match is refused and reported. A machine user is never matched.
+7. Thoth never sets, receives, returns or logs a password, or an invitation, verification or reset code or link. ZITADEL delivers each to the account's own address. Thoth never marks an email address as verified: a changed address must be verified by its holder through ZITADEL before it takes effect.
+8. Every write operation requires a short staff reason, which is recorded (`ADR-0010` section 4.7). The reason must not contain a name or an email address.
+9. Account-level operations are rate limited per caller and in total.
+10. ZITADEL's own messages are the only messages sent to a user (CTO, 2026-12-03). Thoth sends no email.
 
 ### 4.6 Audit
 
-1. Thoth records every identity operation it performs: the acting user's ID, the action, the target user ID, the publisher, the roles before and after, the ZITADEL resource IDs, the outcome, the reason where one is required, and the time.
-2. The record holds identifiers, not names or email addresses.
-3. A record is written for a refused or failed operation as well as a successful one.
-4. ZITADEL's event log keeps recording the same changes under the service account. The two are reconcilable by resource ID.
+1. Thoth keeps an append-only record of every identity write it attempts for an authenticated caller: the actor, the action, the target user ID, the publisher, the roles before and after, the ZITADEL resource IDs, the reason, the outcome and the times. Refusals of authenticated callers are recorded; anonymous requests are only counted. Reads are not recorded.
+2. The intent is committed before the first ZITADEL call and the outcome after it. An operation whose intent cannot be recorded does not start.
+3. The outcome is one of succeeded, refused, failed or indeterminate. Indeterminate means ZITADEL may or may not have applied the change (for example a timeout); it is never reported as success or as failure, and it is settled by repeating the operation (section 4.8) or by the reconcile.
+4. For a change made by the role sync or the reconcile, the actor is a named system actor, and the record carries the ID of the package change or reconcile run that caused it.
+5. The record holds identifiers, not names or email addresses. Where no user ID can identify the target (an invitation to an address with no account, the two addresses of an email change, a deleted account), it holds a keyed hash of the address, so that a known address can be matched to a record that does not disclose it.
+6. The record is the identity domain's own record under `ADR-0010` section 4.9. It follows the semantics of the common operational envelope of `ADR-0010` section 4.4 (actor, trigger, subject, status, idempotency, attempts) and reaches Admin through that envelope; it is not a second staff-facing operational model.
+7. ZITADEL's event log keeps recording the same changes under the service account. The two are reconcilable by resource ID.
 
 ### 4.7 Package-to-role matrix
 
-The CTO decided on 2026-12-03 that packages and the roles they allow are held in one matrix and kept in sync.
+The CTO decided on 2026-12-03 that packages and the roles they allow are held in one matrix and kept in sync, and that a downgrade removes the roles the new package does not allow.
 
-1. One code-derived matrix in Thoth states which publisher-scoped ZITADEL roles each package allows. It is separate from the capability codes of `ADR-0001`: a capability is a Thoth API entitlement, a role is a ZITADEL grant, and this ADR does not change `package-capability-matrix.md`.
-2. Initial content: `PUBLISHER_USER`, `PUBLISHER_ADMIN` and `WORK_LIFECYCLE` on every package; `CDN_WRITE` on `OBELISK`, `SPHINX` and `PYRAMID`. The `CDN_WRITE` row restates the staff procedure and is for the CTO to confirm at content approval.
-3. Every grant made under section 4.5 is computed from a preset and this matrix.
-4. When a publisher's package changes, Thoth removes from its users the roles the new package does not allow and adds the ones it newly allows. The package change itself never waits for ZITADEL: if ZITADEL cannot be reached, the role sync is recorded as pending and retried until done.
-5. A reconcile compares every publisher's project grant and user grants with the matrix, on a schedule and on demand, corrects differences and records each correction under section 4.6. It also covers a change to the matrix itself and edits made by hand in ZITADEL.
-6. The reconcile never removes `SUPERUSER`, a machine role, or a grant outside the deployment's pinned project.
+1. One code-derived matrix states which managed roles each package allows. It lives inside the package mapping implementation of `ADR-0001` section 4.2, as a second output beside capability codes, so feature code still never compares package names. It changes no capability code and no row of `package-capability-matrix.md`.
+2. Initial content: `PUBLISHER_USER`, `PUBLISHER_ADMIN` and `WORK_LIFECYCLE` on every package; `CDN_WRITE` on `OBELISK`, `SPHINX` and `PYRAMID`. The `CDN_WRITE` row restates the staff procedure, and the CTO confirmed it on 2026-12-03.
+3. Enforcement is in Thoth, at authorization time: a publisher-scoped role counts only if the matrix allows it for the publisher's current package. A downgrade therefore takes effect with the package change and fails closed, whatever ZITADEL holds. Turning this rule on is its own stage, after a report of the existing grants it would stop counting.
+4. The target for one person at one publisher is a function of the preset and the package: the preset's roles plus the package-dependent roles the matrix allows. A person's preset is read from their grant: it is the preset whose roles equal the grant's roles other than the package-dependent ones. A grant that matches no preset has no target.
+5. The organisation's project grant holds exactly the roles the publisher's package allows.
+6. Role sync. When a publisher's package changes, Thoth brings the organisation's project grant and each person's grant to the new target: it removes the roles the new package does not allow, and adds the newly allowed package-dependent roles to people who have a preset. From a grant with no target it only removes roles the package does not allow, and never adds. The package change itself never waits for ZITADEL. The role sync is the direct effect of that staff command, not a reconciliation repair.
+7. Reconcile. A reconcile compares every publisher's project grant and user grants with their targets, on a schedule and on demand, and reports the differences, including grants with no target, organisations linked to no publisher or to more than one, and edits made by hand in ZITADEL. As `ADR-0010` section 4.12 and its invariants 22 and 23 require, it only reports. This ADR is the architecture decision for letting it correct identity grants; correction is turned on per environment only by its own CTO activation decision, with its own setting, a dry-run comparison first and the stop conditions of item 8.
+8. A correcting reconcile: never reads an incomplete or failed listing as "no grants"; stops and reports when one run would change more than a fixed number of grants; corrects only grants in an organisation linked to exactly one publisher of the deployment; does not touch an operation that is in flight; and never adds a role to a person whose grant has no target.
 
-### 4.8 Consistency and failure
+### 4.8 Consistency, failure and where the work runs
 
 1. Each multi-step operation is written so that repeating it completes it: every step first checks whether its result exists. Setting up a publisher stores `zitadel_id` as soon as the organisation exists.
-2. If ZITADEL cannot be reached, an operation fails with a clear error and changes nothing in Thoth, except as section 4.7 item 4 provides.
-3. Thoth does not repair drift outside the reconcile of section 4.7.
+2. If ZITADEL cannot be reached, an operation fails with a clear error and changes no publisher or grant state in Thoth beyond what item 1 and section 4.6 state.
+3. The role sync and the reconcile are jobs of the shared engine of `ADR-0012`, run by its default executor, which calls the identity module in process and not through the GraphQL API. They add no second retry or scheduling mechanism. A role sync that cannot reach ZITADEL is retried by the engine; until it completes, section 4.7 item 3 already denies the removed roles.
+4. Thoth does not repair drift outside the role sync and the reconcile of section 4.7.
 
-### 4.9 Activation switch
+### 4.9 Activation settings
 
-The capability has a deployment switch with the modes `off`, `read` and `write`. A deployment without a configured credential behaves as `off`. Production starts at `off`.
+1. The capability has a deployment switch with the modes `off`, `read` and `write`. A deployment without a configured credential behaves as `off`. Production starts at `off`.
+2. `read` allows the directory reads and the reporting reconcile. `write` also allows the write operations and the role sync.
+3. Account-level operations (section 4.5 rule 4) and reconcile correction (section 4.7 item 7) each have a setting of their own, off by default, that takes effect only in `write`.
+4. Setting the switch back to `read` or `off` stops the write operations, the role sync and any correction. The authorization rule of section 4.7 item 3 does not depend on the switch.
 
 ### 4.10 Phase 2: publisher self-management
 
-Decided in outline here so that phase 1 is built to extend to it; it is started only by a separate CTO go.
+Decided in outline here so that phase 1 is built to extend to it; it is started only by a separate CTO go on its own specification.
 
-1. A user with `PUBLISHER_ADMIN` for a publisher may, for that publisher only: invite a person, change a person between `USER` and `ADMIN`, remove a person, and resend an invitation. The guard is `require_publisher_admin_for`.
+1. A user with both `PUBLISHER_ADMIN` and `PUBLISHER_USER` for a publisher may, for that publisher only: invite a person, change a person between `USER` and `ADMIN`, remove a person, and resend an invitation to an account that has not been activated.
 2. A publisher admin may invite an address outside the publisher's email domain (CTO, 2026-12-03).
-3. A publisher admin can never perform an account-level operation, set up a publisher, or see a person's other publishers. They see name, email, role and invitation state of people with access to their own publisher.
-4. A publisher admin cannot remove or demote the last `ADMIN` of the publisher, or themselves.
-5. An invitation returns the same result whether or not the address already had an account.
+3. A publisher admin can never perform an account-level operation, set up a publisher, or see a person's other publishers. Creating an account by invitation and resending that invitation are the only effects on an account that a publisher admin can cause.
+4. A publisher admin cannot remove or demote the last `ADMIN` of the publisher, or themselves. Any admin may otherwise make, demote or remove another admin of the same publisher.
+5. A publisher admin must not be able to learn from an invitation whether an address already had an account, or its holder's name. The response is the same in both cases, and until the invited person has accepted, the admin sees only the address they typed and a pending state. After that they see name, email, role and state of the people with access to their own publisher. The mechanism, and anything Thoth must store for it, is for the phase 2 specification.
 6. Invitations are rate limited per publisher.
 
 ### 4.11 API tokens: direction only
 
-The CTO's direction of 2026-12-03, recorded so later work does not contradict it; it is not to be built under this ADR. A publisher admin creates a permanent API token for themselves and can revoke it; availability may depend on the package. A token is a ZITADEL service account in the publisher's organisation that carries at most its owner's roles for that publisher, is shown once, is never stored or logged by Thoth, and is revoked when its owner loses access. Building it needs its own specification and CTO go.
+The CTO's direction of 2026-12-03, recorded so later work does not contradict it; it is not to be built under this ADR. A publisher admin creates a permanent API token for themselves and can revoke it; availability may depend on the package. A token is a ZITADEL service account in the publisher's organisation that carries at most its owner's roles for that publisher, is shown once, is never stored or logged by Thoth, and is revoked when its owner loses access. Building it needs its own specification and CTO go, which must also settle where the owner link is kept and how the role sync covers token accounts.
 
 ## 5. Consequences
 
@@ -163,58 +177,63 @@ Positive:
 - One directory answers who can access a publisher and who can access several.
 - Every change is attributable to a person and a publisher.
 - Publisher self-management is one more guard on the same operations.
-- Role grants follow packages instead of drifting from them.
+- Role grants follow packages instead of drifting from them, and a downgrade is effective at once.
 
 Negative:
 
-- Thoth's API holds a credential with instance-wide power in ZITADEL, on an instance shared by test and production (accepted, section 4.3).
-- Thoth's API gains an outbound dependency for these operations and a scheduled reconcile.
+- Thoth's backend holds a credential with instance-wide power in ZITADEL, on an instance shared by test and production (accepted, section 4.3), in two tasks.
+- A superuser's access token is held by the browser, as today, and now also carries account-level power over publisher accounts: deactivation, deletion, email change and resets. It is bounded by section 4.5 rules 3, 4, 7, 8 and 9 and by the audit record, and it never yields a password or a code. A requirement to authenticate again for these operations is not part of this decision.
+- Thoth gains an outbound dependency for these operations, and two kinds of identity job.
 - ZITADEL's own log attributes changes to a service account; attribution to a person exists only in Thoth's record.
-- Changes made by hand in ZITADEL can now be reverted by the reconcile, so staff must make publisher role changes through Thoth once `write` is on.
+- A role granted by hand in ZITADEL that the package does not allow stops counting, and can later be removed by a correcting reconcile, so staff must make publisher role changes through Thoth once `write` is on.
+- Every staff write needs a typed reason.
+- Deleting an account leaves the user ID in Thoth's history tables pointing at nothing; deactivation is the normal way to end access.
 
 ## 6. Invariants created by this decision
 
 1. No client other than Thoth's API calls a ZITADEL management API for publisher identity.
-2. The ZITADEL management credential exists only in the GraphQL API task's secret.
+2. The ZITADEL management credential exists only in the secrets of the GraphQL API task and of the worker task that runs identity jobs.
 3. Every identity operation is authorized by Thoth's policy layer before any ZITADEL call, and denied means nothing was sent.
-4. No operation of this capability grants, changes or removes `SUPERUSER` or a machine role.
+4. This capability grants, changes and removes only the four managed roles. It never touches `SUPERUSER`, any unscoped role, or any other role key.
 5. Role keys and project IDs are never client input.
-6. Every identity operation, successful or not, is in Thoth's audit record.
-7. ZITADEL remains the only store of users and grants; Thoth stores no names, emails, passwords or tokens for this capability.
-8. A deployment acts only on the project it is pinned to.
-9. A publisher-scoped caller can never act on another publisher or on an account as a whole.
+6. No identity write reaches ZITADEL before its intent is in Thoth's append-only audit record, and every such record gets an outcome.
+7. ZITADEL remains the only store of users and grants. Thoth stores no names, email addresses, passwords, codes or tokens for this capability.
+8. A deployment grants, changes and removes roles only in the project it is pinned to. Account-level operations never act on a protected account, and a deployment that is not production never acts on an account that holds a grant outside its own project.
+9. A publisher-scoped role counts only while the publisher's package allows it.
+10. Nothing adds a role to a person without a preset that a person chose for them.
+11. A publisher-scoped caller can never act on another publisher, and can affect an account only by inviting it and resending that invitation.
 
 ## 7. Implementation impact
 
-This ADR's own change, documentation only: this file and its `decision-register.md` row.
+This ADR's own change, documentation only: this file, its `decision-register.md` row and a changelog line.
 
 Follow-on stages, each separately specified, reviewed and authorized:
 
 - a pre-implementation check against the test project (section 9);
-- `thoth`: the identity module and read operations with the switch; then the audit migration, the write operations, the matrix and the reconcile. HIGH risk (auth/security, migration, external writes): escalated review and CTO merge approval;
-- `infrastructure`: the secret, the project ID and the switch for the GraphQL API task. HIGH risk (provider configuration);
+- `thoth`: the identity module and read operations with the switch; then the audit migration, the write operations, the matrix with its authorization rule, the role sync and the reporting reconcile. HIGH risk (auth/security, migration, external writes): escalated review and CTO merge approval;
+- `infrastructure`: the secret, the project ID and the settings for the GraphQL API task and the worker task, and an alarm ahead of the key's expiry. HIGH risk (provider configuration);
 - `thoth-app`: Admin directory, person and publisher access pages, then the action forms and audit view;
 - `thoth zitadel setup`: declare `WORK_LIFECYCLE` and `CDN_WRITE`, closing the gap its comment records;
 - the staff procedure, rewritten when production moves to `write`;
-- phase 2 and API tokens, only on their own CTO go.
+- account-level operations, reconcile correction, phase 2 and API tokens, each only on its own CTO go.
 
-Compatibility: the new GraphQL operations are additive. thoth-app must tolerate an API where the switch is `off` or `read`. No existing operation, token or sign-in flow changes.
+Compatibility: the new GraphQL operations are additive. thoth-app must tolerate an API where the switch is `off` or `read`. No existing operation, token or sign-in flow changes. The authorization rule of section 4.7 item 3 changes what an existing grant is worth for a publisher whose package does not allow the role, which is why it has a stage and a report of its own.
 
 ## 8. Migration, rollout and rollback
 
-Migration: one additive table for the audit record, plus what the pending role sync of section 4.7 needs. No existing table changes and no data is backfilled. Existing ZITADEL organisations, users and grants are adopted as they are; the first reconcile reports its differences before it is allowed to correct them.
+Migration: one additive table for the audit record. The identity jobs use the engine of `ADR-0012` and add no table of their own. No existing table changes and no data is backfilled. Existing ZITADEL organisations, users and grants are adopted as they are.
 
-Rollout: `read` on test, then production; `write` on test with throwaway publishers on the test project; `write` on production with the rewritten staff procedure. The reconcile runs report-only before it corrects.
+Rollout: `read` on test, then production, with the reporting reconcile; `write` on test with throwaway publishers on the test project; `write` on production with the rewritten staff procedure. Account-level operations and reconcile correction follow by their own decisions (section 4.9). Throwaway organisations and users made on the shared instance are listed on the stage issue and removed by hand afterwards.
 
-Rollback: set the switch to `read` or `off`. Staff return to the ZITADEL console. Nothing Thoth created in ZITADEL needs undoing, because it is the same structure staff create by hand. The audit table stays. Rolling back this decision requires a superseding ADR.
+Rollback: set the switch to `read` or `off`. Staff return to the ZITADEL console. Nothing Thoth created in ZITADEL for a real publisher needs undoing, because it is the same structure staff create by hand. The audit table stays. Rolling back this decision requires a superseding ADR.
 
 ## 9. Validation
 
 - Section 1's code facts were read from the files named there on 2026-12-03. The operational facts are from the CTO and project records and are for the independent review to weigh as such.
 - ZITADEL's documentation was read on 2026-12-03 for organisation creation, invitation codes, role assignment (the v2 authorization service, which replaces the deprecated v1 user-grant calls), administrator roles and token exchange.
-- Not yet verified, and required before the first implementation stage: the smallest role set for the service account; whether one listing call spans all organisations or one call per organisation is needed; the calls for organisation domains, project grants, email change, password reset and second-factor removal; how a username follows an email change; and invitation delivery. This check writes throwaway objects to the test project and needs its own CTO go.
+- Not yet verified, and required before the first implementation stage: the smallest role set for the service account; whether the service account can read grants of the other environment's project and manager roles (section 4.5 rules 3 and 4 depend on it); whether one listing call spans all organisations or one call per organisation is needed; whether email addresses are unique on the instance and how a verified email is told from an unverified one; the calls for organisation domains, project grants, email change, password reset and second-factor removal, and that each can be made without a code being returned to the caller; what setting an organisation's domain does to existing accounts of other organisations; what removing a role from a project grant does to user grants that hold it; whether ZITADEL tells the old address about an email change; how a username follows an email change; and invitation delivery. This check writes throwaway objects to the test project and needs its own CTO go.
 - This ADR's independent exact-head review on its pull request.
 
 ## 10. Approval
 
-Not approved. This version is the candidate for the CTO's content approval on its pull request. The CTO's answers of 2026-12-03 cited above are decision input, not approval of this text.
+Not approved. This version is the candidate for the CTO's content approval on its pull request. The CTO's answers of 2026-12-03 cited above are decision input, not approval of this text. Content approval of this text also decides the points it proposes without a recorded CTO answer: that a package upgrade adds `CDN_WRITE` to everyone with a preset (section 4.7 item 6); the non-production limit on account-level operations (section 4.5 rule 4); a reason for every staff write (rule 8); no repeated authentication for account-level operations (section 5); and that any publisher admin may make or remove another admin (section 4.10 item 4).
