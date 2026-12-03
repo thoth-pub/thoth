@@ -450,6 +450,49 @@ mod tests {
         );
     }
 
+    #[actix_web::test]
+    async fn a_document_over_a_limit_is_refused_before_it_is_parsed() {
+        // Nested far deeper than the pinned parser survives: were the document
+        // parsed at all, by the mutation guard or for execution, the stack
+        // would overflow and abort this test process.
+        let depth = 20_000;
+        let query = format!("{}{}", "{a".repeat(depth), "}".repeat(depth));
+        let mutation = format!("mutation {query}");
+        for mode in [
+            MutationGuardMode::Off,
+            MutationGuardMode::Observe,
+            MutationGuardMode::Enforce,
+        ] {
+            for document in [&query, &mutation] {
+                let (status, body) = post(mode, document).await;
+                assert_validation_failure_convention(status, &body, "document limit");
+                assert!(
+                    body.contains("nested more than 64 levels deep"),
+                    "expected the depth refusal; got: {body}"
+                );
+            }
+        }
+    }
+
+    #[actix_web::test]
+    async fn fragment_cycles_and_repeated_fragments_are_refused_at_the_handler() {
+        let (status, body) = post(
+            MutationGuardMode::Enforce,
+            "{ ...a } fragment a on QueryRoot { ...b } fragment b on QueryRoot { ...a }",
+        )
+        .await;
+        assert_validation_failure_convention(status, &body, "fragment cycle");
+        assert!(body.contains("in a cycle"), "got: {body}");
+
+        let (status, body) = post(
+            MutationGuardMode::Enforce,
+            "{ ...a } fragment a on QueryRoot { __typename } fragment a on QueryRoot { __typename }",
+        )
+        .await;
+        assert_validation_failure_convention(status, &body, "repeated fragment");
+        assert!(body.contains("more than once"), "got: {body}");
+    }
+
     /// A `metricWidget` selection with valid coercible arguments.
     const WIDGET_QUERY: &str = concat!(
         "{ metricWidget(input: {doi: \"10.1234/widget-http\", ",
