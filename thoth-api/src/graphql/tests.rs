@@ -5178,3 +5178,116 @@ mod metrics_legacy_parent_deletes {
         }
     }
 }
+
+/// A query nested to exactly the document depth limit, through the real
+/// `work`, `imprint`, `publisher`, `imprints` and `works` resolvers.
+fn document_at_the_depth_limit() -> String {
+    // The field that opens each level and an identifier of the type it
+    // returns.
+    let cycle = [
+        ("imprint", "imprintId"),
+        ("publisher", "publisherId"),
+        ("imprints", "imprintId"),
+        ("works", "workId"),
+    ];
+    // Two levels are the operation's own braces and `work`'s.
+    let levels = document_limits::MAX_DOCUMENT_DEPTH - 2;
+    let mut query = String::from("query($id: Uuid!) { work(workId: $id) { ");
+    let mut leaf = "workId";
+    for level in 0..levels {
+        let (field, identifier) = cycle[level % cycle.len()];
+        query += &format!("{field} {{ ");
+        leaf = identifier;
+    }
+    query += leaf;
+    query += &" }".repeat(levels + 2);
+    query
+}
+
+#[test]
+fn a_document_at_the_depth_limit_runs_on_a_worker_sized_stack() {
+    // Documents the limits allow must not exhaust the stack of the thread
+    // that serves them: an overflow aborts the process. An actix worker has
+    // Rust's default thread stack of 2 MiB, so run validation and async
+    // execution on a thread of that size. Measured on 2026-12-03, this test
+    // needs between 256 and 512 KiB in a release build and between 1.25 and
+    // 1.5 MiB in a debug build.
+    let nested = document_at_the_depth_limit();
+    assert_eq!(document_limits::check_document(&nested), None);
+    assert!(
+        document_limits::check_document(&nested.replacen(" }", " { a } }", 1)).is_some(),
+        "the nested document must sit exactly at the limit"
+    );
+
+    // The longest chain of fragment spreads the depth limit allows.
+    let links = document_limits::MAX_DOCUMENT_DEPTH - 2;
+    let mut spreads = String::from("{ ...f0 }");
+    for link in 0..links {
+        spreads += &format!(" fragment f{link} on QueryRoot {{ ...f{} }}", link + 1);
+    }
+    spreads += &format!(" fragment f{links} on QueryRoot {{ __typename }}");
+    assert_eq!(document_limits::check_document(&spreads), None);
+
+    let worker = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (_guard, pool) = test_db::setup_test_db();
+            let schema = create_schema();
+            let superuser = test_db::test_superuser("user-document-limits");
+            let context = test_db::test_context_with_user(pool.clone(), superuser);
+
+            let publisher = create_with_data(
+                &schema,
+                &context,
+                "createPublisher",
+                "NewPublisher",
+                "publisherId",
+                make_new_publisher("org-document-limits"),
+            );
+            let imprint = create_with_data(
+                &schema,
+                &context,
+                "createImprint",
+                "NewImprint",
+                "imprintId",
+                make_new_imprint(json_uuid(&publisher["publisherId"])),
+            );
+            let work = create_with_data(
+                &schema,
+                &context,
+                "createWork",
+                "NewWork",
+                "workId",
+                make_new_book_work(
+                    json_uuid(&imprint["imprintId"]),
+                    Doi::from_str("10.1234/document-limits").unwrap(),
+                ),
+            );
+
+            let mut vars = Variables::new();
+            insert_var(&mut vars, "id", json_uuid(&work["workId"]));
+            let data = execute_graphql(&schema, &context, &nested, Some(vars));
+            // Every level resolved: the innermost identifier is in the answer.
+            let mut value = &data["work"];
+            let mut levels = 0;
+            while value.is_object() || value.is_array() {
+                value = match value {
+                    JsonValue::Array(items) => &items[0],
+                    other => other
+                        .as_object()
+                        .and_then(|object| object.values().next())
+                        .expect("an empty object in the answer"),
+                };
+                levels += 1;
+            }
+            assert!(value.is_string(), "expected an identifier, got {value:?}");
+            assert!(levels >= document_limits::MAX_DOCUMENT_DEPTH - 2);
+
+            let data = execute_graphql(&schema, &context, &spreads, None);
+            assert_eq!(data["__typename"], "QueryRoot");
+        })
+        .expect("failed to start the worker-sized thread");
+    worker
+        .join()
+        .expect("the worker-sized thread did not finish");
+}
