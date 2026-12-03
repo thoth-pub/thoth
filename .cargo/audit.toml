@@ -23,8 +23,9 @@ ignore = [
     # actix-web moves to cookie 0.18.3 or later.
     "RUSTSEC-2026-0594",
     # rsa 0.9 (via zitadel and openidconnect): timing side channel in
-    # private-key operations. Thoth only verifies signatures. No fixed 0.9
-    # release exists; remove when zitadel moves to rsa 0.10 or later.
+    # private-key operations. This crate is only used to verify signatures;
+    # Thoth signs with a different library. No fixed 0.9 release exists;
+    # remove when zitadel moves to rsa 0.10 or later.
     "RUSTSEC-2023-0071",
     # h2 0.3 (via actix-http): unbounded empty DATA frames. Both servers
     # disable HTTP/2 (`auto_h2c(false)`), so this code is not reachable.
