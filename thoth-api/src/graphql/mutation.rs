@@ -999,6 +999,22 @@ impl MutationRoot {
             .map_err(IntoFieldError::into_field_error)
     }
 
+    #[graphql(
+        description = "Set or clear the URL of a publisher's CMS. Superuser only. Pass null to clear; leaving the argument out is the same as null. The URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters; it is stored exactly as given. Setting it does not depend on, or change, the subscription package."
+    )]
+    fn set_publisher_cms_url(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+        #[graphql(description = "The CMS URL, or null to clear it")] cms_url: Option<String>,
+    ) -> FieldResult<Publisher> {
+        PublisherPolicy::can_set_cms_url(context)?;
+        let publisher: Publisher = context.load_current(&publisher_id)?;
+
+        publisher
+            .set_cms_url(context, cms_url.as_deref())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
     #[graphql(description = "Update an existing imprint with the specified values")]
     fn update_imprint(
         context: &Context,

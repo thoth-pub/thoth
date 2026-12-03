@@ -157,6 +157,34 @@ impl Publisher {
         })
     }
 
+    /// Set or clear the publisher's CMS URL (thoth#1116).
+    ///
+    /// The caller has already passed
+    /// [`PublisherPolicy::can_set_cms_url`](super::policy::PublisherPolicy).
+    /// Validates the value, then updates only this column and records a history
+    /// entry in one transaction.
+    pub(crate) fn set_cms_url<C: crate::policy::PolicyContext>(
+        &self,
+        ctx: &C,
+        url: Option<&str>,
+    ) -> ThothResult<Publisher> {
+        use diesel::Connection;
+
+        if let Some(url) = url {
+            // The error text is fixed and never repeats the value.
+            super::validate_cms_url(url).map_err(|_| thoth_errors::ThothError::InvalidCmsUrl)?;
+        }
+        let user_id = ctx.user_id()?;
+        let mut connection = ctx.db().get()?;
+        connection.transaction(|connection| {
+            let updated: Publisher = diesel::update(publisher::table.find(self.publisher_id))
+                .set(publisher::cms_url.eq(url))
+                .get_result(connection)?;
+            self.new_history_entry(user_id).insert(connection)?;
+            Ok::<_, thoth_errors::ThothError>(updated)
+        })
+    }
+
     /// Publishers with an **enabled** assignment for `platform`.
     ///
     /// One set-based join query. The composite assignment primary key

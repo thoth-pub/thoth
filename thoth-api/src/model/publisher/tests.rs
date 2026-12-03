@@ -1179,3 +1179,152 @@ mod metrics_dashboard_url_db {
         .is_ok());
     }
 }
+
+mod cms_url {
+    use super::*;
+
+    #[test]
+    fn follows_the_same_rules_as_the_dashboard_url() {
+        for url in [
+            "https://cms.example.org",
+            "https://cms.example.org:8443/admin",
+        ] {
+            assert!(validate_cms_url(url).is_ok(), "{url}");
+        }
+        for url in [
+            "",
+            "http://cms.example.org",
+            "https://",
+            "https://u@cms.example.org",
+            "https://cms.example.org?x=1",
+            "https://cms.example.org/a b",
+        ] {
+            assert!(validate_cms_url(url).is_err(), "{url:?}");
+        }
+        let prefix = "https://example.org/";
+        let at_limit = format!("{prefix}{}", "a".repeat(CMS_URL_MAX_CHARS - prefix.len()));
+        assert!(validate_cms_url(&at_limit).is_ok());
+        assert!(validate_cms_url(&format!("{at_limit}a")).is_err());
+    }
+
+    #[test]
+    fn publisher_json_without_the_field_remains_readable() {
+        let legacy = r#"{
+            "publisherId": "00000000-0000-0000-0000-000000000001",
+            "publisherName": "Legacy Press",
+            "publisherShortname": null,
+            "publisherUrl": null,
+            "zitadelId": null,
+            "accessibilityStatement": null,
+            "accessibilityReportUrl": null,
+            "createdAt": "1970-01-01T00:00:00Z",
+            "updatedAt": "1970-01-01T00:00:00Z"
+        }"#;
+        let publisher: Publisher = serde_json::from_str(legacy).unwrap();
+        assert_eq!(publisher.cms_url, None);
+    }
+}
+
+#[cfg(feature = "backend")]
+mod cms_url_db {
+    use super::*;
+    use diesel::prelude::*;
+    use diesel::sql_query;
+    use diesel::sql_types::Text;
+
+    use crate::model::publisher::policy::PublisherPolicy;
+    use crate::model::tests::db::{
+        create_publisher, setup_test_db, test_context_with_user, test_superuser,
+        test_user_with_role,
+    };
+    use crate::policy::Role;
+    use crate::schema::publisher_history;
+
+    const URL: &str = "https://cms.example.org/admin";
+
+    fn history_count(pool: &crate::db::PgPool, id: Uuid) -> i64 {
+        let mut connection = pool.get().expect("Failed to get DB connection");
+        publisher_history::table
+            .filter(publisher_history::publisher_id.eq(id))
+            .count()
+            .get_result(&mut connection)
+            .expect("Failed to count history")
+    }
+
+    #[test]
+    fn only_a_superuser_passes_the_write_policy() {
+        let (_guard, pool) = setup_test_db();
+        let publisher = create_publisher(pool.as_ref());
+        let org_id = publisher.zitadel_id.clone().expect("zitadel id");
+
+        let super_ctx = test_context_with_user(pool.clone(), test_superuser("cms-super"));
+        assert!(PublisherPolicy::can_set_cms_url(&super_ctx).is_ok());
+        for role in [Role::PublisherAdmin, Role::PublisherUser] {
+            let user = test_user_with_role("cms-user", role, &org_id);
+            let ctx = test_context_with_user(pool.clone(), user);
+            assert!(PublisherPolicy::can_set_cms_url(&ctx).is_err());
+        }
+    }
+
+    #[test]
+    fn set_replace_and_clear_write_history_each_time() {
+        let (_guard, pool) = setup_test_db();
+        let publisher = create_publisher(pool.as_ref());
+        assert_eq!(publisher.cms_url, None);
+        let ctx = test_context_with_user(pool.clone(), test_superuser("cms-super"));
+        let before = history_count(&pool, publisher.publisher_id);
+
+        let set = publisher.set_cms_url(&ctx, Some(URL)).expect("set");
+        assert_eq!(set.cms_url.as_deref(), Some(URL));
+        assert_eq!(set.subscription_package, publisher.subscription_package);
+        assert_eq!(set.metrics_dashboard_url, publisher.metrics_dashboard_url);
+
+        let other = "https://cms.example.net";
+        let replaced = set.set_cms_url(&ctx, Some(other)).expect("replace");
+        assert_eq!(replaced.cms_url.as_deref(), Some(other));
+        let cleared = replaced.set_cms_url(&ctx, None).expect("clear");
+        assert_eq!(cleared.cms_url, None);
+
+        assert_eq!(history_count(&pool, publisher.publisher_id), before + 3);
+    }
+
+    #[test]
+    fn an_invalid_value_is_refused_without_a_write_or_history_row() {
+        let (_guard, pool) = setup_test_db();
+        let publisher = create_publisher(pool.as_ref());
+        let ctx = test_context_with_user(pool.clone(), test_superuser("cms-super"));
+        let before = history_count(&pool, publisher.publisher_id);
+
+        for bad in ["http://cms.example.org", "https://u@cms.example.org", ""] {
+            let err = publisher
+                .set_cms_url(&ctx, Some(bad))
+                .expect_err("must refuse");
+            assert!(!format!("{err}").contains(bad) || bad.is_empty());
+        }
+        assert_eq!(history_count(&pool, publisher.publisher_id), before);
+    }
+
+    #[test]
+    fn database_check_rejects_values_the_api_would_refuse() {
+        let (_guard, pool) = setup_test_db();
+        let publisher = create_publisher(pool.as_ref());
+        let mut connection = pool.get().expect("Failed to get DB connection");
+        let update = |connection: &mut PgConnection, value: String| {
+            sql_query("UPDATE publisher SET cms_url = $1 WHERE publisher_id = $2")
+                .bind::<Text, _>(value)
+                .bind::<diesel::sql_types::Uuid, _>(publisher.publisher_id)
+                .execute(connection)
+        };
+        for bad in [
+            "http://cms.example.org",
+            "https://",
+            "https://u@cms.example.org",
+            "https://cms.example.org/a b",
+            "https://cms.example.org/\u{7}",
+            &format!("https://example.org/{}", "a".repeat(2048)),
+        ] {
+            assert!(update(&mut connection, bad.to_string()).is_err(), "{bad:?}");
+        }
+        assert!(update(&mut connection, URL.to_string()).is_ok());
+    }
+}

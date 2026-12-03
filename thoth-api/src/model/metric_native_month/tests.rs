@@ -1455,7 +1455,11 @@ fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {
     // schema of PUB-DASH-URL-01 is not this stage's and is left out of every
     // comparison. The citation tables (CITATIONS-01 C1) are likewise a later
     // migration's and are left out.
-    .filter(|line| !line.contains("metrics_dashboard_url") && !line.contains("metric_citation"))
+    .filter(|line| {
+        !line.contains("metrics_dashboard_url")
+            && !line.contains("cms_url")
+            && !line.contains("metric_citation")
+    })
     .collect()
 }
 

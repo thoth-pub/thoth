@@ -4227,6 +4227,23 @@ fn metrics_dashboard_url_is_public_on_publisher_and_writable_only_through_its_ow
 }
 
 #[test]
+fn cms_url_is_public_on_publisher_and_writable_only_through_its_own_mutation() {
+    let schema = create_schema();
+    let sdl = schema.as_sdl();
+
+    let publisher_type = sdl_block(&sdl, "type Publisher {");
+    assert!(publisher_type.contains("cmsUrl: String"));
+    assert!(!publisher_type.contains("cmsUrl: String!"));
+
+    for input in ["input NewPublisher {", "input PatchPublisher {"] {
+        assert!(!sdl_block(&sdl, input).contains("cmsUrl"));
+    }
+
+    let mutation_type = sdl_block(&sdl, "type MutationRoot {");
+    assert!(mutation_type.contains("setPublisherCmsUrl("));
+}
+
+#[test]
 fn package_and_capability_enums_are_sdl_reachable_only_through_protected_configuration() {
     let schema = create_schema();
     let sdl = schema.as_sdl();
