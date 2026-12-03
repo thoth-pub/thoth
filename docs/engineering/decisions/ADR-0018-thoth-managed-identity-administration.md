@@ -1,11 +1,11 @@
 # ADR-0018 - Thoth-managed identity administration
 
-Status: PROPOSED
+Status: APPROVED
 Date: 2026-12-03
-Approved by: None
-Approval date: None
+Approved by: Javi, CTO
+Approval date: 2026-12-03
 Decision owner: CTO
-Decision input: Javi, CTO, 2026-12-03 (his request and his answers to the scope's open questions are quoted in a comment on issue [#1111](https://github.com/thoth-pub/thoth/issues/1111)): staff should manage publisher user accounts from thoth-app with a much simpler workflow, the ZITADEL structure stays as it is, and publishers should later manage their own users. His answers of the same day to the scope's open questions are recorded in section 4 where they decide something.
+Decision input: Javi, CTO, 2026-12-03 (his request, his answers to the scope's open questions and his answers on the five points of section 10 are quoted in comments on issue [#1111](https://github.com/thoth-pub/thoth/issues/1111)): staff should manage publisher user accounts from thoth-app with a much simpler workflow, the ZITADEL structure stays as it is, and publishers should later manage their own users. His answers of the same day to the scope's open questions are recorded in section 4 where they decide something.
 Programmes affected: Staff Operations Console; Shared Backend Architecture (authorization and the shared job engine); Publisher Services (package capabilities)
 Repositories affected: `thoth` (documentation now; the identity module, GraphQL operations, identity jobs, one migration and tests in later stages); `thoth-app` (Admin pages in later stages; no new credential and no authorization policy); `infrastructure` (new secrets and configuration for the GraphQL API task and the worker task in a later stage)
 Supersedes: None
@@ -14,7 +14,7 @@ Superseded by: None
 
 Decision: Identity administration for publishers is a backend-owned Thoth capability. thoth-app calls GraphQL operations of Thoth's API; Thoth's API authorizes the caller and applies Thoth's rules, and only Thoth's backend (the GraphQL API and the identity jobs of its worker) calls ZITADEL's management APIs, with a dedicated service account that nothing else holds. thoth-app never calls a ZITADEL management API and holds no ZITADEL management credential. ZITADEL stays the only store of users and role grants, and its structure does not change. Thoth records every identity change it makes in its own audit record, keeps publisher role grants in step with one package-to-role matrix, and counts a publisher-scoped role only while the publisher's package allows it.
 
-Authority condition: this ADR becomes repository-authoritative only when this exact version is `APPROVED`, has received independent exact-head review and is reachable from `develop`. It decides architecture only. It authorizes no implementation, schema change, migration execution, ZITADEL write, credential creation, infrastructure change, deployment or activation.
+Authority condition: this ADR becomes repository-authoritative only when this exact approved version has received independent exact-head review and is reachable from `develop`. It decides architecture only. It authorizes no implementation, schema change, migration execution, ZITADEL write, credential creation, infrastructure change, deployment or activation.
 
 Live review, authorization and merge evidence: GitHub pull-request history of this file and issue #1111.
 
@@ -84,7 +84,7 @@ Thoth's API gains one module that owns every ZITADEL management call, behind an 
 1. A dedicated ZITADEL machine user per environment, used for nothing else. Existing administrative machine users are not reused.
 2. It authenticates with a key that expires and has a recorded rotation date, not a non-expiring token.
 3. The credential is a secret of the GraphQL API task and of the worker task that runs the identity jobs of section 4.8, and of nothing else. That worker is the default trusted pool of `ADR-0012`, never a pool that handles untrusted content; `ADR-0012` does not isolate credentials between handlers of one process, and that sharing is accepted here.
-4. Creating organisations needs an instance-level manager role, and the instance is shared by test and production. The CTO accepted on 2026-12-03 that Thoth's API holds an instance-wide role; that the worker task holds the same credential is put to him in section 10. The role set is the smallest that the pre-implementation check of section 9 shows to be sufficient, and it is recorded on the stage issue.
+4. Creating organisations needs an instance-level manager role, and the instance is shared by test and production. The CTO accepted on 2026-12-03 that Thoth's API holds an instance-wide role, and that the worker task holds the same credential (section 10). The role set is the smallest that the pre-implementation check of section 9 shows to be sufficient, and it is recorded on the stage issue.
 5. The project-ID pin of section 4.2 limits which role grants Thoth makes. It is not a limit on the credential, and it does not limit operations on organisations or on accounts as a whole. Section 4.5 rules 3, 4 and 5 are the limits for those, and the test credential is protected as carefully as the production one.
 
 ### 4.4 System of record
@@ -113,7 +113,7 @@ Rules that hold for every caller:
 5. An organisation is created only by publisher setup, for a publisher that has none. The organisation that owns Thoth's projects is never a target of any operation, sync or reconcile, whatever a `zitadel_id` says.
 6. An existing account is reused only when exactly one human account holds the address as a verified email. More than one match is refused and reported. A machine user is never matched.
 7. Thoth never sets, receives, returns or logs a password, or an invitation, verification or reset code or link. ZITADEL delivers each to the account's own address. Thoth never marks an email address as verified: a changed address is left for its holder to verify through ZITADEL.
-8. Every write operation requires a short staff reason, which is recorded (`ADR-0010` section 4.7). The reason must not contain a name or an email address.
+8. Every write operation requires a short staff reason, which is recorded (`ADR-0010` section 4.7; kept on every write by the CTO, 2026-12-03). The reason must not contain a name or an email address.
 9. Account-level operations are rate limited per caller and in total.
 10. ZITADEL's own messages are the only messages sent to a user, for now (CTO, 2026-12-03). Thoth sends no email under this ADR.
 
@@ -182,8 +182,8 @@ Positive:
 
 Negative:
 
-- Thoth's backend holds a credential with instance-wide power in ZITADEL, on an instance shared by test and production (accepted for Thoth's API, section 4.3), in two tasks, one of them the shared trusted worker pool.
-- A superuser's access token is held by the browser, as today, and now also carries account-level power over publisher accounts: deactivation, deletion, email change and resets. It is bounded by section 4.5 rules 3, 4, 7, 8 and 9 and by the audit record. Thoth never returns a password or a code, but a residual path remains: a superuser, or someone holding a superuser's token, can change an unprotected account's email to an address they control, verify it there and then ask for a reset, and so take the account over. The audit record shows it; nothing prevents it. A requirement to authenticate again for these operations is not part of this decision.
+- Thoth's backend holds a credential with instance-wide power in ZITADEL, on an instance shared by test and production (accepted, section 4.3), in two tasks, one of them the shared trusted worker pool.
+- A superuser's access token is held by the browser, as today, and now also carries account-level power over publisher accounts: deactivation, deletion, email change and resets. It is bounded by section 4.5 rules 3, 4, 7, 8 and 9 and by the audit record. Thoth never returns a password or a code, but a residual path remains: a superuser, or someone holding a superuser's token, can change an unprotected account's email to an address they control, verify it there and then ask for a reset, and so take the account over. The audit record shows it; nothing prevents it. A requirement to authenticate again for these operations is not part of this decision; the CTO accepted this residual on 2026-12-03.
 - Thoth gains an outbound dependency for these operations, and two kinds of identity job.
 - ZITADEL's own log attributes changes to a service account; attribution to a person exists only in Thoth's record.
 - A role granted by hand in ZITADEL that the package does not allow stops counting, and can later be removed by a correcting reconcile, so staff must make publisher role changes through Thoth once `write` is on.
@@ -201,7 +201,7 @@ Negative:
 7. ZITADEL remains the only store of users and grants. Thoth stores no names, email addresses, passwords, codes or tokens for this capability.
 8. A deployment grants, changes and removes roles only in the project it is pinned to. Account-level operations never act on a protected account, or on an account that neither holds a grant in the deployment's project nor is homed in an organisation of one of its publishers, and a deployment that is not production never acts at account level on an account that holds a grant outside its own project.
 9. Wherever the authorization rule of section 4.7 item 3 is on, and so wherever the switch is `write`, a publisher-scoped role counts only while the publisher's package allows it.
-10. Nothing but a staff or publisher-admin operation adds a base role. A package-dependent role is added only to a human account whose grant has a preset (section 4.7 item 4).
+10. Nothing but a staff or publisher-admin operation adds a base role to a person's grant. A package-dependent role is added only to a human account whose grant has a preset (section 4.7 item 4).
 11. A publisher-scoped caller can never act on another publisher, and can affect an account only by inviting it and resending that invitation.
 
 ## 7. Implementation impact
@@ -237,4 +237,4 @@ Rollback: set the switch to `read` or `off`. Staff return to the ZITADEL console
 
 ## 10. Approval
 
-Not approved. This version is the candidate for the CTO's content approval on its pull request. The CTO's answers of 2026-12-03 cited above are decision input, not approval of this text. Content approval of this text also decides the points it proposes without a recorded CTO answer: that the role sync, and later a correcting reconcile, add `CDN_WRITE` to every human account whose grant has a preset's base roles, however that grant was made (section 4.7 items 4, 6 and 8); the credential in the shared trusted worker pool as well as the API (section 4.3 item 3); the residual takeover path of section 5; the non-production limit on account-level operations (section 4.5 rule 4); a reason for every staff write (rule 8); no repeated authentication for account-level operations (section 5); and that any publisher admin may make or remove another admin (section 4.10 item 4).
+Approved by Javi, CTO, on 2026-12-03, on pull request thoth-pub/thoth#1112. The approval covers this exact decision content. With it the CTO decided, in his answers of the same day quoted on issue #1111, the five points this ADR proposed without an earlier answer: the role sync, and later a correcting reconcile, add `CDN_WRITE` to every human account whose grant has a preset's base roles, however that grant was made (section 4.7 items 4, 6 and 8); the credential is held by the worker task as well as the API (section 4.3 item 3); every staff write needs a reason (section 4.5 rule 8); account-level operations need no repeated authentication, and the residual takeover path of section 5 is accepted; and in phase 2 any publisher admin may make or remove another admin, except the last one (section 4.10 item 4). Repository authority follows only from independent exact-head review and merge into `develop`. Every follow-on stage of section 7 still needs its own specification, review and authorization.
