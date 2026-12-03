@@ -1,0 +1,33 @@
+# cargo-audit configuration, read by the dependency-audit workflow.
+#
+# `cargo audit` fails on vulnerability advisories and only warns about
+# unmaintained, unsound and yanked crates. Every ignored advisory needs a
+# reason and the condition under which the entry is removed.
+
+[advisories]
+ignore = [
+    # juniper 0.16: unbounded recursion and super-linear work on crafted
+    # documents. Thoth refuses such documents before juniper sees them
+    # (thoth-api/src/graphql/document_limits.rs). Remove with the upgrade to
+    # juniper 0.17.2 or later (#1108).
+    "RUSTSEC-2026-0416",
+    "RUSTSEC-2026-0417",
+    # quick-xml 0.36: quadratic duplicate-attribute check and unbounded
+    # namespace allocation in `NsReader`. Reachable only through markup
+    # submitted by authenticated editors; `NsReader` is not used. Remove with
+    # the upgrade to quick-xml 0.41 or later.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # cookie 0.16 (via actix-web 4): private-cookie nonces can repeat after a
+    # fork. Thoth sets no private cookies and does not fork. Remove when
+    # actix-web moves to cookie 0.18.3 or later.
+    "RUSTSEC-2026-0594",
+    # rsa 0.9 (via zitadel and openidconnect): timing side channel in
+    # private-key operations. Thoth only verifies signatures. No fixed 0.9
+    # release exists; remove when zitadel moves to rsa 0.10 or later.
+    "RUSTSEC-2023-0071",
+    # h2 0.3 (via actix-http): unbounded empty DATA frames. Both servers
+    # disable HTTP/2 (`auto_h2c(false)`), so this code is not reachable.
+    # Remove when actix-http moves to h2 0.4.
+    "RUSTSEC-2026-0258",
+]

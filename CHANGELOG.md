@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
   - [1107](https://github.com/thoth-pub/thoth/issues/1107) - Update dependencies to their latest compatible versions, including `actix-web` 4.20 and `actix-http` 3.22, to pick up upstream security fixes
   - [1108](https://github.com/thoth-pub/thoth/issues/1108) - Refuse GraphQL documents over a depth (64, counted through fragments), token (15,000) or expanded size (15,000 names) limit, with a fragment cycle or with a repeated fragment, before they are parsed
+  - [1109](https://github.com/thoth-pub/thoth/issues/1109) - Check `Cargo.lock` against the RustSec advisory database on pull requests that change dependencies and daily
 
 ## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
 ### Removed
