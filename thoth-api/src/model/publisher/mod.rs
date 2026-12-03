@@ -187,19 +187,40 @@ pub const METRICS_DASHBOARD_URL_MAX_CHARS: usize = 2048;
 pub fn validate_metrics_dashboard_url(url: &str) -> Result<(), &'static str> {
     const INVALID: &str = "metrics dashboard URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters";
 
-    if url.chars().count() > METRICS_DASHBOARD_URL_MAX_CHARS
-        || url.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(INVALID);
+    if is_plain_https_url(url, METRICS_DASHBOARD_URL_MAX_CHARS) {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+/// The longest CMS URL a publisher may hold, in characters.
+pub const CMS_URL_MAX_CHARS: usize = 2048;
+
+/// Check a publisher's CMS URL (thoth#1116).
+///
+/// The rules are those of [`validate_metrics_dashboard_url`] and mirror the
+/// `publisher_cms_url_check` constraint, which stays the backstop. The
+/// value is stored exactly as given, and the error text never repeats it.
+pub fn validate_cms_url(url: &str) -> Result<(), &'static str> {
+    const INVALID: &str = "CMS URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters";
+
+    if is_plain_https_url(url, CMS_URL_MAX_CHARS) {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+fn is_plain_https_url(url: &str, max_chars: usize) -> bool {
+    if url.chars().count() > max_chars || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
     }
     let Some(rest) = url.strip_prefix("https://") else {
-        return Err(INVALID);
+        return false;
     };
     let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains(['@', '?', '#']) {
-        return Err(INVALID);
-    }
-    Ok(())
+    !(authority.is_empty() || authority.contains(['@', '?', '#']))
 }
 
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]
@@ -229,6 +250,12 @@ pub struct Publisher {
     // `PatchPublisher`.
     #[serde(default)]
     pub metrics_dashboard_url: Option<String>,
+    // Snapshots and API payloads serialized before thoth#1116 lack this field;
+    // deserialization must not require it. Written only by
+    // `setPublisherCmsUrl` (superuser), never by `NewPublisher` or
+    // `PatchPublisher`.
+    #[serde(default)]
+    pub cms_url: Option<String>,
 }
 
 #[cfg_attr(

@@ -1798,6 +1798,7 @@ table! {
         updated_at -> Timestamptz,
         service_configuration_updated_at -> Timestamptz,
         metrics_dashboard_url -> Nullable<Text>,
+        cms_url -> Nullable<Text>,
     }
 }
 

@@ -36,6 +36,8 @@ pub enum ThothError {
     InvalidMetadataSpecification(String),
     #[error("The metrics dashboard URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters.")]
     InvalidMetricsDashboardUrl,
+    #[error("The CMS URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters.")]
+    InvalidCmsUrl,
     #[error("Invalid UUID supplied.")]
     InvalidUuid,
     #[error("Invalid timestamp supplied.")]
@@ -350,6 +352,12 @@ impl juniper::IntoFieldError for ThothError {
                     "type": "INVALID_METRICS_DASHBOARD_URL"
                 }),
             ),
+            ThothError::InvalidCmsUrl => juniper::FieldError::new(
+                self.to_string(),
+                graphql_value!({
+                    "type": "INVALID_CMS_URL"
+                }),
+            ),
             ThothError::Unauthorised => juniper::FieldError::new(
                 "Unauthorized",
                 graphql_value!({
@@ -494,6 +502,7 @@ impl actix_web::error::ResponseError for ThothError {
             ThothError::EntityNotFound => HttpResponse::NotFound().json(self.to_string()),
             ThothError::InvalidMetadataSpecification(_)
             | ThothError::InvalidMetricsDashboardUrl
+            | ThothError::InvalidCmsUrl
             | ThothError::InvalidUuid => HttpResponse::BadRequest().json(self.to_string()),
             ThothError::DatabaseError { .. } => {
                 HttpResponse::InternalServerError().json("DB error")

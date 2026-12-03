@@ -375,7 +375,7 @@ END $$;
         let model_columns_exist: bool = diesel::sql_query(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
              WHERE table_schema = 'public' AND table_name = 'publisher' \
-             AND column_name = 'metrics_dashboard_url') AS present",
+             AND column_name = 'cms_url') AS present",
         )
         .get_result::<Present>(&mut connection)
         .expect("Failed to read the publisher columns")

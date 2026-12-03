@@ -1359,6 +1359,13 @@ impl Publisher {
         self.metrics_dashboard_url.as_ref()
     }
 
+    #[graphql(
+        description = "URL of the publisher's CMS, if one is set. Set by superusers only. Independent of the subscription package; consumers decide for which packages to show it"
+    )]
+    pub fn cms_url(&self) -> Option<&String> {
+        self.cms_url.as_ref()
+    }
+
     #[graphql(description = "Date and time at which the publisher record was created")]
     pub fn created_at(&self) -> Timestamp {
         self.created_at
