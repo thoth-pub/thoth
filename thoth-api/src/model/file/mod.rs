@@ -1,8 +1,8 @@
+use crate::model::Uuid;
 use serde::Deserialize;
 use serde::Serialize;
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 #[cfg(feature = "backend")]

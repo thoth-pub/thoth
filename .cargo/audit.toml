@@ -6,12 +6,6 @@
 
 [advisories]
 ignore = [
-    # juniper 0.16: unbounded recursion and super-linear work on crafted
-    # documents. Thoth refuses such documents before juniper sees them
-    # (thoth-api/src/graphql/document_limits.rs). Remove with the upgrade to
-    # juniper 0.17.2 or later (#1108).
-    "RUSTSEC-2026-0416",
-    "RUSTSEC-2026-0417",
     # quick-xml 0.36: quadratic duplicate-attribute check and unbounded
     # namespace allocation in `NsReader`. Reachable only through markup
     # submitted by authenticated editors; `NsReader` is not used. Remove with

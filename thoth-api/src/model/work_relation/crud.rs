@@ -2,6 +2,7 @@ use super::{
     NewWorkRelation, NewWorkRelationHistory, PatchWorkRelation, RelationType, WorkRelation,
     WorkRelationField, WorkRelationHistory, WorkRelationOrderBy,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, PublisherId, Reorder};
 use crate::schema::{work_relation, work_relation_history};
 use diesel::{
@@ -9,7 +10,6 @@ use diesel::{
     QueryDsl, RunQueryDsl,
 };
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 impl Crud for WorkRelation {
     type NewEntity = NewWorkRelation;

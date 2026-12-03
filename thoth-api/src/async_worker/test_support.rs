@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{DateTime, Utc};
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
@@ -20,7 +21,6 @@ use diesel::sql_query;
 use diesel::sql_types::BigInt;
 use serde_json::{json, Value};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::config::{WorkerArgs, WorkerConfig};
 use super::handler::{

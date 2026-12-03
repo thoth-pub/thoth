@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use diesel::connection::SimpleConnection;
 use diesel::pg::PgConnection;
 use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
@@ -19,7 +20,6 @@ use diesel::{Connection, QueryableByName, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
 use serde_json::{json, Value};
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 use crate::db::{PgPool, MIGRATIONS};
 use crate::model::imprint::Imprint;

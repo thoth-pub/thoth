@@ -555,7 +555,7 @@ mod policy {
 #[cfg(feature = "backend")]
 mod crud {
     use super::*;
-    use uuid::Uuid;
+    use crate::model::Uuid;
 
     use crate::model::tests::db::{create_publisher, setup_test_db, test_context};
     use crate::model::Crud;

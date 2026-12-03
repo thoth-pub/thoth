@@ -14,11 +14,11 @@
 //! ingestion, batching, replay or hashing behaviour, and nothing here pretends
 //! otherwise.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricImportBatch;
 use crate::db::{PgPool, MIGRATIONS};

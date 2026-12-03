@@ -13,12 +13,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::model::Uuid;
 use diesel::connection::SimpleConnection;
 use diesel::sql_types::{Array, BigInt as SqlBigInt, Nullable, Text, Uuid as SqlUuid};
 use diesel::RunQueryDsl;
 use juniper::IntoFieldError;
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use super::sdl_support::sdl_block;
 use super::{create_schema, Context, GraphQLRequest};
@@ -407,7 +407,8 @@ fn extension_type(field_error: &juniper::FieldError) -> String {
         .extensions()
         .as_object_value()
         .and_then(|object| object.get_field_value("type"))
-        .and_then(|value| value.as_string_value())
+        .and_then(|value| value.as_scalar())
+        .and_then(juniper::ScalarValue::try_as_str)
         .expect("an extensions.type")
         .to_string()
 }

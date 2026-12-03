@@ -81,8 +81,8 @@
 
 use std::time::Duration;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

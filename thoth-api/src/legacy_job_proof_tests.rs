@@ -22,11 +22,11 @@
 
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::sql_types::{Bool, Text};
 use diesel::{Connection, QueryableByName, RunQueryDsl};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::graphql::{create_schema, Context, GraphQLRequest, Schema};

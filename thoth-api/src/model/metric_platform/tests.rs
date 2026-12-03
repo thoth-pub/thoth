@@ -14,12 +14,12 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::r2d2::ConnectionManager;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::crud::{create_metric_platform, metric_platform_by_code, update_metric_platform};
 use super::{MetricPlatform, MetricPlatformOwnershipClass, NewMetricPlatform, PatchMetricPlatform};

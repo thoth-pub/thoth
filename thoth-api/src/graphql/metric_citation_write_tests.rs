@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use serde_json::Value as JsonValue;
-use uuid::Uuid;
 
 use super::create_schema;
 use super::metric_ingestion_lifecycle_tests::{

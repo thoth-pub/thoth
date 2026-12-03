@@ -35,9 +35,9 @@
 //! `record_revision_id` column, and that a remote event unknown to the inbound
 //! ledger stays representable.
 
+use crate::model::Uuid;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, ExpressionMethods, QueryDsl, RunQueryDsl};
-use uuid::Uuid;
 
 use super::MetricReconciliationIssue;
 use crate::db::PgPool;

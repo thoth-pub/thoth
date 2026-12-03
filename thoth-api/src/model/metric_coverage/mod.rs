@@ -17,11 +17,11 @@
 //! database enum: no value is added, removed or renamed, and the persisted
 //! coverage row itself is still exposed nowhere.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 /// Whether a reported coverage period is complete, partial or unknown.
 ///

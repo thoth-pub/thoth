@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use thoth_api::db::PgPool;
-use uuid::Uuid;
+use thoth_api::model::Uuid;
 
 struct CreatedImprint {
     imprint_id: Uuid,

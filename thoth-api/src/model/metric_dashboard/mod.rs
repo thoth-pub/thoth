@@ -115,6 +115,7 @@ use std::str::FromStr;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration as StdDuration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use diesel::pg::{Pg, PgConnection};
 use diesel::r2d2::{ConnectionManager, PooledConnection};
@@ -124,7 +125,6 @@ use diesel::sql_types::{
 use diesel::RunQueryDsl;
 use juniper::{graphql_value, FieldError, IntoFieldError};
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::graphql::scalars::BigInt;
@@ -368,14 +368,14 @@ pub struct MetricDashboardInput {
             description = "First calendar day of the range, inclusive. Omitted or null means all time: the range then starts on the day of the earliest Metrics evidence for the selected works, platforms and measures before endDate, which must not be before 2000-01-01, or on the first day of the month containing the day before endDate when there is none. An omitted startDate cannot be combined with a DAY timeline"
         )
     )]
-    pub start_date: Option<NaiveDate>,
+    pub start_date: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "Calendar day after the range, exclusive. It must be later than startDate. A DAY timeline may cover at most 366 days; MONTH, QUARTER and YEAR timelines have no maximum range. When startDate is omitted or the range is longer than 366 days, startDate must be on or after 2000-01-01, endDate must be later than 2000-01-01 and endDate may be at most 366 days after the current UTC date"
         )
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -476,7 +476,7 @@ pub struct MetricDashboard {
             description = "The earliest per-item dataThrough date, or null unless every served item has one"
         )
     )]
-    pub data_through: Option<NaiveDate>,
+    pub data_through: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -502,14 +502,14 @@ pub struct MetricDashboard {
             description = "The first day served. When startDate was omitted, the day of the earliest Metrics evidence for this scope, or the first day of the month containing the day before endDate when there is none"
         )
     )]
-    pub start_date: NaiveDate,
+    pub start_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "The day after the last day served, exclusive: the requested endDate"
         )
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -552,12 +552,12 @@ pub struct MetricTimeBucket {
         feature = "backend",
         graphql(description = "First day of the bucket, inclusive")
     )]
-    pub start_date: NaiveDate,
+    pub start_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(description = "Day after the bucket, exclusive")
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -671,7 +671,7 @@ pub struct MetricCoverageItem {
             description = "The last day of the unbroken run from the served startDate in which every day is completely covered and untouched by outstanding rollup work, or null when the first day is not. With startDate omitted on a server that serves monthly Metrics, each platform and measure is judged from its own first evidence, not from the served startDate"
         )
     )]
-    pub data_through: Option<NaiveDate>,
+    pub data_through: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -1233,8 +1233,8 @@ fn validate(
     Ok(ValidatedRequest {
         publisher_ids,
         selector,
-        start: input.start_date,
-        end,
+        start: input.start_date.map(Into::into),
+        end: end.into(),
         measures,
         platforms,
         grain,
@@ -5685,8 +5685,8 @@ fn assemble(
             timeline.push(MetricTimeBucket {
                 platform_id: *platform_id,
                 measure_id: *measure_id,
-                start_date: *bucket_start,
-                end_date: *bucket_end,
+                start_date: (*bucket_start).into(),
+                end_date: (*bucket_end).into(),
                 value: facts.value(window, &coverage, *bucket_start, *bucket_end)?,
             });
         }
@@ -5714,7 +5714,7 @@ fn assemble(
             platform_id: *platform_id,
             measure_id: *measure_id,
             status,
-            data_through,
+            data_through: data_through.map(Into::into),
             country_coverage: coverage.country_coverage,
             institution_coverage: coverage.institution_coverage,
         });
@@ -5735,7 +5735,7 @@ fn assemble(
     } else {
         items
             .iter()
-            .map(|item| item.data_through)
+            .map(|item| item.data_through.map(NaiveDate::from))
             .collect::<Option<Vec<NaiveDate>>>()
             .and_then(|dates| dates.into_iter().min())
     };
@@ -5805,12 +5805,12 @@ fn assemble(
             items,
         },
         as_of: frontier.as_of,
-        data_through,
+        data_through: data_through.map(Into::into),
         rollup_watermark: frontier.watermark_at,
         is_partial: !warnings.is_empty(),
         warnings,
-        start_date: window.start,
-        end_date: window.end,
+        start_date: window.start.into(),
+        end_date: window.end.into(),
         timeline_grain: window.grain,
     })
 }

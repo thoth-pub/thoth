@@ -28,11 +28,11 @@
 //! the persisted row is exposed only through that lifecycle's minimal
 //! `MetricImport` object.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

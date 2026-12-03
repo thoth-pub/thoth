@@ -16,13 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::Utc;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sql_query;
 use serde_json::json;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::config::{
     check_aws_sources, WorkerArgs, WorkerConfig, AWS_CREDENTIAL_VARIABLES, WORKER_PRINCIPAL,

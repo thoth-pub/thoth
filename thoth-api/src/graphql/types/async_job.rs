@@ -12,10 +12,10 @@
 use std::fmt;
 use std::sync::Mutex;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use juniper::{FieldResult, IntoFieldError};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::graphql::scalars::BigInt;
 use crate::model::async_job::executor::{instant, payload_versions, timestamp};

@@ -1,9 +1,8 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use chrono::naive::NaiveDate;
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult, IntoFieldError};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::dataloader::{unpack_assignments, RequestLoaders};
@@ -83,7 +82,7 @@ use crate::model::{
     work::{Work, WorkOrderBy, WorkStatus, WorkType},
     work_featured_video::WorkFeaturedVideo,
     work_relation::{RelationType, WorkRelation, WorkRelationOrderBy},
-    CountryCode, Crud, Doi, Isbn, Orcid, Ror, Timestamp,
+    CountryCode, Crud, Date, Doi, Isbn, Orcid, Ror, Timestamp,
 };
 use crate::policy::PolicyContext;
 use crate::storage::{CloudFrontClient, S3Client};
@@ -442,15 +441,15 @@ impl Work {
     }
 
     #[graphql(description = "Date the work was published")]
-    pub fn publication_date(&self) -> Option<NaiveDate> {
-        self.publication_date
+    pub fn publication_date(&self) -> Option<Date> {
+        self.publication_date.map(Date::from)
     }
 
     #[graphql(
         description = "Date the work was withdrawn from publication. Only applies to out of print and withdrawn works."
     )]
-    pub fn withdrawn_date(&self) -> Option<NaiveDate> {
-        self.withdrawn_date
+    pub fn withdrawn_date(&self) -> Option<Date> {
+        self.withdrawn_date.map(Date::from)
     }
 
     #[graphql(description = "Place of publication of the work")]
@@ -2608,8 +2607,8 @@ impl AdditionalResource {
     }
 
     #[graphql(description = "Date associated with the additional resource")]
-    pub fn date(&self) -> Option<NaiveDate> {
-        self.date
+    pub fn date(&self) -> Option<Date> {
+        self.date.map(Date::from)
     }
 
     #[graphql(
@@ -2928,8 +2927,8 @@ impl BookReview {
     }
 
     #[graphql(description = "Publication date of the review")]
-    pub fn review_date(&self) -> Option<NaiveDate> {
-        self.review_date
+    pub fn review_date(&self) -> Option<Date> {
+        self.review_date.map(Date::from)
     }
 
     #[graphql(description = "Name of the journal where the review was published")]
@@ -3288,15 +3287,15 @@ impl Reference {
     #[graphql(
         description = "Publication date of the cited work. Day and month should be set to \"01\" when only the publication year is known."
     )]
-    pub fn publication_date(&self) -> Option<NaiveDate> {
-        self.publication_date
+    pub fn publication_date(&self) -> Option<Date> {
+        self.publication_date.map(Date::from)
     }
 
     #[graphql(
         description = "Date the cited work was accessed, when citing a website or online article."
     )]
-    pub fn retrieval_date(&self) -> Option<NaiveDate> {
-        self.retrieval_date
+    pub fn retrieval_date(&self) -> Option<Date> {
+        self.retrieval_date.map(Date::from)
     }
 
     #[graphql(description = "Timestamp of the creation of this record within Thoth.")]
@@ -4453,15 +4452,15 @@ impl MetricSourceAccount {
     #[graphql(
         description = "First day on which the account's coverage counts, if its window is bounded there. A window limits only which days the account's coverage counts for; it restricts no collection and never hides a value"
     )]
-    pub fn window_start(&self) -> Option<NaiveDate> {
-        self.window_start
+    pub fn window_start(&self) -> Option<Date> {
+        self.window_start.map(Date::from)
     }
 
     #[graphql(
         description = "First day on which the account's coverage no longer counts, if its window is bounded there"
     )]
-    pub fn window_end(&self) -> Option<NaiveDate> {
-        self.window_end
+    pub fn window_end(&self) -> Option<Date> {
+        self.window_end.map(Date::from)
     }
 
     #[graphql(
@@ -4566,8 +4565,8 @@ impl MetricPeriodManifestCursor {
 )]
 impl MetricPeriodManifestCursorEntry {
     #[graphql(description = "First day of the period")]
-    pub fn period_start(&self) -> NaiveDate {
-        self.period()
+    pub fn period_start(&self) -> Date {
+        Date::from(self.period())
     }
 
     #[graphql(
@@ -4613,8 +4612,8 @@ impl MetricSourceCheckpoint {
     #[graphql(
         description = "Latest exclusive period end recorded as successfully and completely collected, if any. It never moves backwards"
     )]
-    pub fn last_successful_period_end(&self) -> Option<NaiveDate> {
-        self.last_successful_period_end
+    pub fn last_successful_period_end(&self) -> Option<Date> {
+        self.last_successful_period_end.map(Date::from)
     }
 
     #[graphql(description = "When the current lease expires, if the partition is leased")]
@@ -4649,13 +4648,13 @@ impl MetricImport {
     }
 
     #[graphql(description = "First day of the import period, if any")]
-    pub fn period_start(&self) -> Option<NaiveDate> {
-        self.period_start
+    pub fn period_start(&self) -> Option<Date> {
+        self.period_start.map(Date::from)
     }
 
     #[graphql(description = "Exclusive end of the import period, if any")]
-    pub fn period_end(&self) -> Option<NaiveDate> {
-        self.period_end
+    pub fn period_end(&self) -> Option<Date> {
+        self.period_end.map(Date::from)
     }
 
     #[graphql(description = "The import's lifecycle state")]
