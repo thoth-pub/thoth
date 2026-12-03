@@ -1288,8 +1288,8 @@ async fn t12_a_second_field_is_refused_and_only_one_read_runs() {
         assert_eq!(claims, 2, "{query}");
     }
 
-    // Repeated fragments: the first read's data is kept, the second is
-    // refused.
+    // Repeated fragments: the second read is refused. The field is
+    // non-null, so the refusal empties `data`, as it does without fragments.
     for query in [
         format!("{{ ...F ...F }} fragment F on QueryRoot {{ {known} }}"),
         format!("{{ ... on QueryRoot {{ {known} }} ... on QueryRoot {{ {known} }} }}"),
@@ -1305,11 +1305,7 @@ async fn t12_a_second_field_is_refused_and_only_one_read_runs() {
             json!(one_per_request.1),
             "{query}"
         );
-        assert_eq!(
-            response["data"]["workFilterOptions"]["publishers"],
-            json!([{ "publisherId": fx.p1 }]),
-            "{query}: {response}"
-        );
+        assert_eq!(response["data"], JsonValue::Null, "{query}: {response}");
         assert_eq!(transactions, 1, "{query}");
         assert_eq!(claims, 2, "{query}");
     }

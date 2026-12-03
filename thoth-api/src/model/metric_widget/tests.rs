@@ -721,7 +721,7 @@ async fn a_second_selection_under_an_alias_or_the_same_key_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeated_fragments_serve_the_first_read_and_refuse_the_rest() {
+async fn repeated_fragments_run_one_read_and_refuse_the_rest() {
     let (_guard, fx) = widget_setup();
     served_fixture(&fx);
     for query in [
@@ -737,17 +737,15 @@ async fn repeated_fragments_serve_the_first_read_and_refuse_the_rest() {
             ["METRIC_QUERY_LIMIT_EXCEEDED", "METRIC_QUERY_LIMIT_EXCEEDED"],
             "{query}: {response}"
         );
-        assert_eq!(
-            response["data"]["metricWidget"]["work"]["totals"][0]["value"],
-            json!("3"),
-            "{response}"
-        );
+        // The field is non-null, so a refusal empties `data`, as it does
+        // without fragments.
+        assert_eq!(response["data"], JsonValue::Null, "{response}");
         assert_eq!(transactions(&names), 1, "{query}: {names:?}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_single_refused_selection_in_a_named_fragment_leaves_data_without_it() {
+async fn a_single_refused_selection_in_a_named_fragment_empties_data() {
     let (_guard, _fx) = widget_setup();
     let query = "{ ...F } fragment F on QueryRoot { metricWidget(input: \
                  {doi: \"10.5555/widget-unknown\", startDate: \"2026-03-01\", \
@@ -758,7 +756,7 @@ async fn a_single_refused_selection_in_a_named_fragment_leaves_data_without_it()
         ["METRIC_WIDGET_UNAVAILABLE"],
         "{response}"
     );
-    assert_eq!(response["data"], json!({}), "{response}");
+    assert_eq!(response["data"], JsonValue::Null, "{response}");
     assert_eq!(transactions(&names), 1);
 }
 

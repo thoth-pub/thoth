@@ -5324,4 +5324,19 @@ fn the_scalars_of_the_public_schema_keep_their_names() {
             "Uuid"
         ]
     );
+
+    // The SDL does not print `@specifiedBy`, so read it from the schema.
+    let schema = create_schema();
+    let specified_by = |name: &str| {
+        schema
+            .schema
+            .concrete_type_by_name(name)
+            .and_then(|meta| meta.specified_by_url())
+            .map(|url| url.to_string())
+    };
+    assert_eq!(
+        specified_by("Date").as_deref(),
+        Some("https://graphql-scalars.dev/docs/scalars/date")
+    );
+    assert_eq!(specified_by("Uuid"), None);
 }

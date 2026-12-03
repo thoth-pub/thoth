@@ -103,6 +103,7 @@ impl fmt::Display for Uuid {
         name = "Date",
         with = date_scalar,
         parse_token(String),
+        specified_by_url = "https://graphql-scalars.dev/docs/scalars/date",
         description = "Date in the proleptic Gregorian calendar (without time zone).\n\nRepresents a description of the date (as used for birthdays, for example).\nIt cannot represent an instant on the time-line.\n\n[`Date` scalar][1] compliant.\n\nSee also [`chrono::NaiveDate`][2] for details.\n\n[1]: https://graphql-scalars.dev/docs/scalars/date\n[2]: https://docs.rs/chrono/latest/chrono/naive/struct.NaiveDate.html"
     )
 )]
