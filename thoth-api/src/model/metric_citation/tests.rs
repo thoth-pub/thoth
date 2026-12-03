@@ -2,10 +2,10 @@
 //! tables, the enum labels, every CHECK and unique rule of the spec, the
 //! non-cascading foreign keys, the row models and the `down.sql` refusal.
 
+use crate::model::Uuid;
 use diesel::connection::SimpleConnection;
 use diesel::result::Error as DieselError;
 use diesel::{sql_query, Connection, QueryDsl, RunQueryDsl};
-use uuid::Uuid;
 
 use super::{
     MetricCitationLink, MetricCitationLinkStatus, MetricCitationMatchStatus,

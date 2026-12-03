@@ -1,6 +1,7 @@
+use crate::model::Date;
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::{Doi, Isbn, Timestamp};
@@ -103,8 +104,8 @@ pub struct NewReference {
     pub standards_body_name: Option<String>,
     pub standards_body_acronym: Option<String>,
     pub url: Option<String>,
-    pub publication_date: Option<NaiveDate>,
-    pub retrieval_date: Option<NaiveDate>,
+    pub publication_date: Option<Date>,
+    pub retrieval_date: Option<Date>,
 }
 
 #[cfg_attr(
@@ -135,8 +136,8 @@ pub struct PatchReference {
     pub standards_body_name: Option<String>,
     pub standards_body_acronym: Option<String>,
     pub url: Option<String>,
-    pub publication_date: Option<NaiveDate>,
-    pub retrieval_date: Option<NaiveDate>,
+    pub publication_date: Option<Date>,
+    pub retrieval_date: Option<Date>,
 }
 
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]

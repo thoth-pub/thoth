@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::model::Uuid;
 use dataloader::non_cached::Loader;
 use dataloader::BatchFn;
 use diesel::{
@@ -13,7 +14,6 @@ use juniper::{
     graphql_object, graphql_value, DefaultScalarValue, EmptySubscription, FieldError, FieldResult,
     IntoFieldError, RootNode,
 };
-use uuid::Uuid;
 
 use super::{configured_loader, FieldErrorConvention, SharedBatchError};
 use crate::db::PgPool;
@@ -301,7 +301,7 @@ pub(crate) struct TestPayload {
     before: Vec<String>,
 }
 
-pub(crate) type TestSchema = RootNode<'static, TestQuery, TestMutation, EmptySubscription<Context>>;
+pub(crate) type TestSchema = RootNode<TestQuery, TestMutation, EmptySubscription<Context>>;
 
 pub(crate) fn schema() -> TestSchema {
     TestSchema::new(TestQuery, TestMutation, EmptySubscription::new())

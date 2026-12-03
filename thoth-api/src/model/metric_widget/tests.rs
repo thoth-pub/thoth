@@ -19,10 +19,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use diesel::connection::SimpleConnection;
 use diesel::{Connection, PgConnection};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use super::*;
 use crate::graphql::{create_schema, Context, GraphQLRequest};
@@ -196,16 +196,16 @@ fn input_for(doi: &str) -> MetricWidgetInput {
     MetricWidgetInput {
         doi: Doi(doi.to_string()),
         chapter_dois: None,
-        start_date: Some(start),
-        end_date: end,
+        start_date: Some(start.into()),
+        end_date: end.into(),
         timeline_grain: Some(MetricWidgetGrain::Month),
     }
 }
 
 fn input_over(doi: &str, (start, end): (NaiveDate, NaiveDate)) -> MetricWidgetInput {
     MetricWidgetInput {
-        start_date: Some(start),
-        end_date: end,
+        start_date: Some(start.into()),
+        end_date: end.into(),
         ..input_for(doi)
     }
 }
@@ -624,7 +624,7 @@ fn the_switch_off_and_input_failures_run_no_statement_and_take_no_slot() {
     assert_eq!(lines[0].level, log::Level::Debug);
 
     let mut bad = input_for(BOOK_BARE);
-    bad.end_date = d(2027, 4, 1);
+    bad.end_date = d(2027, 4, 1).into();
     let (result, _) = resolve_with(
         &pool,
         MetricWidgetSwitch::On,
@@ -721,7 +721,7 @@ async fn a_second_selection_under_an_alias_or_the_same_key_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeated_fragments_serve_the_first_read_and_refuse_the_rest() {
+async fn repeated_fragments_run_one_read_and_refuse_the_rest() {
     let (_guard, fx) = widget_setup();
     served_fixture(&fx);
     for query in [
@@ -737,17 +737,15 @@ async fn repeated_fragments_serve_the_first_read_and_refuse_the_rest() {
             ["METRIC_QUERY_LIMIT_EXCEEDED", "METRIC_QUERY_LIMIT_EXCEEDED"],
             "{query}: {response}"
         );
-        assert_eq!(
-            response["data"]["metricWidget"]["work"]["totals"][0]["value"],
-            json!("3"),
-            "{response}"
-        );
+        // The field is non-null, so a refusal empties `data`, as it does
+        // without fragments.
+        assert_eq!(response["data"], JsonValue::Null, "{response}");
         assert_eq!(transactions(&names), 1, "{query}: {names:?}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_single_refused_selection_in_a_named_fragment_leaves_data_without_it() {
+async fn a_single_refused_selection_in_a_named_fragment_empties_data() {
     let (_guard, _fx) = widget_setup();
     let query = "{ ...F } fragment F on QueryRoot { metricWidget(input: \
                  {doi: \"10.5555/widget-unknown\", startDate: \"2026-03-01\", \
@@ -758,7 +756,7 @@ async fn a_single_refused_selection_in_a_named_fragment_leaves_data_without_it()
         ["METRIC_WIDGET_UNAVAILABLE"],
         "{response}"
     );
-    assert_eq!(response["data"], json!({}), "{response}");
+    assert_eq!(response["data"], JsonValue::Null, "{response}");
     assert_eq!(transactions(&names), 1);
 }
 
@@ -956,7 +954,7 @@ fn the_resolver_decides_its_log_lines_once_per_resolution() {
     // invalid at step 4.
     let (pool, log) = capturing_pool();
     let mut bad = input_for(BOOK_BARE);
-    bad.start_date = Some(d(2026, 3, 2));
+    bad.start_date = Some(d(2026, 3, 2).into());
     for (previous, level, kind, step) in [
         (
             0,
@@ -1312,8 +1310,8 @@ fn validated(input: &MetricWidgetInput) -> Result<ValidatedInput, MetricWidgetEr
 #[test]
 fn dates_must_be_whole_months_inside_the_domain_and_at_most_twelve() {
     let with_dates = |start: NaiveDate, end: NaiveDate| MetricWidgetInput {
-        start_date: Some(start),
-        end_date: end,
+        start_date: Some(start.into()),
+        end_date: end.into(),
         ..input_for(BOOK_BARE)
     };
     let invalid = Err(MetricWidgetError::QueryInvalid(DATES_MESSAGE));
@@ -1386,7 +1384,7 @@ fn the_first_input_failure_in_step_4_order_is_returned() {
     // over the range, the range over the entry count, the count over entry
     // parsing, and parsing over duplicates.
     let mut input = with_chapters("nonsense", &["also nonsense"]);
-    input.start_date = Some(d(1990, 1, 2));
+    input.start_date = Some(d(1990, 1, 2).into());
     assert_eq!(
         validated(&input),
         Err(MetricWidgetError::QueryInvalid(INVALID_DOI_MESSAGE))
@@ -1396,19 +1394,19 @@ fn the_first_input_failure_in_step_4_order_is_returned() {
         validated(&input),
         Err(MetricWidgetError::QueryInvalid(DATES_MESSAGE))
     );
-    input.start_date = Some(d(1990, 1, 1));
-    input.end_date = d(1990, 2, 1);
+    input.start_date = Some(d(1990, 1, 1).into());
+    input.end_date = d(1990, 2, 1).into();
     assert_eq!(
         validated(&input),
         Err(MetricWidgetError::QueryLimitExceeded(DATE_DOMAIN_MESSAGE))
     );
-    input.start_date = Some(d(2020, 1, 1));
-    input.end_date = d(2022, 1, 1);
+    input.start_date = Some(d(2020, 1, 1).into());
+    input.end_date = d(2022, 1, 1).into();
     assert_eq!(
         validated(&input),
         Err(MetricWidgetError::QueryLimitExceeded(RANGE_MESSAGE))
     );
-    input.end_date = d(2020, 2, 1);
+    input.end_date = d(2020, 2, 1).into();
     input.chapter_dois = Some((0..501).map(|_| Doi("also nonsense".to_string())).collect());
     assert_eq!(
         validated(&input),
@@ -2212,8 +2210,8 @@ fn twelve_months_are_served_and_output_is_ordered() {
     }
     apply_all(&fx.pool);
     let mut input = input_for(BOOK_BARE);
-    input.start_date = Some(d(2026, 1, 1));
-    input.end_date = d(2027, 1, 1);
+    input.start_date = Some(d(2026, 1, 1).into());
+    input.end_date = d(2027, 1, 1).into();
     let widget = read(&fx.pool, &input).expect("12 months are served");
     let platform_ids: Vec<Uuid> = widget.platforms.iter().map(|p| p.platform_id).collect();
     assert_eq!(platform_ids, sorted(&platform_ids));
@@ -2231,7 +2229,13 @@ fn twelve_months_are_served_and_output_is_ordered() {
         let timeline: Vec<(Uuid, Uuid, NaiveDate)> = section
             .timeline
             .iter()
-            .map(|bucket| (bucket.platform_id, bucket.measure_id, bucket.start_date))
+            .map(|bucket| {
+                (
+                    bucket.platform_id,
+                    bucket.measure_id,
+                    bucket.start_date.into_inner(),
+                )
+            })
             .collect();
         assert_eq!(timeline.len(), 4 * 12);
         assert_eq!(timeline, sorted(&timeline));
@@ -2243,7 +2247,7 @@ fn twelve_months_are_served_and_output_is_ordered() {
         assert_eq!(countries.len(), 4 * 3);
         assert_eq!(countries, sorted(&countries));
     }
-    input.end_date = d(2027, 2, 1);
+    input.end_date = d(2027, 2, 1).into();
     assert_eq!(
         read(&fx.pool, &input),
         Err(MetricWidgetError::QueryLimitExceeded(RANGE_MESSAGE))
@@ -2863,14 +2867,17 @@ fn assert_each_served_pair_equals_its_dashboard_read_at(
             "{label}"
         );
         partial |= dashboard.is_partial;
-        through.push(oracle.data_through);
+        through.push(oracle.data_through.map(Into::into));
     }
     // The register s4.1 aggregation over exactly the served pairs.
     let expected_through = through
         .into_iter()
         .collect::<Option<Vec<NaiveDate>>>()
         .and_then(|dates| dates.into_iter().min());
-    assert_eq!(section.data_through, expected_through);
+    assert_eq!(
+        section.data_through.map(chrono::NaiveDate::from),
+        expected_through
+    );
     assert_eq!(section.is_partial, partial);
 }
 
@@ -2990,7 +2997,7 @@ fn a_served_pair_beside_an_unserved_cross_pair_equals_its_single_pair_read() {
     // move its dataThrough.
     assert_each_served_pair_equals_its_dashboard_read(&fx, section, &[fx.works[0]]);
     assert!(!section.is_partial);
-    assert_eq!(section.data_through, Some(d(2026, 3, 31)));
+    assert_eq!(section.data_through, Some(d(2026, 3, 31).into()));
 }
 
 #[test]
@@ -3222,7 +3229,7 @@ fn the_switch_parses_exactly_off_and_on() {
 fn year_input(doi: &str, end: NaiveDate) -> MetricWidgetInput {
     MetricWidgetInput {
         start_date: None,
-        end_date: end,
+        end_date: end.into(),
         timeline_grain: Some(MetricWidgetGrain::Year),
         ..input_for(doi)
     }
@@ -3231,7 +3238,7 @@ fn year_input(doi: &str, end: NaiveDate) -> MetricWidgetInput {
 /// A `YEAR` read over `[start, end)`.
 fn year_input_from(doi: &str, start: NaiveDate, end: NaiveDate) -> MetricWidgetInput {
     MetricWidgetInput {
-        start_date: Some(start),
+        start_date: Some(start.into()),
         ..year_input(doi, end)
     }
 }
@@ -3358,7 +3365,7 @@ fn buckets_of(
         .timeline
         .iter()
         .filter(|bucket| (bucket.platform_id, bucket.measure_id) == (platform_id, measure_id))
-        .map(|bucket| (bucket.start_date, bucket.end_date))
+        .map(|bucket| (bucket.start_date.into_inner(), bucket.end_date.into_inner()))
         .collect()
 }
 
@@ -3572,7 +3579,7 @@ fn the_first_failure_in_section_4_1_order_is_returned_for_any_doi() {
         // The DOI comes first, then a MONTH read's missing start.
         let mut month = MetricWidgetInput {
             start_date: None,
-            end_date: d(2026, 3, 2),
+            end_date: d(2026, 3, 2).into(),
             chapter_dois: many(),
             ..input_for("nonsense")
         };
@@ -3597,7 +3604,7 @@ fn the_first_failure_in_section_4_1_order_is_returned_for_any_doi() {
             Err(MetricWidgetError::QueryInvalid(DATES_MESSAGE)),
             "{doi}"
         );
-        year.end_date = d(2000, 1, 1);
+        year.end_date = d(2000, 1, 1).into();
         assert_eq!(
             validated(&year),
             Err(MetricWidgetError::QueryLimitExceeded(
@@ -3605,7 +3612,7 @@ fn the_first_failure_in_section_4_1_order_is_returned_for_any_doi() {
             )),
             "{doi}"
         );
-        year.end_date = d(2026, 4, 1);
+        year.end_date = d(2026, 4, 1).into();
         assert_eq!(
             validated(&year),
             Err(MetricWidgetError::QueryLimitExceeded(
@@ -3614,7 +3621,7 @@ fn the_first_failure_in_section_4_1_order_is_returned_for_any_doi() {
             "{doi}"
         );
         // With a start, a YEAR read has no range check before chapterDois.
-        year.start_date = Some(d(2000, 1, 1));
+        year.start_date = Some(d(2000, 1, 1).into());
         assert_eq!(
             validated(&year),
             Err(MetricWidgetError::QueryLimitExceeded(
@@ -3721,7 +3728,10 @@ fn the_earliest_value_of_either_section_sets_one_start_for_both_timelines() {
     commit(&fx, first, fx.platform_id, fx.units, d(2023, 8, 9), 2);
     apply_all(&fx.pool);
     let widget = history_and_explicit(&fx.pool, &year_input(BOOK_BARE, end));
-    assert_eq!((widget.start_date, widget.end_date), (d(2023, 8, 1), end));
+    assert_eq!(
+        (widget.start_date.into_inner(), widget.end_date.into_inner()),
+        (d(2023, 8, 1), end)
+    );
     assert_eq!(pairs_of(&widget.work), [(fx.platform_id, fx.sessions)]);
     assert_eq!(
         pairs_of(widget.chapters.as_ref().expect("chapters")),
@@ -3904,7 +3914,10 @@ fn with_no_served_pair_the_start_is_the_month_before_the_end_and_no_engine_state
     ] {
         let (result, lines, names) = captured(&year_input(BOOK_BARE, end), &profile(&no_hook));
         let widget = result.expect("served, empty");
-        assert_eq!((widget.start_date, widget.end_date), (start, end));
+        assert_eq!(
+            (widget.start_date.into_inner(), widget.end_date.into_inner()),
+            (start, end)
+        );
         assert_eq!(widget.work, empty_section());
         assert_eq!(widget.chapters, Some(empty_section()));
         assert_eq!(
@@ -4246,7 +4259,7 @@ fn assert_year_oracle(
     widget: &MetricWidget,
     chapters: &[Uuid],
 ) {
-    let range = (widget.start_date, widget.end_date);
+    let range = (widget.start_date.into_inner(), widget.end_date.into_inner());
     assert_each_served_pair_equals_its_dashboard_read_at(
         fx,
         &widget.work,
@@ -4321,7 +4334,7 @@ fn assert_on_equals_off(
                     &works,
                     item.platform_id,
                     item.measure_id,
-                    (on.start_date, on.end_date),
+                    (on.start_date.into(), on.end_date.into()),
                     MetricTimelineGrain::Year,
                 )
             };
@@ -4335,13 +4348,17 @@ fn assert_on_equals_off(
                 "{works:?} {item:?}"
             );
             partial |= alone.is_partial;
-            through.push(oracle.data_through);
+            through.push(oracle.data_through.map(Into::into));
         }
         let expected_through = through
             .into_iter()
             .collect::<Option<Vec<NaiveDate>>>()
             .and_then(|dates| dates.into_iter().min());
-        assert_eq!(section.data_through, expected_through, "{works:?}");
+        assert_eq!(
+            section.data_through.map(chrono::NaiveDate::from),
+            expected_through,
+            "{works:?}"
+        );
         assert_eq!(section.is_partial, partial, "{works:?}");
     }
 }
@@ -5425,13 +5442,17 @@ fn under_on_an_all_history_pair_is_judged_from_its_own_first_evidence() {
             .expect("the later pair");
         if complete {
             assert_eq!(
-                (units.status, units.data_through),
+                (units.status, units.data_through.map(Into::into)),
                 (MetricCoverageStatus::Complete, Some(d(2025, 12, 31))),
                 "{label}"
             );
         } else {
             assert_ne!(units.status, MetricCoverageStatus::Complete, "{label}");
-            assert_eq!(units.data_through, Some(d(2025, 6, 19)), "{label}");
+            assert_eq!(
+                units.data_through.map(chrono::NaiveDate::from),
+                Some(d(2025, 6, 19)),
+                "{label}"
+            );
         }
         // T16's oracle: the pair's own all-time read.
         let restricted = MetricDashboardInput {

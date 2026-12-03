@@ -31,6 +31,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, NaiveDate};
 use diesel::dsl::sql;
 use diesel::pg::PgConnection;
@@ -39,7 +40,6 @@ use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::sql_types::{Array, BigInt, Date, Nullable, Text, Timestamptz, Uuid as SqlUuid};
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl, SelectableHelper};
 use juniper::{graphql_value, FieldError, IntoFieldError};
-use uuid::Uuid;
 
 use super::crud::{
     affected_year_keys, MonthKey, YearKey, MONTH_INSERT_STATEMENTS, MONTH_SOURCE_WATERMARK_SQL,

@@ -139,7 +139,7 @@ mod policy {
 #[cfg(feature = "backend")]
 mod crud {
     use super::*;
-    use uuid::Uuid;
+    use crate::model::Uuid;
 
     use crate::graphql::types::inputs::{Direction, IssueOrderBy};
     use crate::model::tests::db::{

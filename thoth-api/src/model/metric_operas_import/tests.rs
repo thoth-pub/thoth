@@ -41,11 +41,11 @@
 //! outstanding OPERAS-import operational index requirement and the index
 //! inventory below is exactly the composite primary key.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricOperasImport;
 use crate::db::{PgPool, MIGRATIONS};

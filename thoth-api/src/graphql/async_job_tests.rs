@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration as StdDuration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Duration, SecondsFormat, Utc};
 use diesel::connection::SimpleConnection;
 use diesel::pg::PgConnection;
@@ -28,7 +29,6 @@ use regex::Regex;
 use serde_json::{json, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::sdl_support::sdl_block;

@@ -23,12 +23,12 @@
 //! index the later coordinator will need; it does not add the coordinator,
 //! its overlap predicate evaluation or its concurrency control.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricRecord;
 use crate::db::{PgPool, MIGRATIONS};

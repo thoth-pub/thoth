@@ -49,13 +49,13 @@
 //! anything must be rebuilt, and after rebuilding, where an inexact result
 //! rolls the whole rebuild back.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::result::Error as DieselError;
 use diesel::sql_types::{BigInt, Date, Nullable, Text, Timestamptz, Uuid as SqlUuid};
 use diesel::{QueryableByName, RunQueryDsl};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 use super::crud::{broken_invariant, rejected};
 use super::{MetricRollupMonthProjectionVerification, MetricRollupMonthVerification};

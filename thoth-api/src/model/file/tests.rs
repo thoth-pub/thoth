@@ -1,5 +1,5 @@
 use super::*;
-use uuid::Uuid;
+use crate::model::Uuid;
 
 const TEST_SHA256_HEX: &str = "444b138b41e3c48ca505b1740091b0c93ce9a71c7c9d24956e6cf8716f1aad7e";
 

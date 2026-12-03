@@ -1,3 +1,4 @@
+use crate::model::Uuid;
 use aws_sdk_cloudfront::operation::create_invalidation::CreateInvalidationError;
 use aws_sdk_cloudfront::operation::RequestId as CloudFrontRequestId;
 pub use aws_sdk_cloudfront::Client as CloudFrontClient;
@@ -7,7 +8,6 @@ pub use aws_sdk_s3::Client as S3Client;
 use aws_sdk_s3::{presigning::PresigningConfig, types::ChecksumAlgorithm};
 use std::time::{Duration as StdDuration, Instant};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::model::imprint::Imprint;
 

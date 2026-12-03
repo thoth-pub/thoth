@@ -26,12 +26,12 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, Days, NaiveDate};
 use diesel::pg::PgConnection;
 use diesel::r2d2::ConnectionManager;
 use diesel::{sql_query, Connection, RunQueryDsl};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use super::{
     begin_metric_import, claim_metric_source_units, complete_metric_import, expected_batch_keys,
@@ -475,8 +475,8 @@ pub(crate) fn begin_input(token: Uuid, upstream: &str, start: NaiveDate) -> Begi
         source_account_code: ACCOUNT_A.into(),
         lease_token: token,
         upstream_report_id: upstream.into(),
-        period_start: start,
-        period_end: start.succ_opt().unwrap(),
+        period_start: start.into(),
+        period_end: (start.succ_opt().unwrap()).into(),
         format_code: "cloudfront-legacy-s3".into(),
         format_version: "1".into(),
         normalizer_version: "sphinx-cloudfront/1".into(),
@@ -494,8 +494,8 @@ pub(crate) fn observation(value: &str, start: NaiveDate) -> NormalizedMetricObse
         work_doi: WORK_DOI.into(),
         publication_isbn: None,
         publication_type: None,
-        period_start: start,
-        period_end: start.succ_opt().unwrap(),
+        period_start: start.into(),
+        period_end: (start.succ_opt().unwrap()).into(),
         reporting_grain: MetricReportingGrain::Day,
         country_code: None,
         institution_ror: None,
@@ -514,8 +514,8 @@ fn coverage(
     NormalizedMetricCoverageAssertionInput {
         platform_code: "cf".into(),
         measure_code: "title_sessions".into(),
-        period_start: start,
-        period_end: end,
+        period_start: start.into(),
+        period_end: end.into(),
         status,
         country_coverage: false,
         institution_coverage: false,
@@ -1038,8 +1038,8 @@ fn a_changed_begin_request_for_the_same_upstream_report_fails_closed() {
         (
             "period",
             BeginMetricImportInput {
-                period_start: day(2),
-                period_end: day(3),
+                period_start: day(2).into(),
+                period_end: day(3).into(),
                 ..base.clone()
             },
         ),
@@ -1121,14 +1121,14 @@ fn begin_input_bounds_are_enforced_before_any_database_access() {
         (
             "two-day period",
             BeginMetricImportInput {
-                period_end: day(3),
+                period_end: day(3).into(),
                 ..base.clone()
             },
         ),
         (
             "reversed period",
             BeginMetricImportInput {
-                period_end: day(1),
+                period_end: day(1).into(),
                 ..base.clone()
             },
         ),
@@ -5450,8 +5450,8 @@ fn month_observation(
     NormalizedMetricObservationInput {
         platform_code: platform.into(),
         measure_code: measure.into(),
-        period_start: month,
-        period_end: month_end(month),
+        period_start: month.into(),
+        period_end: month_end(month).into(),
         reporting_grain: MetricReportingGrain::Month,
         source_row_number: None,
         ..observation("10", month)

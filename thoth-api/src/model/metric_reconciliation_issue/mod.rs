@@ -52,7 +52,7 @@
 //! No reconciliation issue is seeded, and no real issue type, severity, remote
 //! event identifier or detail payload is approved or guessed.
 
-use uuid::Uuid;
+use crate::model::Uuid;
 
 use crate::model::Timestamp;
 

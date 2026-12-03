@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use thoth_api::db::PgPool;
 use thoth_api::model::institution::crud::crud_create_without_history;
 use thoth_api::model::institution::NewInstitution;
+use thoth_api::model::Uuid;
 use thoth_errors::ThothError;
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 const ROR_A: &str = "https://ror.org/0aaaaaa00";

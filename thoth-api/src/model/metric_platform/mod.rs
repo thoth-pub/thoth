@@ -28,10 +28,10 @@
 //!
 //! [ADR-0002]: ../../../docs/engineering/decisions/ADR-0002-platform-domain-boundaries.md
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

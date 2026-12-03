@@ -6,8 +6,8 @@
 //! `METRICS_DASHBOARD`; links and work states are inserted directly, because
 //! the write path has its own tests.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
-use uuid::Uuid;
 
 use super::read::*;
 use super::write_tests::{exec, setup, Fixture};
@@ -241,7 +241,11 @@ fn links_are_ordered_by_date_then_id_with_undated_ones_last_and_carry_their_cont
     let (_guard, f) = entitled();
     seed_links(&f);
     let result = read(&f, &request(&f)).unwrap();
-    let dates: Vec<NaiveDate> = result.links.iter().map(|l| l.citing_sort_date).collect();
+    let dates: Vec<NaiveDate> = result
+        .links
+        .iter()
+        .map(|l| l.citing_sort_date.into_inner())
+        .collect();
     assert_eq!(
         dates,
         vec![
@@ -328,7 +332,7 @@ fn a_cursor_cannot_be_replayed_with_other_publishers_works_dates_or_sources() {
     replay.first = Some(1);
     replay.after = Some(cursor.clone());
     assert!(read(&f, &replay).is_ok());
-    replay.citing_from = Some(date(2000, 1, 1));
+    replay.citing_from = Some(date(2000, 1, 1).into());
     assert!(matches!(read(&f, &replay), Err(E::QueryInvalid(_))));
     replay.citing_from = None;
     replay.work_ids = Some(vec![f.works[0]]);
@@ -354,8 +358,8 @@ fn filters_narrow_the_summary_and_the_page_together() {
     assert_eq!(one_work.links.len(), 1);
 
     let mut dated = request(&f);
-    dated.citing_from = Some(date(2022, 1, 1));
-    dated.citing_to = Some(date(2023, 12, 31));
+    dated.citing_from = Some(date(2022, 1, 1).into());
+    dated.citing_to = Some(date(2023, 12, 31).into());
     let result = read(&f, &dated).unwrap();
     assert_eq!(result.summary.link_count, 2);
     assert!(result
@@ -366,7 +370,7 @@ fn filters_narrow_the_summary_and_the_page_together() {
     // The undated link sorts at 0001-01-01 and is reachable by a range that
     // starts there.
     let mut undated = request(&f);
-    undated.citing_to = Some(date(1, 12, 31));
+    undated.citing_to = Some(date(1, 12, 31).into());
     let result = read(&f, &undated).unwrap();
     assert_eq!(result.links.len(), 1);
     assert_eq!(result.links[0].citing_external_id, "C");
@@ -532,8 +536,8 @@ fn the_openalex_platform_never_enters_the_dashboard_scope() {
             publisher_ids: Some(vec![f.publisher_id]),
             ..MetricSelectorInput::default()
         },
-        start_date: Some(date(2026, 3, 1)),
-        end_date: date(2026, 3, 5),
+        start_date: Some(date(2026, 3, 1).into()),
+        end_date: date(2026, 3, 5).into(),
         measures: None,
         platforms: None,
         timeline_grain: None,

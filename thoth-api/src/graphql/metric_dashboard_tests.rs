@@ -22,10 +22,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use diesel::connection::SimpleConnection;
 use diesel::{Connection, PgConnection};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::sdl_support::sdl_block;

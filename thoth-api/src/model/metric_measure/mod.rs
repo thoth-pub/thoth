@@ -35,10 +35,10 @@
 //! **exact** PostgreSQL `TEXT` equality: nothing here trims, case-folds,
 //! normalizes Unicode or whitespace, aliases or otherwise transforms a code.
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

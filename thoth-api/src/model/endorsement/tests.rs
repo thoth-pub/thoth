@@ -1,7 +1,7 @@
 use super::*;
 use crate::model::Crud;
+use crate::model::Uuid;
 use std::str::FromStr;
-use uuid::Uuid;
 
 fn make_endorsement(
     pool: &crate::db::PgPool,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::Crud;
-use uuid::Uuid;
+use crate::model::Uuid;
 
 fn make_work_featured_video(
     pool: &crate::db::PgPool,

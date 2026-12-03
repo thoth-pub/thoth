@@ -5,6 +5,7 @@ use super::{
 use crate::graphql::types::inputs::Expression;
 use crate::graphql::types::inputs::TimeExpression;
 use crate::model::work_relation::{RelationType, WorkRelation, WorkRelationOrderBy};
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, Doi, HistoryEntry, PublisherId};
 use crate::schema::{work, work_abstract, work_history, work_title};
 use diesel::{
@@ -12,7 +13,6 @@ use diesel::{
     QueryDsl, RunQueryDsl,
 };
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 impl Work {
     pub fn from_doi(

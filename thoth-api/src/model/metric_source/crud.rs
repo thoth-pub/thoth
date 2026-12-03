@@ -62,7 +62,7 @@ pub(crate) fn by_code(connection: &mut PgConnection, code: &str) -> ThothResult<
 /// compatibility against the account's immutable source without locking it.
 pub(crate) fn by_id(
     connection: &mut PgConnection,
-    source_id: uuid::Uuid,
+    source_id: crate::model::Uuid,
 ) -> ThothResult<MetricSource> {
     metric_source::table
         .find(source_id)

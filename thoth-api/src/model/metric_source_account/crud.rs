@@ -131,8 +131,8 @@ pub(crate) fn create_metric_source_account(
     data: &NewMetricSourceAccount,
 ) -> ThothResult<MetricSourceAccount> {
     check_window(
-        data.window_start,
-        data.window_end,
+        data.window_start.map(Into::into),
+        data.window_end.map(Into::into),
         data.succession.as_deref(),
     )?;
     let mut connection = db.get()?;

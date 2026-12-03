@@ -11,13 +11,13 @@ pub(crate) mod db {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
+    use crate::model::Uuid;
     use diesel::pg::PgConnection;
     use diesel::r2d2::ConnectionManager;
     use diesel::sql_types::{BigInt, Text};
     use diesel::{Connection, QueryableByName, RunQueryDsl};
     use diesel_migrations::MigrationHarness;
     use fs2::FileExt;
-    use uuid::Uuid;
     use zitadel::actix::introspection::IntrospectedUser;
 
     use crate::db::{init_pool, run_migrations, PgPool, MIGRATIONS as EMBEDDED_MIGRATIONS};
@@ -781,7 +781,7 @@ mod db_errors {
     use crate::model::publisher::Publisher;
     use crate::model::tests::db::failing_pool;
     use crate::model::Crud;
-    use uuid::Uuid;
+    use crate::model::Uuid;
 
     #[test]
     fn failing_pool_returns_error() {

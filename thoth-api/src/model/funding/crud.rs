@@ -1,10 +1,10 @@
 use super::{Funding, FundingField, FundingHistory, NewFunding, NewFundingHistory, PatchFunding};
 use crate::graphql::types::inputs::FundingOrderBy;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry};
 use crate::schema::{funding, funding_history};
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Funding {
     type NewEntity = NewFunding;

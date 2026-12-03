@@ -10,6 +10,7 @@
 //! `request` holds only scalar inputs and SHA-256 digests of the canonical
 //! form of entries, evidence and checkpoints, never their content.
 
+use crate::model::Uuid;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
@@ -17,7 +18,6 @@ use diesel::sql_query;
 use diesel::sql_types::{Bool, Nullable, Text, Timestamptz, Uuid as SqlUuid};
 use diesel::QueryableByName;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::engine::{
     apply_reconciliation_lease_expiry, claimed_attempt_id, close_attempt, evidence_context,

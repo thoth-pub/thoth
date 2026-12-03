@@ -35,11 +35,11 @@
 //! tests therefore assert the *absence* of any retry-time, claim or lease
 //! column and of any speculative status/retry index.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricOperasExport;
 use crate::db::{PgPool, MIGRATIONS};

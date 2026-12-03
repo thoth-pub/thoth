@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::Error as DieselError;
 use diesel::sql_types::{Bool, Nullable, Text, Uuid as SqlUuid};
@@ -17,7 +18,6 @@ use diesel::{sql_query, Connection, OptionalExtension, QueryDsl, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::metric_identifier_quarantine::MetricIdentifierQuarantine;

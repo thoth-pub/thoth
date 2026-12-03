@@ -4,13 +4,13 @@ use super::{
 };
 use crate::db::PgPool;
 use crate::model::publisher_distribution_platform::DistributionPlatform;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, PublisherId};
 use crate::schema::{publisher, publisher_history};
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, PgTextExpressionMethods, QueryDsl, RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Publisher {
     type NewEntity = NewPublisher;

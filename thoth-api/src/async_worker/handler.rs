@@ -11,10 +11,10 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{DateTime, Utc};
 use diesel::PgConnection;
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 use super::errors::{error_code, is_phase_refusal, refusal_reason};
 use super::runtime::{

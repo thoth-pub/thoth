@@ -1,8 +1,8 @@
 use crate::model::locale::LocaleCode;
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 

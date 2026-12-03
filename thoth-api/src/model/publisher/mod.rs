@@ -1,8 +1,8 @@
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::Timestamp;

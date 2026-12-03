@@ -11,10 +11,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::sql_query;
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
 use serde_json::Value as JsonValue;
-use uuid::Uuid;
 
 use super::crud::{normalize_requested_platforms, replace_publisher_service_configuration};
 use super::*;

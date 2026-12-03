@@ -1,7 +1,8 @@
+use crate::model::Date;
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::{Doi, Timestamp};
@@ -106,7 +107,7 @@ pub struct NewAdditionalResource {
     pub doi: Option<Doi>,
     pub handle: Option<String>,
     pub url: Option<String>,
-    pub date: Option<NaiveDate>,
+    pub date: Option<Date>,
     pub resource_ordinal: i32,
 }
 
@@ -126,7 +127,7 @@ pub struct PatchAdditionalResource {
     pub doi: Option<Doi>,
     pub handle: Option<String>,
     pub url: Option<String>,
-    pub date: Option<NaiveDate>,
+    pub date: Option<Date>,
     pub resource_ordinal: i32,
 }
 

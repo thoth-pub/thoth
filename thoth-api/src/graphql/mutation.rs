@@ -1,6 +1,6 @@
-use chrono::NaiveDate;
+use crate::model::Date;
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult};
-use uuid::Uuid;
 
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimField, AsyncJobClaimInput, AsyncJobClaimResult, AsyncJobCommandInput,
@@ -962,8 +962,8 @@ impl MutationRoot {
                 || child.withdrawn_date != w.withdrawn_date
             {
                 let mut data: PatchWork = child.clone().into();
-                data.publication_date = w.publication_date;
-                data.withdrawn_date = w.withdrawn_date;
+                data.publication_date = w.publication_date.map(Into::into);
+                data.withdrawn_date = w.withdrawn_date.map(Into::into);
                 data.work_status = w.work_status;
                 child.update(context, &data)?;
             }
@@ -2253,11 +2253,11 @@ impl MutationRoot {
         #[graphql(
             description = "The first day the account's coverage counts, inclusive, or null for no start"
         )]
-        window_start: Option<NaiveDate>,
+        window_start: Option<Date>,
         #[graphql(
             description = "The day from which the account's coverage no longer counts, exclusive, or null for no end. It must be after windowStart"
         )]
-        window_end: Option<NaiveDate>,
+        window_end: Option<Date>,
         #[graphql(
             description = "The account's succession: 1 to 64 lowercase letters, digits and single hyphens, shared only by accounts of one publisher and platform that collect one source of traffic, or null for none"
         )]
@@ -2265,8 +2265,8 @@ impl MutationRoot {
     ) -> FieldResult<MetricSourceAccount> {
         let data = MetricSourceAccountWindow {
             code,
-            window_start,
-            window_end,
+            window_start: window_start.map(Into::into),
+            window_end: window_end.map(Into::into),
             succession,
         };
         authorize_metric_registry_admin(context)

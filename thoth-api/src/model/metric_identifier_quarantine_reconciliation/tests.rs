@@ -7,10 +7,10 @@
 use std::sync::mpsc;
 use std::thread;
 
+use crate::model::Uuid;
 use diesel::result::Error as DieselError;
 use diesel::sql_types::{Text, Uuid as SqlUuid};
 use diesel::{sql_query, Connection, RunQueryDsl};
-use uuid::Uuid;
 
 use super::{
     reconcile_metric_identifier_quarantine, AttemptBucket,

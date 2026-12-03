@@ -5,6 +5,7 @@ use super::*;
 use crate::graphql::types::inputs::{Convert, LengthUnit, WeightUnit};
 use crate::markup::MarkupFormat;
 use crate::model::tests::db as test_db;
+use crate::model::Uuid;
 use crate::model::{
     additional_resource::{AdditionalResource, NewAdditionalResource, ResourceType},
     affiliation::{Affiliation, NewAffiliation, PatchAffiliation},
@@ -42,7 +43,6 @@ use chrono::NaiveDate;
 use juniper::{DefaultScalarValue, ToInputValue, Variables};
 use serde_json::Value as JsonValue;
 use std::str::FromStr;
-use uuid::Uuid;
 
 /// Drive Juniper's **async** execution path from a synchronous `#[test]`.
 ///
@@ -285,7 +285,7 @@ fn make_new_book_work(imprint_id: Uuid, doi: Doi) -> NewWork {
         edition: Some(1),
         imprint_id,
         doi: Some(doi),
-        publication_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap().into()),
         withdrawn_date: None,
         place: Some("Test Place".to_string()),
         page_count: Some(123),
@@ -324,7 +324,7 @@ fn make_new_work(imprint_id: Uuid, work_type: WorkType, doi: Doi) -> NewWork {
         edition,
         imprint_id,
         doi: Some(doi),
-        publication_date: Some(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap().into()),
         withdrawn_date: None,
         place: None,
         page_count: None,
@@ -573,7 +573,7 @@ fn make_new_reference(work_id: Uuid, reference_ordinal: i32) -> NewReference {
         standards_body_name: None,
         standards_body_acronym: None,
         url: Some("https://example.com/ref".to_string()),
-        publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap().into()),
         retrieval_date: None,
     }
 }
@@ -1221,8 +1221,8 @@ fn patch_reference(reference: &Reference) -> PatchReference {
         standards_body_name: reference.standards_body_name.clone(),
         standards_body_acronym: reference.standards_body_acronym.clone(),
         url: reference.url.clone(),
-        publication_date: reference.publication_date,
-        retrieval_date: reference.retrieval_date,
+        publication_date: reference.publication_date.map(Into::into),
+        retrieval_date: reference.retrieval_date.map(Into::into),
     }
 }
 
@@ -1298,8 +1298,11 @@ fn assert_work_resolvers(
     assert_eq!(work.edition(), work.edition.as_ref());
     assert_eq!(work.imprint_id(), work.imprint_id);
     assert_eq!(work.doi(), work.doi.as_ref());
-    assert_eq!(work.publication_date(), work.publication_date);
-    assert_eq!(work.withdrawn_date(), work.withdrawn_date);
+    assert_eq!(
+        work.publication_date(),
+        work.publication_date.map(Into::into)
+    );
+    assert_eq!(work.withdrawn_date(), work.withdrawn_date.map(Into::into));
     assert_eq!(work.place(), work.place.as_ref());
     assert_eq!(work.page_count(), work.page_count.as_ref());
     assert_eq!(work.page_breakdown(), work.page_breakdown.as_ref());
@@ -1769,8 +1772,14 @@ fn assert_reference_resolvers(reference: &Reference, context: &Context) {
         reference.standards_body_acronym.as_ref()
     );
     assert_eq!(reference.url(), reference.url.as_ref());
-    assert_eq!(reference.publication_date(), reference.publication_date);
-    assert_eq!(reference.retrieval_date(), reference.retrieval_date);
+    assert_eq!(
+        reference.publication_date(),
+        reference.publication_date.map(Into::into)
+    );
+    assert_eq!(
+        reference.retrieval_date(),
+        reference.retrieval_date.map(Into::into)
+    );
     assert_eq!(reference.created_at(), reference.created_at);
     assert_eq!(reference.updated_at(), reference.updated_at);
     let work = reference.work(context).unwrap();
@@ -2230,13 +2239,13 @@ fn graphql_books_order_respects_field_and_direction() {
     by_id.sort_by_key(|work| work.work_id);
 
     let mut newer_patch: PatchWork = by_id[0].clone().into();
-    newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1);
+    newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into);
     by_id[0]
         .update(&context, &newer_patch)
         .expect("Failed to update newer book");
 
     let mut older_patch: PatchWork = by_id[1].clone().into();
-    older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
+    older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
     by_id[1]
         .update(&context, &older_patch)
         .expect("Failed to update older book");
@@ -2527,7 +2536,7 @@ fn graphql_additional_resource_exposes_date() {
             doi: None,
             handle: None,
             url: Some("https://example.com/resource".to_string()),
-            date: Some(resource_date),
+            date: Some(resource_date.into()),
             resource_ordinal: 1,
         },
         MarkupFormat::Markdown,
@@ -2575,7 +2584,7 @@ fn graphql_book_review_supports_reviewer_fields_and_title_markup() {
             reviewer_institution_id: Some(institution.institution_id),
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
+            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap().into()),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -2768,7 +2777,7 @@ fn graphql_review_and_endorsement_relations_null_after_institution_delete() {
             reviewer_institution_id: Some(institution.institution_id),
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
+            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap().into()),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -5290,4 +5299,44 @@ fn a_document_at_the_depth_limit_runs_on_a_worker_sized_stack() {
     worker
         .join()
         .expect("the worker-sized thread did not finish");
+}
+
+#[test]
+fn the_scalars_of_the_public_schema_keep_their_names() {
+    // Client documents declare variables by these names. Juniper names the
+    // scalars of `uuid::Uuid` and `chrono::NaiveDate` itself and has renamed
+    // them between releases, so Thoth defines `Uuid` and `Date` itself.
+    let sdl = create_schema().as_sdl();
+    let scalars: Vec<&str> = sdl
+        .lines()
+        .filter_map(|line| line.strip_prefix("scalar "))
+        .collect();
+    assert_eq!(
+        scalars,
+        [
+            "BigInt",
+            "Date",
+            "Doi",
+            "Isbn",
+            "Orcid",
+            "Ror",
+            "Timestamp",
+            "Uuid"
+        ]
+    );
+
+    // The SDL does not print `@specifiedBy`, so read it from the schema.
+    let schema = create_schema();
+    let specified_by = |name: &str| {
+        schema
+            .schema
+            .concrete_type_by_name(name)
+            .and_then(|meta| meta.specified_by_url())
+            .map(|url| url.to_string())
+    };
+    assert_eq!(
+        specified_by("Date").as_deref(),
+        Some("https://graphql-scalars.dev/docs/scalars/date")
+    );
+    assert_eq!(specified_by("Uuid"), None);
 }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, NaiveDate};
 use diesel::connection::InstrumentationEvent;
 use diesel::pg::PgConnection;
@@ -20,7 +21,6 @@ use diesel::sql_types::{Array, Date, Nullable, Text, Uuid as SqlUuid};
 use diesel::{sql_query, Connection, QueryableByName, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::crud::{
     affected_year_keys, recompute_month_projections, recompute_year_projections, MonthKey, YearKey,

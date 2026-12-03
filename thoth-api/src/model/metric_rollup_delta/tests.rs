@@ -55,6 +55,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, NaiveDate};
 use diesel::connection::InstrumentationEvent;
 use diesel::pg::PgConnection;
@@ -63,7 +64,6 @@ use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::crud::{
     affected_year_keys, claim_metric_rollup_deltas, complete_metric_rollup_deltas,

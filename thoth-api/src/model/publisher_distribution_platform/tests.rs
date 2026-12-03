@@ -1,9 +1,9 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::sql_query;
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
-use uuid::Uuid;
 
 use super::*;
 use crate::db::PgPool;
