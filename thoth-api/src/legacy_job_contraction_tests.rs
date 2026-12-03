@@ -71,6 +71,10 @@ const ENUMS: [&str; 4] = [
 /// The error text of B4's step 3 and step 5.
 const MISSING_ERROR: &str = "legacy job objects missing or not as expected";
 const ROWS_ERROR: &str = "legacy job tables are not empty";
+const ONE_JOB: &str = "public.distribution_job=1";
+const ONE_TARGET: &str = "public.distribution_job_target=1";
+const ONE_ATTEMPT: &str = "public.distribution_job_attempt=1";
+const MISSING_TARGET: &str = "table public.distribution_job_target";
 
 /// One job row for the publisher bound as `$1`, returning its id.
 const INSERT_JOB_SQL: &str = "INSERT INTO public.distribution_job \
@@ -566,29 +570,18 @@ fn t2_b4_aborts_on_any_legacy_row() {
         &'static [&'static str],
     );
     let cases: [Case; 3] = [
-        (
-            "a job only",
-            None,
-            [1, 0, 0],
-            &["public.distribution_job=1"],
-        ),
+        ("a job only", None, [1, 0, 0], &[ONE_JOB]),
         (
             "a job and a target",
             Some(INSERT_TARGET_SQL),
             [1, 1, 0],
-            &[
-                "public.distribution_job=1",
-                "public.distribution_job_target=1",
-            ],
+            &[ONE_JOB, ONE_TARGET],
         ),
         (
             "a job and an attempt",
             Some(INSERT_ATTEMPT_SQL),
             [1, 0, 1],
-            &[
-                "public.distribution_job=1",
-                "public.distribution_job_attempt=1",
-            ],
+            &[ONE_JOB, ONE_ATTEMPT],
         ),
     ];
     for (label, child, expected, named) in cases {
@@ -658,7 +651,7 @@ fn t2_b4_aborts_on_a_row_committed_during_its_lock_wait_under_repeatable_read() 
         .expect("migrator thread")
         .expect_err("B4 must see the committed row");
     assert!(error.contains(ROWS_ERROR), "{error}");
-    assert!(error.contains("public.distribution_job=1"), "{error}");
+    assert!(error.contains(ONE_JOB), "{error}");
     assert!(!b4_recorded(&mut observer));
     assert_legacy_present(&mut observer);
     assert_eq!(legacy_counts(&mut observer), [1, 0, 0]);
@@ -683,10 +676,7 @@ fn t3_b4_aborts_on_unexpected_state() {
         .expect("rename a legacy table away");
     let error = apply(&mut connection).expect_err("a missing table aborts B4");
     assert!(error.contains(MISSING_ERROR), "{error}");
-    assert!(
-        error.contains("table public.distribution_job_target"),
-        "{error}"
-    );
+    assert!(error.contains(MISSING_TARGET), "{error}");
     assert!(!b4_recorded(&mut connection));
     connection
         .batch_execute(RENAME_TARGET_BACK_SQL)
