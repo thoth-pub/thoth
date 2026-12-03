@@ -17,7 +17,8 @@ use serde::Serialize;
 use thoth_api::{
     db::{init_ingest_pool, init_pool, IngestPool, PgPool},
     graphql::{
-        create_schema, run_mutation_guard, Context, GraphQLRequest, MutationGuardMode, Schema,
+        check_document_limits, create_schema, run_mutation_guard, Context, GraphQLRequest,
+        MutationGuardMode, Schema,
     },
     model::{
         metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
@@ -124,7 +125,10 @@ async fn graphql(
     // single existing status branch below. A guard rejection is an ordinary
     // validation-style GraphQL response — `is_ok()` is `false` — so it needs no
     // handler branch, no bespoke status and no one-off protocol of its own.
-    let result = match run_mutation_guard(mode, &data, &st) {
+    // Document size limits come first: they are checked without parsing, and
+    // both the mutation guard and ordinary execution parse the document.
+    let result = match check_document_limits(&data).or_else(|| run_mutation_guard(mode, &data, &st))
+    {
         // Central mutation request guard, evaluated at the GraphQL HTTP
         // request boundary **before** ordinary Juniper execution, so a
         // rejected operation runs zero resolvers and performs zero writes.
@@ -444,6 +448,49 @@ mod tests {
             body.contains(r#""data""#),
             "a successful response carries a `data` key; got: {body}"
         );
+    }
+
+    #[actix_web::test]
+    async fn a_document_over_a_limit_is_refused_before_it_is_parsed() {
+        // Nested far deeper than the pinned parser survives: were the document
+        // parsed at all, by the mutation guard or for execution, the stack
+        // would overflow and abort this test process.
+        let depth = 20_000;
+        let query = format!("{}{}", "{a".repeat(depth), "}".repeat(depth));
+        let mutation = format!("mutation {query}");
+        for mode in [
+            MutationGuardMode::Off,
+            MutationGuardMode::Observe,
+            MutationGuardMode::Enforce,
+        ] {
+            for document in [&query, &mutation] {
+                let (status, body) = post(mode, document).await;
+                assert_validation_failure_convention(status, &body, "document limit");
+                assert!(
+                    body.contains("nested more than 64 levels deep"),
+                    "expected the depth refusal; got: {body}"
+                );
+            }
+        }
+    }
+
+    #[actix_web::test]
+    async fn fragment_cycles_and_repeated_fragments_are_refused_at_the_handler() {
+        let (status, body) = post(
+            MutationGuardMode::Enforce,
+            "{ ...a } fragment a on QueryRoot { ...b } fragment b on QueryRoot { ...a }",
+        )
+        .await;
+        assert_validation_failure_convention(status, &body, "fragment cycle");
+        assert!(body.contains("in a cycle"), "got: {body}");
+
+        let (status, body) = post(
+            MutationGuardMode::Enforce,
+            "{ ...a } fragment a on QueryRoot { __typename } fragment a on QueryRoot { __typename }",
+        )
+        .await;
+        assert_validation_failure_convention(status, &body, "repeated fragment");
+        assert!(body.contains("more than once"), "got: {body}");
     }
 
     /// A `metricWidget` selection with valid coercible arguments.
