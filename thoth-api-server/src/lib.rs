@@ -233,6 +233,9 @@ pub async fn start_server(
     })
     .workers(threads)
     .keep_alive(Duration::from_secs(keep_alive))
+    // Keep both servers HTTP/1.x only, as before actix-web 4.19, which would
+    // otherwise accept cleartext HTTP/2 on a plain `bind()`.
+    .auto_h2c(false)
     .bind(format!("{host}:{port}"))?
     .run()
     .await
