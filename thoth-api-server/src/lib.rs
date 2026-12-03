@@ -17,7 +17,8 @@ use serde::Serialize;
 use thoth_api::{
     db::{init_ingest_pool, init_pool, IngestPool, PgPool},
     graphql::{
-        create_schema, run_mutation_guard, Context, GraphQLRequest, MutationGuardMode, Schema,
+        check_document_limits, create_schema, run_mutation_guard, Context, GraphQLRequest,
+        MutationGuardMode, Schema,
     },
     model::{
         metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
@@ -124,7 +125,10 @@ async fn graphql(
     // single existing status branch below. A guard rejection is an ordinary
     // validation-style GraphQL response — `is_ok()` is `false` — so it needs no
     // handler branch, no bespoke status and no one-off protocol of its own.
-    let result = match run_mutation_guard(mode, &data, &st) {
+    // Document size limits come first: they are checked without parsing, and
+    // both the mutation guard and ordinary execution parse the document.
+    let result = match check_document_limits(&data).or_else(|| run_mutation_guard(mode, &data, &st))
+    {
         // Central mutation request guard, evaluated at the GraphQL HTTP
         // request boundary **before** ordinary Juniper execution, so a
         // rejected operation runs zero resolvers and performs zero writes.

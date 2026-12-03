@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Security
   - [1107](https://github.com/thoth-pub/thoth/issues/1107) - Update dependencies to their latest compatible versions, including `actix-web` 4.20 and `actix-http` 3.22, to pick up upstream security fixes
+  - [1108](https://github.com/thoth-pub/thoth/issues/1108) - Refuse GraphQL documents nested more than 64 levels deep, with more than 15,000 tokens, or selecting more than 15,000 names once fragments are expanded
 
 ## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
 ### Removed
