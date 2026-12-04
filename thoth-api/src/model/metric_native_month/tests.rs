@@ -1454,11 +1454,17 @@ fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {
     // `revert` also reverts migrations that landed after this stage; the
     // schema of PUB-DASH-URL-01 is not this stage's and is left out of every
     // comparison. The citation tables (CITATIONS-01 C1) are likewise a later
-    // migration's and are left out.
+    // migration's and are left out. The legacy job tables are dropped by a
+    // later migration (THOTH-ASYNC-01-CONTRACT-01, B4) whose down recreates
+    // them, so they exist after the revert and not at the head; they are left
+    // out too.
     .filter(|line| {
         !line.contains("metrics_dashboard_url")
             && !line.contains("cms_url")
             && !line.contains("metric_citation")
+            // legacy-job-audit: allow-begin
+            && !line.contains("distribution_job")
+            // legacy-job-audit: allow-end
     })
     .collect()
 }

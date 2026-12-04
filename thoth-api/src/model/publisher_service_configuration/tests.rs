@@ -2201,10 +2201,11 @@ fn the_migrated_database_matches_the_schema_contract() {
          WHERE table_schema = 'public' AND table_name ILIKE '%capabilit%'"
     )
     .is_empty());
-    // The only job relations that exist are `BE-04`'s three, and `BE-03` still
-    // creates none of them: this assertion was "no job table at all" until
-    // `BE-04` legitimately added them, and it is narrowed to the exact
-    // inventory rather than deleted.
+    // The only job relations that exist are the generic engine's four, and
+    // `BE-03` still creates none of them: this assertion was "no job table at
+    // all" until `BE-04` legitimately added its three, which
+    // THOTH-ASYNC-01-CONTRACT-01 (B4) dropped, so it stays narrowed to the
+    // exact inventory rather than deleted.
     assert_eq!(
         catalog_values(
             &pool,
@@ -2217,9 +2218,6 @@ fn the_migrated_database_matches_the_schema_contract() {
             "async_job_attempt",
             "async_job_target",
             "async_job_transition",
-            "distribution_job",
-            "distribution_job_attempt",
-            "distribution_job_target",
         ]
     );
     assert!(catalog_values(

@@ -1,31 +1,18 @@
-//! THOTH-ASYNC-01-RETIRE-01 (B3) section 7 layer 2: the zero-application-access
-//! database proof, and the section 4 contract pin.
+//! THOTH-ASYNC-01-RETIRE-01 (B3) section 7 layer 2, kept after
+//! THOTH-ASYNC-01-CONTRACT-01 (B4): the flows that used to touch the legacy
+//! distribution-job storage, and the section 4 contract pin.
 //!
-//! The repository harness has one shared `TEST_DATABASE_URL` database,
-//! serialised by a file lock and reset by `TRUNCATE`, so there is no fresh
-//! database to drop. The proof therefore holds the harness lock, renames the
-//! three legacy job tables to `legacy_*` in a committed transaction held by an
-//! RAII guard whose `Drop` renames them back (even on panic), and then drives
-//! every flow that used to touch them. Any application statement naming a
-//! legacy table would now fail with "relation does not exist". A killed run
-//! runs no `Drop`; the harness self-heal (`heal_renamed_legacy_tables` in
-//! `model/tests.rs` and `tests/support/mod.rs`) restores the names before the
-//! next migration or revert.
-//!
-//! Accepted residual (spec section 7): the `ON DELETE CASCADE` foreign keys
-//! from the legacy tables to `publisher` and `work` resolve by object id, so a
-//! publisher or work delete still touches the renamed relation at the database
-//! level. No application statement is involved, and B4 removes it. The claim
-//! is "zero application queries or writes", not zero relation touches.
+//! B3 proved zero application access by renaming the three legacy tables for
+//! the duration of this test. B4's migration drops them, so every run of the
+//! flows below is now the proof: an application statement naming a legacy
+//! table would fail with "relation does not exist". The rename guard and the
+//! harness self-heal it needed are gone with the tables.
 
 #![cfg(all(test, feature = "backend"))]
 
 use std::sync::Arc;
 
 use crate::model::Uuid;
-use diesel::pg::PgConnection;
-use diesel::sql_types::{Bool, Text};
-use diesel::{Connection, QueryableByName, RunQueryDsl};
 use serde_json::{json, Value as JsonValue};
 
 use crate::db::PgPool;
@@ -44,60 +31,6 @@ use crate::model::{Crud, Timestamp};
 const WIRE_TYPE: &str = "DISTRIBUTION_JOB_CREATION_DISABLED";
 const WIRE_MESSAGE: &str =
     "Automatic distribution job creation is disabled, so this platform activation cannot be saved.";
-
-// --------------------------------------------------------------------------
-// The rename guard
-// --------------------------------------------------------------------------
-
-#[derive(QueryableByName)]
-struct Present {
-    #[diesel(sql_type = Bool)]
-    present: bool,
-}
-
-fn relation_present(connection: &mut PgConnection, name: &str) -> bool {
-    diesel::sql_query("SELECT to_regclass($1) IS NOT NULL AS present")
-        .bind::<Text, _>(format!("public.{name}"))
-        .get_result::<Present>(connection)
-        .expect("read the catalogue")
-        .present
-}
-
-/// Holds the three legacy tables under their `legacy_` names; renames them
-/// back on drop, including during a panic unwind.
-struct LegacyTablesRenamed;
-
-impl LegacyTablesRenamed {
-    fn rename() -> Self {
-        let mut connection =
-            PgConnection::establish(&test_db::test_db_url()).expect("connect to the test database");
-        connection
-            .transaction::<_, diesel::result::Error, _>(|connection| {
-                for name in test_db::LEGACY_JOB_TABLES {
-                    diesel::sql_query(format!("ALTER TABLE public.{name} RENAME TO legacy_{name}"))
-                        .execute(connection)?;
-                }
-                Ok(())
-            })
-            .expect("rename the legacy job tables");
-        for name in test_db::LEGACY_JOB_TABLES {
-            assert!(!relation_present(&mut connection, name), "{name}");
-            assert!(
-                relation_present(&mut connection, &format!("legacy_{name}")),
-                "{name}"
-            );
-        }
-        LegacyTablesRenamed
-    }
-}
-
-impl Drop for LegacyTablesRenamed {
-    fn drop(&mut self) {
-        let mut connection =
-            PgConnection::establish(&test_db::test_db_url()).expect("connect to the test database");
-        test_db::heal_renamed_legacy_tables(&mut connection);
-    }
-}
 
 // --------------------------------------------------------------------------
 // GraphQL helpers
@@ -152,13 +85,11 @@ fn tmp_path(suffix: &str) -> std::path::PathBuf {
 // --------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_renamed() {
+async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_dropped() {
     let (_guard, pool) = test_db::setup_test_db();
     let publisher = test_db::create_publisher(&pool);
     let publisher_id = publisher.publisher_id;
     let schema = create_schema();
-
-    let renamed = LegacyTablesRenamed::rename();
 
     // Context construction.
     let superuser =
@@ -308,35 +239,6 @@ async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_renamed() {
     let count = format!("{{ publisherServiceConfigurationCount({filters}) }}");
     let response = run(&schema, &superuser, &count).await;
     assert_eq!(data(&response, "publisherServiceConfigurationCount"), 1);
-
-    // Every flow above ran while no relation had a legacy name.
-    let mut connection = PgConnection::establish(&test_db::test_db_url()).expect("connect");
-    for name in test_db::LEGACY_JOB_TABLES {
-        assert!(!relation_present(&mut connection, name), "{name}");
-    }
-
-    drop(renamed);
-    for name in test_db::LEGACY_JOB_TABLES {
-        assert!(relation_present(&mut connection, name), "{name} restored");
-        assert!(!relation_present(
-            &mut connection,
-            &format!("legacy_{name}")
-        ));
-    }
-}
-
-#[test]
-fn the_harness_self_heal_restores_a_rename_left_by_a_killed_run() {
-    let (_guard, _pool) = test_db::setup_test_db();
-    let mut connection = PgConnection::establish(&test_db::test_db_url()).expect("connect");
-    // Simulate a killed run: rename and never drop the guard.
-    std::mem::forget(LegacyTablesRenamed::rename());
-    test_db::heal_renamed_legacy_tables(&mut connection);
-    for name in test_db::LEGACY_JOB_TABLES {
-        assert!(relation_present(&mut connection, name), "{name} restored");
-    }
-    // A second heal is a no-op.
-    test_db::heal_renamed_legacy_tables(&mut connection);
 }
 
 // --------------------------------------------------------------------------
