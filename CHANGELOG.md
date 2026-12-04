@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+  - [1120](https://github.com/thoth-pub/thoth/issues/1120) - Add the reviewed one-shot SQL that moves the archive Google Books usage history onto the Google Books driver platform (operations tooling, not run on deploy)
   - [1116](https://github.com/thoth-pub/thoth/issues/1116) - Add a publisher's CMS URL: `Publisher.cmsUrl`, set or cleared only by superusers with `setPublisherCmsUrl`, independent of the subscription package
 ### Changed
   - [1111](https://github.com/thoth-pub/thoth/issues/1111) - Add [ADR-0018](docs/engineering/decisions/ADR-0018-thoth-managed-identity-administration.md), managing publisher user accounts through Thoth's API (documentation only; it authorizes no implementation)
