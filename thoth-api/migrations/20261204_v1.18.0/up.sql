@@ -1,7 +1,5 @@
 -- thoth-pub/thoth#1118 (THOTH-ASYNC-01-CONTRACT-01, async programme B4): drop
--- the legacy BE-04 distribution-job storage. Provisional date: the final date
--- and release suffix are set just before merge, and the directory is never
--- renamed after it (spec section 8.1).
+-- the legacy BE-04 distribution-job storage, in release v1.18.0.
 --
 -- Dropped (all in `public`, all created by `20260814_v1.7.0`): the tables
 -- `distribution_job_attempt`, `distribution_job_target` and `distribution_job`,
@@ -116,24 +114,24 @@ DECLARE
     jobs bigint;
     targets bigint;
     attempts bigint;
-    found text[] := ARRAY[]::text[];
+    nonempty text[] := ARRAY[]::text[];
 BEGIN
     SELECT count(*) INTO jobs FROM public.distribution_job;
     SELECT count(*) INTO targets FROM public.distribution_job_target;
     SELECT count(*) INTO attempts FROM public.distribution_job_attempt;
     IF jobs > 0 THEN
-        found := found || format('public.distribution_job=%s', jobs);
+        nonempty := nonempty || format('public.distribution_job=%s', jobs);
     END IF;
     IF targets > 0 THEN
-        found := found || format('public.distribution_job_target=%s', targets);
+        nonempty := nonempty || format('public.distribution_job_target=%s', targets);
     END IF;
     IF attempts > 0 THEN
-        found := found || format('public.distribution_job_attempt=%s', attempts);
+        nonempty := nonempty || format('public.distribution_job_attempt=%s', attempts);
     END IF;
-    IF cardinality(found) > 0 THEN
+    IF cardinality(nonempty) > 0 THEN
         RAISE EXCEPTION
             'THOTH-ASYNC-01-CONTRACT-01: legacy job tables are not empty: %',
-            array_to_string(found, ', ');
+            array_to_string(nonempty, ', ');
     END IF;
 END
 $$;

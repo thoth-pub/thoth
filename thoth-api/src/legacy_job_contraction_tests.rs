@@ -30,11 +30,11 @@ use crate::db::{run_migrations, MIGRATIONS};
 use crate::model::tests::db::test_db_url;
 use crate::model::Uuid;
 
-/// The shipped migration. Its directory carries a provisional date until
-/// just before merge (spec section 8.1); a re-date changes these three lines.
+/// The shipped migration (release v1.18.0). Its directory is never renamed
+/// after merge (spec section 8.1).
 const B4_VERSION: &str = "20261204";
-const B4_UP: &str = include_str!("../migrations/20261204_v1.19.0/up.sql");
-const B4_DOWN: &str = include_str!("../migrations/20261204_v1.19.0/down.sql");
+const B4_UP: &str = include_str!("../migrations/20261204_v1.18.0/up.sql");
+const B4_DOWN: &str = include_str!("../migrations/20261204_v1.18.0/down.sql");
 
 /// The migration that created the legacy storage.
 const V1_7_0_VERSION: &str = "20260814";
