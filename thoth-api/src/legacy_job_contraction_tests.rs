@@ -740,25 +740,46 @@ fn t4_b4_locks_fail_closed() {
     assert_legacy_present(&mut setup);
 
     // (b) An open read of a legacy table: B4 fails at once at step 4, and a
-    // read of `publisher` right after is not delayed.
+    // reader of `publisher` running throughout the attempt is not delayed.
     holder
         .batch_execute("COMMIT")
         .expect("release the row lock");
     holder
         .batch_execute(HOLD_LEGACY_READ_SQL)
         .expect("hold a legacy read");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let stop = std::sync::Arc::clone(&stop);
+        let url = db.url();
+        thread::spawn(move || {
+            let mut reader = PgConnection::establish(&url).expect("connect");
+            reader
+                .batch_execute("SET statement_timeout = '2s'")
+                .expect("bound the reader");
+            let mut slowest = Duration::ZERO;
+            let mut reads = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) || reads == 0 {
+                let started = Instant::now();
+                count(&mut reader, "SELECT count(*) AS n FROM publisher");
+                slowest = slowest.max(started.elapsed());
+                reads += 1;
+            }
+            (reads, slowest)
+        })
+    };
     let (result, elapsed) = apply_in_thread(db.url()).join().expect("migrator");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (reads, slowest) = reader.join().expect("reader");
     let error = result.expect_err("B4 must fail NOWAIT on the legacy table");
     assert!(error.contains("could not obtain lock"), "{error}");
     assert!(elapsed < Duration::from_secs(2), "failed after {elapsed:?}");
+    assert!(reads > 0);
+    assert!(
+        slowest < Duration::from_secs(1),
+        "a publisher read waited {slowest:?}"
+    );
     assert!(!b4_recorded(&mut setup));
     assert_legacy_present(&mut setup);
-    let mut reader = db.conn();
-    let started = Instant::now();
-    reader
-        .batch_execute("SET statement_timeout = '1s'; SELECT count(*) FROM publisher")
-        .expect("a publisher read is not delayed");
-    assert!(started.elapsed() < Duration::from_secs(1));
     holder.batch_execute("ROLLBACK").expect("release the read");
 
     // (c) While B4's transaction is open after step 4, a legacy insert
@@ -897,8 +918,28 @@ fn t5_b4_locks_only_publisher_work_and_the_dropped_relations() {
 /// printed here, is the reference for the live preflight.
 #[test]
 fn t6_down_restores_the_v1_7_0_catalogue() {
-    let db = TempDb::before_b4();
+    // F0 comes from a database that only ever ran forward, up to the
+    // migration just before B4, so it is the v1.7.0 DDL as applied and not
+    // `down.sql`'s output: a wrong edit to `down.sql` fails F0 == F1.
+    let db = TempDb::empty();
     let mut connection = db.conn();
+    let predecessor = MigrationSource::<diesel::pg::Pg>::migrations(&MIGRATIONS)
+        .expect("list the embedded migrations")
+        .iter()
+        .map(|migration| migration.name().version().to_string())
+        .filter(|version| version.as_str() < B4_VERSION)
+        .max()
+        .expect("a migration before B4");
+    loop {
+        let applied = connection
+            .run_next_migration(MIGRATIONS)
+            .expect("apply the next migration")
+            .to_string();
+        if applied == predecessor {
+            break;
+        }
+    }
+    assert!(!b4_recorded(&mut connection));
     let f0 = fingerprint(&mut connection);
     println!("T6 F0 ({} lines):", f0.len());
     for line in &f0 {
