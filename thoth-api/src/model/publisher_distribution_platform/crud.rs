@@ -4,10 +4,10 @@
 //! adds no generic CRUD mutation surface. The functions here are the only
 //! supported domain writes, and BE-02 exposes none of them through GraphQL.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::{Connection, ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::{
     DistributionPlatform, PublisherDistributionPlatform, PublisherDistributionPlatformAssignment,

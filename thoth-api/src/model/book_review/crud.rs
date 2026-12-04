@@ -2,6 +2,7 @@ use super::{
     BookReview, BookReviewField, BookReviewHistory, BookReviewOrderBy, NewBookReview,
     NewBookReviewHistory, PatchBookReview,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, Reorder};
 use crate::schema::{book_review, book_review_history};
 use diesel::{
@@ -9,7 +10,6 @@ use diesel::{
     RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for BookReview {
     type NewEntity = NewBookReview;

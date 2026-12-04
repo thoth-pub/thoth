@@ -1,5 +1,5 @@
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult};
-use uuid::Uuid;
 
 use super::types::inputs::{
     ContributionOrderBy, FundingOrderBy, IssueOrderBy, LanguageOrderBy, PriceOrderBy,

@@ -11,13 +11,13 @@ pub(crate) mod db {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
+    use crate::model::Uuid;
     use diesel::pg::PgConnection;
     use diesel::r2d2::ConnectionManager;
     use diesel::sql_types::{BigInt, Text};
     use diesel::{Connection, QueryableByName, RunQueryDsl};
     use diesel_migrations::MigrationHarness;
     use fs2::FileExt;
-    use uuid::Uuid;
     use zitadel::actix::introspection::IntrospectedUser;
 
     use crate::db::{init_pool, run_migrations, PgPool, MIGRATIONS as EMBEDDED_MIGRATIONS};
@@ -126,41 +126,10 @@ pub(crate) mod db {
         }
     }
 
-    /// The three legacy job tables, which the THOTH-ASYNC-01-RETIRE-01 proof
-    /// test renames to `legacy_<name>` for its duration.
-    pub(crate) const LEGACY_JOB_TABLES: [&str; 3] = [
-        "distribution_job",
-        "distribution_job_target",
-        "distribution_job_attempt",
-    ];
-
-    /// Rename back any legacy job table a killed proof-test run left under its
-    /// `legacy_` name.
-    ///
-    /// The proof test restores the names from an RAII guard, but a killed
-    /// process runs no `Drop`. Migration down/up cycles drop these tables by
-    /// name, so this runs before any revert and before migrations, and is a
-    /// no-op when nothing is renamed.
-    pub(crate) fn heal_renamed_legacy_tables(connection: &mut PgConnection) {
-        for name in LEGACY_JOB_TABLES {
-            diesel::sql_query(format!(
-                "DO $$ BEGIN \
-                   IF to_regclass('public.legacy_{name}') IS NOT NULL \
-                      AND to_regclass('public.{name}') IS NULL THEN \
-                     ALTER TABLE public.legacy_{name} RENAME TO {name}; \
-                   END IF; \
-                 END $$"
-            ))
-            .execute(connection)
-            .expect("Failed to restore a renamed legacy job table");
-        }
-    }
-
     /// Empty every table, revert every migration and run them again, which
     /// recreates every table with fresh column numbers. Emptying first means
     /// no `down.sql` meets rows a previous test left behind.
     pub(crate) fn rebuild_schema(connection: &mut PgConnection) {
-        heal_renamed_legacy_tables(connection);
         diesel::sql_query(RESET_SQL)
             .execute(connection)
             .expect("Failed to empty the test database before the rebuild");
@@ -187,7 +156,6 @@ pub(crate) mod db {
         let url = test_db_url();
         let mut connection =
             PgConnection::establish(&url).expect("Failed to connect to the test database");
-        heal_renamed_legacy_tables(&mut connection);
         rebuild_schema_near_the_column_limit(&mut connection);
         let migrations = MIGRATIONS
             .get_or_init(|| run_migrations(&url).map_err(|err| err.to_string()))
@@ -375,7 +343,7 @@ END $$;
         let model_columns_exist: bool = diesel::sql_query(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
              WHERE table_schema = 'public' AND table_name = 'publisher' \
-             AND column_name = 'metrics_dashboard_url') AS present",
+             AND column_name = 'cms_url') AS present",
         )
         .get_result::<Present>(&mut connection)
         .expect("Failed to read the publisher columns")
@@ -781,7 +749,7 @@ mod db_errors {
     use crate::model::publisher::Publisher;
     use crate::model::tests::db::failing_pool;
     use crate::model::Crud;
-    use uuid::Uuid;
+    use crate::model::Uuid;
 
     #[test]
     fn failing_pool_returns_error() {

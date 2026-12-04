@@ -6,6 +6,7 @@ mod async_job_tests;
 mod dataloader;
 #[cfg(test)]
 mod distribution_platform_tests;
+pub mod document_limits;
 #[cfg(all(test, feature = "backend"))]
 mod metric_citation_read_tests;
 #[cfg(all(test, feature = "backend"))]
@@ -48,7 +49,7 @@ pub use query::QueryRoot;
 
 use juniper::{http::GraphQLResponse, EmptySubscription, RootNode};
 
-pub type Schema = RootNode<'static, QueryRoot, MutationRoot, EmptySubscription<Context>>;
+pub type Schema = RootNode<QueryRoot, MutationRoot, EmptySubscription<Context>>;
 
 pub fn create_schema() -> Schema {
     Schema::new(QueryRoot {}, MutationRoot {}, EmptySubscription::new())
@@ -81,6 +82,19 @@ pub fn run_mutation_guard(
             Some(mutation_guard::rejection_response(&collisions, positions))
         }
     }
+}
+
+/// Check one GraphQL request against the document size limits.
+///
+/// Call this at the GraphQL request boundary, **before** anything parses the
+/// document: the mutation guard and `GraphQLRequest::execute` both do. It
+/// returns the response for a document over a limit, and `None` otherwise.
+pub fn check_document_limits(
+    request: &GraphQLRequest,
+) -> Option<GraphQLResponse<juniper::DefaultScalarValue>> {
+    let (limit, position) = document_limits::check_document(&request.query)?;
+    log::warn!("GraphQL document refused: over the {limit:?} limit");
+    Some(document_limits::rejection_response(limit, position))
 }
 
 #[cfg(test)]

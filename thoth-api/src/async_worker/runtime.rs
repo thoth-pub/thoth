@@ -21,6 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{DateTime, Utc};
 use diesel::connection::SimpleConnection;
 use diesel::migration::MigrationSource;
@@ -30,7 +31,6 @@ use diesel::r2d2::{ConnectionManager, CustomizeConnection, HandleError, Pool};
 use diesel::sql_query;
 use diesel::sql_types::{Bool, Text};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::config::{check_aws_sources, WorkerArgs, WorkerConfig, WORKER_PRINCIPAL};
 use super::handler::{HandlerRegistry, PRODUCTION_HANDLERS};

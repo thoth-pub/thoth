@@ -8,10 +8,10 @@
 //! API values into engine values and back, and the predicate decides which
 //! `/graphql` request bodies the API server's access log omits.
 
+use crate::model::Uuid;
 use chrono::{DateTime, Utc};
 use diesel::pg::PgConnection;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::registry::{AsyncJobRegistry, ExecutorDomain, RiskClass};
 use super::signals::{executor_activity, kind_signals, ExecutorActivity, KindSignals};

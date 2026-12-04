@@ -5,6 +5,7 @@ use super::*;
 use crate::graphql::types::inputs::{Convert, LengthUnit, WeightUnit};
 use crate::markup::MarkupFormat;
 use crate::model::tests::db as test_db;
+use crate::model::Uuid;
 use crate::model::{
     additional_resource::{AdditionalResource, NewAdditionalResource, ResourceType},
     affiliation::{Affiliation, NewAffiliation, PatchAffiliation},
@@ -42,7 +43,6 @@ use chrono::NaiveDate;
 use juniper::{DefaultScalarValue, ToInputValue, Variables};
 use serde_json::Value as JsonValue;
 use std::str::FromStr;
-use uuid::Uuid;
 
 /// Drive Juniper's **async** execution path from a synchronous `#[test]`.
 ///
@@ -285,7 +285,7 @@ fn make_new_book_work(imprint_id: Uuid, doi: Doi) -> NewWork {
         edition: Some(1),
         imprint_id,
         doi: Some(doi),
-        publication_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap().into()),
         withdrawn_date: None,
         place: Some("Test Place".to_string()),
         page_count: Some(123),
@@ -324,7 +324,7 @@ fn make_new_work(imprint_id: Uuid, work_type: WorkType, doi: Doi) -> NewWork {
         edition,
         imprint_id,
         doi: Some(doi),
-        publication_date: Some(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap().into()),
         withdrawn_date: None,
         place: None,
         page_count: None,
@@ -573,7 +573,7 @@ fn make_new_reference(work_id: Uuid, reference_ordinal: i32) -> NewReference {
         standards_body_name: None,
         standards_body_acronym: None,
         url: Some("https://example.com/ref".to_string()),
-        publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap().into()),
         retrieval_date: None,
     }
 }
@@ -1221,8 +1221,8 @@ fn patch_reference(reference: &Reference) -> PatchReference {
         standards_body_name: reference.standards_body_name.clone(),
         standards_body_acronym: reference.standards_body_acronym.clone(),
         url: reference.url.clone(),
-        publication_date: reference.publication_date,
-        retrieval_date: reference.retrieval_date,
+        publication_date: reference.publication_date.map(Into::into),
+        retrieval_date: reference.retrieval_date.map(Into::into),
     }
 }
 
@@ -1298,8 +1298,11 @@ fn assert_work_resolvers(
     assert_eq!(work.edition(), work.edition.as_ref());
     assert_eq!(work.imprint_id(), work.imprint_id);
     assert_eq!(work.doi(), work.doi.as_ref());
-    assert_eq!(work.publication_date(), work.publication_date);
-    assert_eq!(work.withdrawn_date(), work.withdrawn_date);
+    assert_eq!(
+        work.publication_date(),
+        work.publication_date.map(Into::into)
+    );
+    assert_eq!(work.withdrawn_date(), work.withdrawn_date.map(Into::into));
     assert_eq!(work.place(), work.place.as_ref());
     assert_eq!(work.page_count(), work.page_count.as_ref());
     assert_eq!(work.page_breakdown(), work.page_breakdown.as_ref());
@@ -1769,8 +1772,14 @@ fn assert_reference_resolvers(reference: &Reference, context: &Context) {
         reference.standards_body_acronym.as_ref()
     );
     assert_eq!(reference.url(), reference.url.as_ref());
-    assert_eq!(reference.publication_date(), reference.publication_date);
-    assert_eq!(reference.retrieval_date(), reference.retrieval_date);
+    assert_eq!(
+        reference.publication_date(),
+        reference.publication_date.map(Into::into)
+    );
+    assert_eq!(
+        reference.retrieval_date(),
+        reference.retrieval_date.map(Into::into)
+    );
     assert_eq!(reference.created_at(), reference.created_at);
     assert_eq!(reference.updated_at(), reference.updated_at);
     let work = reference.work(context).unwrap();
@@ -2230,13 +2239,13 @@ fn graphql_books_order_respects_field_and_direction() {
     by_id.sort_by_key(|work| work.work_id);
 
     let mut newer_patch: PatchWork = by_id[0].clone().into();
-    newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1);
+    newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into);
     by_id[0]
         .update(&context, &newer_patch)
         .expect("Failed to update newer book");
 
     let mut older_patch: PatchWork = by_id[1].clone().into();
-    older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
+    older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
     by_id[1]
         .update(&context, &older_patch)
         .expect("Failed to update older book");
@@ -2527,7 +2536,7 @@ fn graphql_additional_resource_exposes_date() {
             doi: None,
             handle: None,
             url: Some("https://example.com/resource".to_string()),
-            date: Some(resource_date),
+            date: Some(resource_date.into()),
             resource_ordinal: 1,
         },
         MarkupFormat::Markdown,
@@ -2575,7 +2584,7 @@ fn graphql_book_review_supports_reviewer_fields_and_title_markup() {
             reviewer_institution_id: Some(institution.institution_id),
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
+            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap().into()),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -2768,7 +2777,7 @@ fn graphql_review_and_endorsement_relations_null_after_institution_delete() {
             reviewer_institution_id: Some(institution.institution_id),
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
+            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap().into()),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -4227,6 +4236,23 @@ fn metrics_dashboard_url_is_public_on_publisher_and_writable_only_through_its_ow
 }
 
 #[test]
+fn cms_url_is_public_on_publisher_and_writable_only_through_its_own_mutation() {
+    let schema = create_schema();
+    let sdl = schema.as_sdl();
+
+    let publisher_type = sdl_block(&sdl, "type Publisher {");
+    assert!(publisher_type.contains("cmsUrl: String"));
+    assert!(!publisher_type.contains("cmsUrl: String!"));
+
+    for input in ["input NewPublisher {", "input PatchPublisher {"] {
+        assert!(!sdl_block(&sdl, input).contains("cmsUrl"));
+    }
+
+    let mutation_type = sdl_block(&sdl, "type MutationRoot {");
+    assert!(mutation_type.contains("setPublisherCmsUrl("));
+}
+
+#[test]
 fn package_and_capability_enums_are_sdl_reachable_only_through_protected_configuration() {
     let schema = create_schema();
     let sdl = schema.as_sdl();
@@ -5177,4 +5203,157 @@ mod metrics_legacy_parent_deletes {
             assert_eq!(count(db, "metric_record", "record_id", record), 1);
         }
     }
+}
+
+/// A query nested to exactly the document depth limit, through the real
+/// `work`, `imprint`, `publisher`, `imprints` and `works` resolvers.
+fn document_at_the_depth_limit() -> String {
+    // The field that opens each level and an identifier of the type it
+    // returns.
+    let cycle = [
+        ("imprint", "imprintId"),
+        ("publisher", "publisherId"),
+        ("imprints", "imprintId"),
+        ("works", "workId"),
+    ];
+    // Two levels are the operation's own braces and `work`'s.
+    let levels = document_limits::MAX_DOCUMENT_DEPTH - 2;
+    let mut query = String::from("query($id: Uuid!) { work(workId: $id) { ");
+    let mut leaf = "workId";
+    for level in 0..levels {
+        let (field, identifier) = cycle[level % cycle.len()];
+        query += &format!("{field} {{ ");
+        leaf = identifier;
+    }
+    query += leaf;
+    query += &" }".repeat(levels + 2);
+    query
+}
+
+#[test]
+fn a_document_at_the_depth_limit_runs_on_a_worker_sized_stack() {
+    // Documents the limits allow must not exhaust the stack of the thread
+    // that serves them: an overflow aborts the process. An actix worker has
+    // Rust's default thread stack of 2 MiB, so run validation and async
+    // execution on a thread of that size. Measured on 2026-12-03, this test
+    // needs between 256 and 512 KiB in a release build and between 1.25 and
+    // 1.5 MiB in a debug build.
+    let nested = document_at_the_depth_limit();
+    assert_eq!(document_limits::check_document(&nested), None);
+    assert!(
+        document_limits::check_document(&nested.replacen(" }", " { a } }", 1)).is_some(),
+        "the nested document must sit exactly at the limit"
+    );
+
+    // The longest chain of fragment spreads the depth limit allows.
+    let links = document_limits::MAX_DOCUMENT_DEPTH - 2;
+    let mut spreads = String::from("{ ...f0 }");
+    for link in 0..links {
+        spreads += &format!(" fragment f{link} on QueryRoot {{ ...f{} }}", link + 1);
+    }
+    spreads += &format!(" fragment f{links} on QueryRoot {{ __typename }}");
+    assert_eq!(document_limits::check_document(&spreads), None);
+
+    let worker = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (_guard, pool) = test_db::setup_test_db();
+            let schema = create_schema();
+            let superuser = test_db::test_superuser("user-document-limits");
+            let context = test_db::test_context_with_user(pool.clone(), superuser);
+
+            let publisher = create_with_data(
+                &schema,
+                &context,
+                "createPublisher",
+                "NewPublisher",
+                "publisherId",
+                make_new_publisher("org-document-limits"),
+            );
+            let imprint = create_with_data(
+                &schema,
+                &context,
+                "createImprint",
+                "NewImprint",
+                "imprintId",
+                make_new_imprint(json_uuid(&publisher["publisherId"])),
+            );
+            let work = create_with_data(
+                &schema,
+                &context,
+                "createWork",
+                "NewWork",
+                "workId",
+                make_new_book_work(
+                    json_uuid(&imprint["imprintId"]),
+                    Doi::from_str("10.1234/document-limits").unwrap(),
+                ),
+            );
+
+            let mut vars = Variables::new();
+            insert_var(&mut vars, "id", json_uuid(&work["workId"]));
+            let data = execute_graphql(&schema, &context, &nested, Some(vars));
+            // Every level resolved: the innermost identifier is in the answer.
+            let mut value = &data["work"];
+            let mut levels = 0;
+            while value.is_object() || value.is_array() {
+                value = match value {
+                    JsonValue::Array(items) => &items[0],
+                    other => other
+                        .as_object()
+                        .and_then(|object| object.values().next())
+                        .expect("an empty object in the answer"),
+                };
+                levels += 1;
+            }
+            assert!(value.is_string(), "expected an identifier, got {value:?}");
+            assert!(levels >= document_limits::MAX_DOCUMENT_DEPTH - 2);
+
+            let data = execute_graphql(&schema, &context, &spreads, None);
+            assert_eq!(data["__typename"], "QueryRoot");
+        })
+        .expect("failed to start the worker-sized thread");
+    worker
+        .join()
+        .expect("the worker-sized thread did not finish");
+}
+
+#[test]
+fn the_scalars_of_the_public_schema_keep_their_names() {
+    // Client documents declare variables by these names. Juniper names the
+    // scalars of `uuid::Uuid` and `chrono::NaiveDate` itself and has renamed
+    // them between releases, so Thoth defines `Uuid` and `Date` itself.
+    let sdl = create_schema().as_sdl();
+    let scalars: Vec<&str> = sdl
+        .lines()
+        .filter_map(|line| line.strip_prefix("scalar "))
+        .collect();
+    assert_eq!(
+        scalars,
+        [
+            "BigInt",
+            "Date",
+            "Doi",
+            "Isbn",
+            "Orcid",
+            "Ror",
+            "Timestamp",
+            "Uuid"
+        ]
+    );
+
+    // The SDL does not print `@specifiedBy`, so read it from the schema.
+    let schema = create_schema();
+    let specified_by = |name: &str| {
+        schema
+            .schema
+            .concrete_type_by_name(name)
+            .and_then(|meta| meta.specified_by_url())
+            .map(|url| url.to_string())
+    };
+    assert_eq!(
+        specified_by("Date").as_deref(),
+        Some("https://graphql-scalars.dev/docs/scalars/date")
+    );
+    assert_eq!(specified_by("Uuid"), None);
 }

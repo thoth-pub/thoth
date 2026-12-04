@@ -8,6 +8,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration as StdDuration, Instant};
 
+use crate::model::Uuid;
 use chrono::{DateTime, Duration, Utc};
 use diesel::connection::SimpleConnection;
 use diesel::pg::PgConnection;
@@ -18,7 +19,6 @@ use diesel::sql_types::{BigInt, Integer, Nullable, Text};
 use diesel::QueryableByName;
 use serde_json::{json, Value};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::registry::{
     AsyncJobKindPolicy, AsyncJobRegistry, CancelPolicy, EvidenceContext, EvidenceUse,

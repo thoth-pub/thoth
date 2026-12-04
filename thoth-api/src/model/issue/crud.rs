@@ -1,10 +1,10 @@
 use super::{Issue, IssueField, IssueHistory, NewIssue, NewIssueHistory, PatchIssue};
 use crate::graphql::types::inputs::IssueOrderBy;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, Reorder};
 use crate::schema::{issue, issue_history};
 use diesel::{BoolExpressionMethods, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Issue {
     type NewEntity = NewIssue;

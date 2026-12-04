@@ -29,11 +29,11 @@
 //! calls before and after replacing an account, under its own
 //! `READ COMMITTED` transaction and account lock.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::sql_types::{Array, BigInt, Text, Uuid as SqlUuid};
 use diesel::RunQueryDsl;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::{
     MaintenanceResult, MetricCoverageRunAccountVerification, MetricCoverageRunMaintenanceError,
@@ -49,7 +49,7 @@ use crate::db::PgPool;
 // ---------------------------------------------------------------------------
 
 /// Every source account, in exact ascending UUID order. PostgreSQL orders
-/// `uuid` bytewise, as `uuid::Uuid`'s `Ord` does, so the server order and
+/// `uuid` bytewise, as `crate::model::Uuid`'s `Ord` does, so the server order and
 /// the page boundary comparison below agree.
 pub(crate) const DOMAIN_SQL: &str =
     "SELECT source_account_id FROM public.metric_source_account ORDER BY source_account_id";

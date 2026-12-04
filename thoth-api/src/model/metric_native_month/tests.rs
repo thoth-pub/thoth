@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, Days, Months, NaiveDate};
 use diesel::pg::PgConnection;
 use diesel::r2d2::{ConnectionManager, Pool};
@@ -19,7 +20,6 @@ use diesel::sql_types::{Array, BigInt as SqlBigInt, Bool, Date, Nullable, Text, 
 use diesel::{sql_query, Connection, QueryableByName, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 use super::{
     recompute, recompute_metric_native_months, NativeMonthKey, NativeMonthKeys,
@@ -1454,8 +1454,18 @@ fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {
     // `revert` also reverts migrations that landed after this stage; the
     // schema of PUB-DASH-URL-01 is not this stage's and is left out of every
     // comparison. The citation tables (CITATIONS-01 C1) are likewise a later
-    // migration's and are left out.
-    .filter(|line| !line.contains("metrics_dashboard_url") && !line.contains("metric_citation"))
+    // migration's and are left out. The legacy job tables are dropped by a
+    // later migration (THOTH-ASYNC-01-CONTRACT-01, B4) whose down recreates
+    // them, so they exist after the revert and not at the head; they are left
+    // out too.
+    .filter(|line| {
+        !line.contains("metrics_dashboard_url")
+            && !line.contains("cms_url")
+            && !line.contains("metric_citation")
+            // legacy-job-audit: allow-begin
+            && !line.contains("distribution_job")
+            // legacy-job-audit: allow-end
+    })
     .collect()
 }
 
@@ -1866,8 +1876,8 @@ fn native_request(
             work_ids: (!works.is_empty()).then(|| works.to_vec()),
             ..MetricSelectorInput::default()
         },
-        start_date: start,
-        end_date: end,
+        start_date: start.map(Into::into),
+        end_date: end.into(),
         measures: Some(measures.to_vec()),
         platforms: Some(vec![fx.platform_id]),
         timeline_grain: Some(grain),
@@ -1894,8 +1904,8 @@ fn native_widget(
         &MetricWidgetInput {
             doi: Doi(doi),
             chapter_dois: None,
-            start_date: start,
-            end_date: end,
+            start_date: start.map(Into::into),
+            end_date: end.into(),
             timeline_grain: Some(grain),
         },
     )
@@ -2906,7 +2916,7 @@ fn served_pair(
     let buckets = timeline
         .iter()
         .filter(|bucket| bucket.measure_id == measure)
-        .map(|bucket| (bucket.start_date, bucket.end_date))
+        .map(|bucket| (bucket.start_date.into_inner(), bucket.end_date.into_inner()))
         .collect();
     let values = timeline
         .iter()
@@ -3081,7 +3091,10 @@ fn ingested_months_and_rolled_up_days_read_equal_to_an_independent_oracle() {
             (actual, refusal) => panic!("{label}: {actual:?}, the oracle's refusal {refusal:?}"),
         };
         assert_eq!(
-            (dashboard.start_date, dashboard.end_date),
+            (
+                dashboard.start_date.into_inner(),
+                dashboard.end_date.into_inner()
+            ),
             (from, end),
             "{label}"
         );
@@ -3110,7 +3123,7 @@ fn ingested_months_and_rolled_up_days_read_equal_to_an_independent_oracle() {
                 .find(|item| item.measure_id == *measure)
                 .expect("an item");
             assert_eq!(
-                (item.status, item.data_through),
+                (item.status, item.data_through.map(chrono::NaiveDate::from)),
                 (expected.status, expected.data_through),
                 "{label} {measure}"
             );
@@ -3350,7 +3363,11 @@ fn ingested_months_and_rolled_up_days_read_equal_to_an_independent_oracle() {
                 (actual, expected) => panic!("{label}: {actual:?} against {expected:?}"),
             };
             let (widget, answer) = widget;
-            assert_eq!((widget.start_date, widget.end_date), (from, end), "{label}");
+            assert_eq!(
+                (widget.start_date.into_inner(), widget.end_date.into_inner()),
+                (from, end),
+                "{label}"
+            );
             let section = &widget.work;
             assert_eq!(
                 section
@@ -3372,7 +3389,7 @@ fn ingested_months_and_rolled_up_days_read_equal_to_an_independent_oracle() {
                     "{label}"
                 );
                 assert_eq!(
-                    (item.status, item.data_through),
+                    (item.status, item.data_through.map(chrono::NaiveDate::from)),
                     (expected.status, expected.data_through),
                     "{label}"
                 );
@@ -3886,8 +3903,8 @@ fn native_widget_serving(
         &MetricWidgetInput {
             doi: Doi(doi),
             chapter_dois: None,
-            start_date: start,
-            end_date: end,
+            start_date: start.map(Into::into),
+            end_date: end.into(),
             timeline_grain: Some(grain),
         },
     )
@@ -4462,7 +4479,7 @@ fn quarter_reads_clip_at_both_ends_and_agree_across_grains() {
         quarters
             .timeline
             .iter()
-            .map(|bucket| (bucket.start_date, bucket.end_date))
+            .map(|bucket| (bucket.start_date.into_inner(), bucket.end_date.into_inner()))
             .collect::<Vec<_>>(),
         [
             (date(2025, 11, 17), date(2026, 1, 1)),

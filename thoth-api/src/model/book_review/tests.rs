@@ -1,7 +1,7 @@
 use super::*;
 use crate::model::Crud;
+use crate::model::Uuid;
 use std::str::FromStr;
-use uuid::Uuid;
 
 fn make_book_review(pool: &crate::db::PgPool, work_id: Uuid, review_ordinal: i32) -> BookReview {
     let data = NewBookReview {
@@ -14,7 +14,7 @@ fn make_book_review(pool: &crate::db::PgPool, work_id: Uuid, review_ordinal: i32
         reviewer_institution_id: None,
         url: Some("https://example.com/review".to_string()),
         doi: Some(crate::model::Doi::from_str("https://doi.org/10.1234/REVIEW.1").unwrap()),
-        review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1),
+        review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into),
         journal_name: Some("Journal".to_string()),
         journal_volume: Some("12".to_string()),
         journal_number: Some("3".to_string()),
@@ -95,7 +95,7 @@ mod policy {
             reviewer_institution_id: None,
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1),
+            review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -115,7 +115,7 @@ mod policy {
             reviewer_institution_id: review.reviewer_institution_id,
             url: review.url.clone(),
             doi: review.doi.clone(),
-            review_date: review.review_date,
+            review_date: review.review_date.map(Into::into),
             journal_name: review.journal_name.clone(),
             journal_volume: review.journal_volume.clone(),
             journal_number: review.journal_number.clone(),
@@ -149,7 +149,7 @@ mod policy {
             reviewer_institution_id: review.reviewer_institution_id,
             url: review.url.clone(),
             doi: review.doi.clone(),
-            review_date: review.review_date,
+            review_date: review.review_date.map(Into::into),
             journal_name: review.journal_name.clone(),
             journal_volume: review.journal_volume.clone(),
             journal_number: review.journal_number.clone(),
@@ -170,7 +170,7 @@ mod policy {
             reviewer_institution_id: None,
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1),
+            review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -243,7 +243,7 @@ mod policy {
             reviewer_institution_id: None,
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1),
+            review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -292,7 +292,7 @@ mod crud {
             reviewer_institution_id: review.reviewer_institution_id,
             url: review.url.clone(),
             doi: review.doi.clone(),
-            review_date: review.review_date,
+            review_date: review.review_date.map(Into::into),
             journal_name: review.journal_name.clone(),
             journal_volume: review.journal_volume.clone(),
             journal_number: review.journal_number.clone(),
@@ -331,7 +331,7 @@ mod crud {
                 reviewer_institution_id: Some(institution.institution_id),
                 url: Some("https://example.com/review".to_string()),
                 doi: None,
-                review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1),
+                review_date: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into),
                 journal_name: Some("Journal".to_string()),
                 journal_volume: Some("12".to_string()),
                 journal_number: Some("3".to_string()),

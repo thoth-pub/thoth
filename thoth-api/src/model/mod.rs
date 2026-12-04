@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 pub const DOI_DOMAIN: &str = "https://doi.org/";
 pub const ORCID_DOMAIN: &str = "https://orcid.org/";
 pub const ROR_DOMAIN: &str = "https://ror.org/";
 
+pub use api_scalars::{Date, Uuid};
 pub use country::CountryCode;
 
 #[cfg_attr(
@@ -424,7 +424,7 @@ macro_rules! publisher_id_impls {
             fn publisher_id(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<uuid::Uuid> {
+            ) -> $crate::model::ThothResult<$crate::model::Uuid> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -435,7 +435,7 @@ macro_rules! publisher_id_impls {
             fn publisher_id(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<uuid::Uuid> {
+            ) -> $crate::model::ThothResult<$crate::model::Uuid> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -446,7 +446,7 @@ macro_rules! publisher_id_impls {
             fn publisher_id(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<uuid::Uuid> {
+            ) -> $crate::model::ThothResult<$crate::model::Uuid> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -490,7 +490,7 @@ macro_rules! publisher_ids_impls {
             fn publisher_ids(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<Vec<uuid::Uuid>> {
+            ) -> $crate::model::ThothResult<Vec<$crate::model::Uuid>> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -501,7 +501,7 @@ macro_rules! publisher_ids_impls {
             fn publisher_ids(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<Vec<uuid::Uuid>> {
+            ) -> $crate::model::ThothResult<Vec<$crate::model::Uuid>> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -512,7 +512,7 @@ macro_rules! publisher_ids_impls {
             fn publisher_ids(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<Vec<uuid::Uuid>> {
+            ) -> $crate::model::ThothResult<Vec<$crate::model::Uuid>> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -880,6 +880,7 @@ pub(crate) mod tests;
 pub mod r#abstract;
 pub mod additional_resource;
 pub mod affiliation;
+mod api_scalars;
 #[cfg(feature = "backend")]
 pub mod async_job;
 pub mod award;

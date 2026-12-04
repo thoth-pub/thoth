@@ -35,10 +35,10 @@
 //! later administration should prefer disablement over destructive registry
 //! deletion.
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 /// The reporting grain at which a platform reports a measure.
 ///

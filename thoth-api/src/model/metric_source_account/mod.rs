@@ -23,10 +23,11 @@
 //! deliberately non-cascading, and nothing here administers
 //! `metric_source_checkpoint`.
 
+use crate::model::Date;
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{json, Map, Value as JsonValue};
-use uuid::Uuid;
 
 use crate::model::metric_source::{MetricSource, MetricSourceAcquisitionType};
 
@@ -208,14 +209,14 @@ pub struct NewMetricSourceAccount {
             description = "First day on which the account's coverage counts, if bounded (MET-WP4-MONTH-01)"
         )
     )]
-    pub window_start: Option<NaiveDate>,
+    pub window_start: Option<Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "First day on which the account's coverage no longer counts, if bounded; it must be after windowStart"
         )
     )]
-    pub window_end: Option<NaiveDate>,
+    pub window_end: Option<Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(

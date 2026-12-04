@@ -24,13 +24,13 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::r2d2::ConnectionManager;
 use diesel::{sql_query, Connection, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::crud::{
     rebuild_metric_coverage_runs, DELETE_ACCOUNT_RUNS_SQL, LOCK_SOURCE_ACCOUNT_SQL,

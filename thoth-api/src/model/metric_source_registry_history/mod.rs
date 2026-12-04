@@ -27,10 +27,10 @@
 //! [`metric_registry_history`]: crate::model::metric_registry_history
 //! [`Crud`]: crate::model::Crud
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 #[cfg(feature = "backend")]
@@ -123,11 +123,11 @@ pub struct NewMetricSourceRegistryHistory {
 
 #[cfg(feature = "backend")]
 mod backend {
+    use crate::model::Uuid;
     use diesel::pg::PgConnection;
     use diesel::RunQueryDsl;
     use serde::Serialize;
     use thoth_errors::ThothResult;
-    use uuid::Uuid;
 
     use super::{
         MetricSourceRegistryHistoryAction, MetricSourceRegistryHistoryEntity,

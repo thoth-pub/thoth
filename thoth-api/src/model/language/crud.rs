@@ -3,11 +3,11 @@ use super::{
     NewLanguageHistory, PatchLanguage,
 };
 use crate::graphql::types::inputs::LanguageOrderBy;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry};
 use crate::schema::{language, language_history};
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Language {
     type NewEntity = NewLanguage;

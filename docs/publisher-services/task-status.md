@@ -2,6 +2,8 @@
 
 Note: BE-04 is retired by [ADR-0016](../engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md), B3 (THOTH-ASYNC-01-RETIRE-01, [#1094](https://github.com/thoth-pub/thoth/issues/1094)): the BE-04 GraphQL surface, job creation and the `THOTH_DISTRIBUTION_JOB_CREATION` setting are removed; the three job tables stay until B4.
 
+Note: storage removed by B4 (THOTH-ASYNC-01-CONTRACT-01, [#1118](https://github.com/thoth-pub/thoth/issues/1118)): a migration drops the three job tables and their four enum types, and `schema.rs` no longer declares them.
+
 Status: ACTIVE TRACKER
 Programme owner: CTO
 Master issue: [#765](https://github.com/thoth-pub/thoth/issues/765)

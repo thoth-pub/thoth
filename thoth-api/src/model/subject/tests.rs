@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::Crud;
-use uuid::Uuid;
+use crate::model::Uuid;
 
 fn make_subject(
     pool: &crate::db::PgPool,
@@ -253,7 +253,7 @@ mod crud {
                 edition: Some(1),
                 imprint_id,
                 doi: None,
-                publication_date,
+                publication_date: publication_date.map(Into::into),
                 withdrawn_date: None,
                 place: None,
                 page_count: None,

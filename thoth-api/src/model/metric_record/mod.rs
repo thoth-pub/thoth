@@ -22,8 +22,8 @@
 //! to the later bounded WP2 ingestion work. The module exposes no GraphQL or
 //! administration surface, so nothing here is a `juniper::GraphQLEnum`.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
-use uuid::Uuid;
 
 use crate::model::metric_platform_measure::MetricReportingGrain;
 use crate::model::Timestamp;
