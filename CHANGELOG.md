@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [[1.18.1]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.1) - 2026-12-07
+### Security
+  - [1124](https://github.com/thoth-pub/thoth/issues/1124) - Update `serde_json` to 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+
+## [[1.18.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.0) - 2026-12-05
 ### Added
   - [1120](https://github.com/thoth-pub/thoth/issues/1120) - Add the reviewed one-shot SQL that moves the archive Google Books usage history onto the Google Books driver platform (operations tooling, not run on deploy)
   - [1116](https://github.com/thoth-pub/thoth/issues/1116) - Add a publisher's CMS URL: `Publisher.cmsUrl`, set or cleared only by superusers with `setPublisherCmsUrl`, independent of the subscription package
