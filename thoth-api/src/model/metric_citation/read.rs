@@ -34,6 +34,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::sql_types::{
     Array, Bool, Date, Integer, Jsonb, Nullable, SmallInt, Text, Timestamptz, Uuid as SqlUuid,
@@ -41,7 +42,6 @@ use diesel::sql_types::{
 use diesel::{sql_query, RunQueryDsl};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::MetricCitationsServing;
 use crate::db::PgPool;
@@ -100,11 +100,11 @@ pub struct MetricCitationsInput {
     #[graphql(
         description = "Only citing works dated on or after this day. A citing work known only by its year is dated 1 January of that year"
     )]
-    pub citing_from: Option<NaiveDate>,
+    pub citing_from: Option<crate::model::Date>,
     #[graphql(
         description = "Only citing works dated on or before this day. A citing work known only by its year is dated 1 January of that year"
     )]
-    pub citing_to: Option<NaiveDate>,
+    pub citing_to: Option<crate::model::Date>,
     #[graphql(
         description = "Limit the read to these source codes, at most 10. Counts are never summed across sources, so when more than one source holds data exactly one code is required"
     )]
@@ -198,11 +198,11 @@ pub struct MetricCitationLink {
     pub citing_title: Option<String>,
     pub citing_type: Option<String>,
     pub citing_publication_year: Option<i32>,
-    pub citing_publication_date: Option<NaiveDate>,
+    pub citing_publication_date: Option<crate::model::Date>,
     #[graphql(
         description = "The ordering date: the publication date, else 1 January of the year, else 0001-01-01"
     )]
-    pub citing_sort_date: NaiveDate,
+    pub citing_sort_date: crate::model::Date,
     pub citing_venue: Option<String>,
     pub citing_authors: Option<MetricCitationAuthors>,
     pub citing_url: Option<String>,
@@ -313,8 +313,8 @@ fn validate(input: &MetricCitationsInput) -> Result<Validated, MetricReadError> 
     let mut request = Validated {
         publishers: publishers.clone(),
         works,
-        from: input.citing_from,
-        to: input.citing_to,
+        from: input.citing_from.map(Into::into),
+        to: input.citing_to.map(Into::into),
         sources,
         first,
         cursor: None,
@@ -699,8 +699,8 @@ fn link_from_row(row: LinkRow) -> MetricCitationLink {
         citing_title: row.citing_title,
         citing_type: row.citing_type,
         citing_publication_year: row.citing_publication_year.map(i32::from),
-        citing_publication_date: row.citing_publication_date,
-        citing_sort_date: row.citing_sort_date,
+        citing_publication_date: row.citing_publication_date.map(Into::into),
+        citing_sort_date: row.citing_sort_date.into(),
         citing_venue: row.citing_venue,
         citing_authors: row.citing_authors.as_ref().and_then(authors_from_json),
         citing_url: row.citing_url,
@@ -780,8 +780,8 @@ mod unit_tests {
         first.first = Some(100);
         assert_eq!(invalid(&first), "OK");
         let mut dates = input();
-        dates.citing_from = NaiveDate::from_ymd_opt(2024, 2, 1);
-        dates.citing_to = NaiveDate::from_ymd_opt(2024, 1, 1);
+        dates.citing_from = NaiveDate::from_ymd_opt(2024, 2, 1).map(Into::into);
+        dates.citing_to = NaiveDate::from_ymd_opt(2024, 1, 1).map(Into::into);
         assert_eq!(invalid(&dates), "METRIC_QUERY_INVALID");
         let mut sources = input();
         sources.source_codes = Some(vec![" ".to_owned()]);
@@ -819,7 +819,7 @@ mod unit_tests {
             filter_hash(&validate(&first).unwrap()),
             filter_hash(&validate(&second).unwrap())
         );
-        second.citing_from = NaiveDate::from_ymd_opt(2020, 1, 1);
+        second.citing_from = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
         assert_ne!(
             filter_hash(&validate(&first).unwrap()),
             filter_hash(&validate(&second).unwrap())

@@ -49,7 +49,7 @@
 //! No reconciliation run is seeded, and no real reconciliation scope, status or
 //! summary value is approved or guessed.
 
-use uuid::Uuid;
+use crate::model::Uuid;
 
 use crate::model::Timestamp;
 

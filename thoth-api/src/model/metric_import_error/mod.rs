@@ -17,10 +17,10 @@
 //! surface, so the enum below is deliberately **not** a
 //! `juniper::GraphQLEnum`.
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

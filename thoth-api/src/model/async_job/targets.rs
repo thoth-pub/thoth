@@ -10,13 +10,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::model::Uuid;
 use chrono::{DateTime, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::sql_types::{Array, Int4, Int8, Nullable, Text, Timestamptz, Uuid as SqlUuid};
 use diesel::{sql_query, QueryableByName};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::{is_identifier, lock_keys, BoolRow, JobRow, RevisionMode, NS_HOLD};
 

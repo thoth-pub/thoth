@@ -1,5 +1,5 @@
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 #[cfg(feature = "backend")]

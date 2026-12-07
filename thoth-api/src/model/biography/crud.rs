@@ -3,11 +3,11 @@ use super::{
     Biography, BiographyField, BiographyHistory, BiographyOrderBy, NewBiography,
     NewBiographyHistory, PatchBiography,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, PublisherId};
 use crate::schema::{biography, biography_history};
 use diesel::{ExpressionMethods, PgTextExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Biography {
     pub(crate) fn canonical_from_contribution_id(

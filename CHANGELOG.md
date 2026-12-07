@@ -6,6 +6,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [[1.18.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.0) - 2026-12-05
+### Added
+  - [1120](https://github.com/thoth-pub/thoth/issues/1120) - Add the reviewed one-shot SQL that moves the archive Google Books usage history onto the Google Books driver platform (operations tooling, not run on deploy)
+  - [1116](https://github.com/thoth-pub/thoth/issues/1116) - Add a publisher's CMS URL: `Publisher.cmsUrl`, set or cleared only by superusers with `setPublisherCmsUrl`, independent of the subscription package
+### Changed
+  - [1111](https://github.com/thoth-pub/thoth/issues/1111) - Add [ADR-0018](docs/engineering/decisions/ADR-0018-thoth-managed-identity-administration.md), managing publisher user accounts through Thoth's API (documentation only; it authorizes no implementation)
+### Removed
+  - [1118](https://github.com/thoth-pub/thoth/issues/1118) - Drop the empty legacy distribution-job tables and their four enum types (the migration fails if any row is left); a local database holding legacy rows or a leftover `legacy_*` table must be rebuilt
+### Security
+  - [1107](https://github.com/thoth-pub/thoth/issues/1107) - Update dependencies to their latest compatible versions, including `actix-web` 4.20 and `actix-http` 3.22, to pick up upstream security fixes
+  - [1108](https://github.com/thoth-pub/thoth/issues/1108) - Refuse GraphQL documents over a depth (64, counted through fragments), token (15,000) or expanded size (15,000 names) limit, with a fragment cycle or with a repeated fragment, before they are parsed
+  - [1108](https://github.com/thoth-pub/thoth/issues/1108) - Upgrade `juniper` to 0.17.2, which fixes RUSTSEC-2026-0416 and RUSTSEC-2026-0417; Thoth now defines the `Uuid` and `Date` scalars itself, so the GraphQL schema is unchanged
+  - [1109](https://github.com/thoth-pub/thoth/issues/1109) - Check `Cargo.lock` against the RustSec advisory database on pull requests that change dependencies and daily
+
 ## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
 ### Removed
   - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Remove the unused legacy distribution-job API (the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations, `latestBackCatalogueJob`, and the `jobStatuses` and `withoutBackCatalogueJob` report arguments) and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting, as in [ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md); activating an automatic-push destination still fails, and the job tables stay until a later release

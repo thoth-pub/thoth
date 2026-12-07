@@ -3,6 +3,7 @@ use super::{
     InstitutionRorStatePatch, NewInstitution, NewInstitutionHistory, PatchInstitution, RorStatus,
 };
 use crate::db::PgPool;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, PublisherIds};
 use crate::policy::{PolicyContext, UserAccess};
 use crate::schema::{institution, institution_history};
@@ -11,7 +12,6 @@ use diesel::{
     RunQueryDsl,
 };
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 /// The message of the error `Crud::create` returns for `Institution` outside
 /// thoth-api's own unit tests.

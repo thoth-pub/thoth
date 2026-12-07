@@ -50,6 +50,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, NaiveDate, Utc};
 use diesel::pg::PgConnection;
 use diesel::sql_types::{
@@ -59,7 +60,6 @@ use diesel::RunQueryDsl;
 use juniper::{graphql_value, FieldError, IntoFieldError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::metric_coverage::MetricCoverageStatus;
@@ -180,14 +180,14 @@ pub struct MetricWidgetInput {
             description = "First day of the range, inclusive: the first day of a month, on or after 2000-01-01. Required for a MONTH timeline; for a QUARTER or YEAR timeline it may be omitted to serve all history"
         )
     )]
-    pub start_date: Option<NaiveDate>,
+    pub start_date: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "First day of the month after the range, exclusive, later than startDate and at most 366 days after today (UTC). A MONTH timeline may cover at most 12 months; a QUARTER or YEAR timeline has no maximum. When startDate is omitted, endDate must be after 2000-01-01"
         )
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -292,12 +292,12 @@ pub struct MetricWidget {
             description = "First day served, inclusive: startDate when given, otherwise the first day of the earliest month with a served value in either section, or of the month before endDate when there is none"
         )
     )]
-    pub start_date: NaiveDate,
+    pub start_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(description = "Day after the range, exclusive")
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -358,7 +358,7 @@ pub struct MetricWidgetSection {
             description = "The earliest per-pair dataThrough date, or null unless every served pair has one"
         )
     )]
-    pub data_through: Option<NaiveDate>,
+    pub data_through: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -391,7 +391,7 @@ pub struct MetricWidgetPairCoverage {
             description = "The last day of the unbroken run from the served startDate in which every day is completely covered and its values settled, or null when the first day is not. With startDate omitted on a server that serves monthly Metrics, each platform and measure is judged from its own first evidence, not from the served startDate"
         )
     )]
-    pub data_through: Option<NaiveDate>,
+    pub data_through: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -1204,9 +1204,9 @@ fn validate(input: &MetricWidgetInput, today: NaiveDate) -> Result<ValidatedInpu
     let limit = |message| Failure::input(MetricWidgetError::QueryLimitExceeded(message));
     let grain = input.timeline_grain.unwrap_or_default();
     let doi = parse_doi(&input.doi)?;
-    let end = input.end_date;
+    let end: NaiveDate = input.end_date.into();
     let too_late = (end - today).num_days() > METRIC_WIDGET_END_DATE_CEILING_DAYS;
-    let (start, history) = match input.start_date {
+    let (start, history) = match input.start_date.map(NaiveDate::from) {
         Some(start) => {
             if start.day() != 1 || end.day() != 1 || start >= end {
                 return Err(invalid(DATES_MESSAGE));
@@ -1898,8 +1898,8 @@ fn transact(
             .map_err(|_| Failure::new(MetricWidgetError::Internal, WidgetReason::UnexpectedRow))?,
         platforms,
         measures,
-        start_date: served.start,
-        end_date: served.end,
+        start_date: served.start.into(),
+        end_date: served.end.into(),
         as_of: frontier.0,
         rollup_watermark: frontier.1,
     })

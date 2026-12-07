@@ -22,10 +22,10 @@
 //!
 //! [`Crud`]: crate::model::Crud
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::{Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::{MetricPlatformMeasure, NewMetricPlatformMeasure, PatchMetricPlatformMeasure};
 use crate::db::PgPool;

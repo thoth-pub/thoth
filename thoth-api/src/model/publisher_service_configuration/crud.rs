@@ -10,10 +10,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::{Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::{
     CanonicalServiceConfigurationState, NewPublisherServiceConfigurationHistory,

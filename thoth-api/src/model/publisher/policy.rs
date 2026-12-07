@@ -47,4 +47,11 @@ impl PublisherPolicy {
         ctx.require_superuser()?;
         Ok(())
     }
+
+    /// Setting or clearing a publisher's CMS URL (thoth#1116) is
+    /// superuser only, and is denied before the database is touched.
+    pub(crate) fn can_set_cms_url<C: PolicyContext>(ctx: &C) -> ThothResult<()> {
+        ctx.require_superuser()?;
+        Ok(())
+    }
 }

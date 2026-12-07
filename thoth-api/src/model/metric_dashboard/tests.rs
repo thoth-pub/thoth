@@ -37,12 +37,12 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::connection::{InstrumentationEvent, SimpleConnection};
 use diesel::r2d2::{ConnectionManager, CustomizeConnection};
 use diesel::{sql_query, Connection, PgConnection, RunQueryDsl};
 use serde_json::Value as JsonValue;
-use uuid::Uuid;
 
 use super::*;
 use crate::db::PgPool;
@@ -692,8 +692,8 @@ pub(crate) fn request(
             publisher_ids: Some(vec![publisher_id]),
             ..MetricSelectorInput::default()
         },
-        start_date: Some(start),
-        end_date: end,
+        start_date: Some(start.into()),
+        end_date: end.into(),
         measures: Some(measures.to_vec()),
         platforms: Some(platforms.to_vec()),
         timeline_grain: grain,
@@ -869,11 +869,17 @@ fn totals_and_timeline_are_exact_per_platform_and_measure_within_the_publisher()
     );
     let first_bucket = &dashboard.timeline[0];
     assert_eq!(
-        (first_bucket.start_date, first_bucket.end_date),
+        (
+            first_bucket.start_date.into_inner(),
+            first_bucket.end_date.into_inner()
+        ),
         (d1(), day_n(2))
     );
     assert_eq!(dashboard.coverage.status, MetricCoverageStatus::Complete);
-    assert_eq!(dashboard.data_through, Some(day_n(4)));
+    assert_eq!(
+        dashboard.data_through.map(chrono::NaiveDate::from),
+        Some(day_n(4))
+    );
     assert!(dashboard.warnings.is_empty());
     assert!(!dashboard.is_partial);
 
@@ -986,7 +992,7 @@ fn month_buckets_are_exact_sums_of_daily_rows_clipped_to_the_range() {
     let ranges: Vec<(NaiveDate, NaiveDate)> = month
         .timeline
         .iter()
-        .map(|bucket| (bucket.start_date, bucket.end_date))
+        .map(|bucket| (bucket.start_date.into_inner(), bucket.end_date.into_inner()))
         .collect();
     assert_eq!(
         ranges,
@@ -1069,7 +1075,10 @@ fn a_revision_is_reflected_exactly_once_after_rollup_application() {
     assert_eq!(total(&lagging, fx.platform_id, fx.sessions), some("10"));
     assert_eq!(codes(&lagging), vec![MetricWarningCode::RollupLag]);
     assert!(lagging.is_partial);
-    assert_eq!(item(&lagging, fx.sessions).data_through, Some(day_n(1)));
+    assert_eq!(
+        item(&lagging, fx.sessions).data_through,
+        Some(day_n(1).into())
+    );
 
     apply_all(&fx.pool);
     let applied = read(&fx, &input);
@@ -1248,7 +1257,7 @@ fn unresolved_identifier_evidence_suppresses_only_unjustified_zeroes() {
         item(&dashboard, fx.sessions).status,
         MetricCoverageStatus::Complete
     );
-    assert_eq!(dashboard.data_through, Some(day_n(4)));
+    assert_eq!(dashboard.data_through, Some(day_n(4).into()));
     assert_eq!(
         codes(&dashboard),
         vec![MetricWarningCode::UnresolvedIdentifiers]
@@ -2274,7 +2283,7 @@ fn a_country_representation_needs_country_coverage_to_be_complete_or_zero() {
         codes(&with_countries),
         vec![MetricWarningCode::PartialCoverage]
     );
-    assert_eq!(with_countries.data_through, Some(day_n(2)));
+    assert_eq!(with_countries.data_through, Some(day_n(2).into()));
     // Item 2: omitting only the country section removes that downgrade;
     // the institution section is fully covered here.
     let mut no_countries = input.clone();
@@ -2313,7 +2322,7 @@ fn a_country_representation_needs_country_coverage_to_be_complete_or_zero() {
     );
     assert_eq!(codes(&by_country), vec![MetricWarningCode::PartialCoverage]);
     assert!(by_country.is_partial);
-    assert_eq!(by_country.data_through, Some(day_n(2)));
+    assert_eq!(by_country.data_through, Some(day_n(2).into()));
     // Known values stay served.
     assert_eq!(total(&by_country, fx.platform_id, fx.sessions), some("13"));
     // With the sections returned the totals and timeline are unchanged, and
@@ -2359,14 +2368,14 @@ fn an_institution_representation_needs_institution_coverage_to_be_complete_or_ze
     );
     assert_eq!(read(&fx, &input).timeline, dashboard.timeline);
     assert_eq!(codes(&dashboard), vec![MetricWarningCode::PartialCoverage]);
-    assert_eq!(dashboard.data_through, Some(day_n(2)));
+    assert_eq!(dashboard.data_through, Some(day_n(2).into()));
 
     // A publication representation has no coverage flag of its own, so it
     // relies on the ordinary status even where country and institution
     // coverage are absent.
     let publication = insert_publication(&fx.pool, fx.works[1], "PDF");
     let mut other = window(&fx, &[fx.units]);
-    other.start_date = Some(day_n(3));
+    other.start_date = Some(day_n(3).into());
     let import_id = Uuid::new_v4();
     exec(
         &fx.pool,
@@ -2465,7 +2474,7 @@ fn only_complete_coverage_turns_an_absent_value_into_zero() {
     assert_eq!(total(&empty, fx.platform_id, fx.sessions), None);
     let coverage = item(&empty, fx.sessions);
     assert_eq!(coverage.status, MetricCoverageStatus::Unknown);
-    assert_eq!(coverage.data_through, Some(day_n(2)));
+    assert_eq!(coverage.data_through, Some(day_n(2).into()));
     assert_eq!(
         codes(&empty),
         vec![
@@ -2902,7 +2911,10 @@ fn coverage_counts_only_when_its_import_is_owned_by_the_account_and_publisher() 
     let complete = read(&fx, &valid);
     assert_eq!(complete.coverage.status, MetricCoverageStatus::Complete);
     assert_eq!(total(&complete, fx.platform_id, fx.sessions), some("0"));
-    assert_eq!(item(&complete, fx.sessions).data_through, Some(day_n(5)));
+    assert_eq!(
+        item(&complete, fx.sessions).data_through,
+        Some(day_n(5).into())
+    );
     assert!(!complete.is_partial);
 }
 
@@ -3132,7 +3144,7 @@ fn several_eligible_driver_accounts_combine_their_coverage_and_ineligible_ones_a
         item(&both, fx.sessions).status,
         MetricCoverageStatus::Complete
     );
-    assert_eq!(item(&both, fx.sessions).data_through, Some(day_n(4)));
+    assert_eq!(item(&both, fx.sessions).data_through, Some(day_n(4).into()));
     // The step-10 read returns both accounts' runs, each with its own
     // account.
     let mut expected = vec![
@@ -3203,8 +3215,11 @@ fn several_eligible_driver_accounts_combine_their_coverage_and_ineligible_ones_a
     }
     // dataThrough is the last day of the leading run on which both assert
     // COMPLETE.
-    assert_eq!(item(&partial, fx.sessions).data_through, Some(day_n(1)));
-    assert_eq!(partial.data_through, Some(day_n(1)));
+    assert_eq!(
+        item(&partial, fx.sessions).data_through,
+        Some(day_n(1).into())
+    );
+    assert_eq!(partial.data_through, Some(day_n(1).into()));
 
     // A asserts the country dimension and B does not: countryCoverage is
     // false, while the undimensioned totals stay COMPLETE.
@@ -3524,7 +3539,7 @@ fn each_measure_combines_only_the_accounts_that_assert_it() {
     );
     let merged = item(&dashboard, fx.sessions);
     assert_eq!(merged.status, MetricCoverageStatus::Partial);
-    assert_eq!(merged.data_through, Some(day_n(1)));
+    assert_eq!(merged.data_through, Some(day_n(1).into()));
     // M2 is UNKNOWN: A1 never asserts it.
     assert_eq!(bucket_values(&dashboard, fx.units), vec![None; 4]);
     let unknown = item(&dashboard, fx.units);
@@ -3673,7 +3688,7 @@ fn freshness_maps_the_frontier_exactly_and_only_intersecting_backlog_lags() {
     assert_eq!(fresh.rollup_watermark, before.watermark_at);
     assert!(fresh.as_of >= before.watermark_at);
     assert!(fresh.warnings.is_empty());
-    assert_eq!(fresh.data_through, Some(day_n(4)));
+    assert_eq!(fresh.data_through, Some(day_n(4).into()));
 
     // Backlog that does not intersect the request: another publisher, another
     // platform, another measure, the day before startDate and endDate itself.
@@ -3698,7 +3713,7 @@ fn freshness_maps_the_frontier_exactly_and_only_intersecting_backlog_lags() {
     assert!(!unrelated.is_partial);
     assert_eq!(
         unrelated.data_through,
-        Some(day_n(4)),
+        Some(day_n(4).into()),
         "pre-startDate and non-intersecting backlog must not reduce dataThrough"
     );
 
@@ -3711,8 +3726,11 @@ fn freshness_maps_the_frontier_exactly_and_only_intersecting_backlog_lags() {
         item(&lagging, fx.sessions).status,
         MetricCoverageStatus::Complete
     );
-    assert_eq!(item(&lagging, fx.sessions).data_through, Some(day_n(2)));
-    assert_eq!(lagging.data_through, Some(day_n(2)));
+    assert_eq!(
+        item(&lagging, fx.sessions).data_through,
+        Some(day_n(2).into())
+    );
+    assert_eq!(lagging.data_through, Some(day_n(2).into()));
     assert_eq!(
         bucket_values(&lagging, fx.sessions),
         vec![some("5"), some("0"), None, some("0")],
@@ -4156,21 +4174,21 @@ fn request_shape_is_validated_before_any_database_access() {
         MetricReadError::QueryLimitExceeded(TOO_MANY_LANGUAGES),
     ));
     let mut input = base.clone();
-    input.end_date = d1();
+    input.end_date = d1().into();
     cases.push((
         "empty range",
         input,
         MetricReadError::QueryInvalid(DATE_ORDER),
     ));
     let mut input = base.clone();
-    input.end_date = d1() - Duration::days(1);
+    input.end_date = (d1() - Duration::days(1)).into();
     cases.push((
         "reversed range",
         input,
         MetricReadError::QueryInvalid(DATE_ORDER),
     ));
     let mut input = base.clone();
-    input.end_date = d1() + Duration::days(367);
+    input.end_date = (d1() + Duration::days(367)).into();
     input.timeline_grain = Some(MetricTimelineGrain::Day);
     cases.push((
         "367 DAY days",
@@ -4226,7 +4244,7 @@ fn request_shape_is_validated_before_any_database_access() {
     // The accepted edges reach the database, which here is unreachable:
     // 100 publishers and every selector list at its bound.
     let mut input = base.clone();
-    input.end_date = d1() + Duration::days(366);
+    input.end_date = (d1() + Duration::days(366)).into();
     input.measures = Some(ids(10));
     input.platforms = Some(ids(10));
     input.selector = MetricSelectorInput {
@@ -4279,7 +4297,7 @@ fn request_shape_is_validated_before_any_database_access() {
         (Some(MetricTimelineGrain::Year), None),
     ] {
         let mut input = base.clone();
-        input.start_date = start;
+        input.start_date = start.map(Into::into);
         input.timeline_grain = grain;
         assert_eq!(
             metric_dashboard(&unreachable, &input),
@@ -4677,7 +4695,7 @@ fn only_measures_additive_across_time_and_works_are_served() {
     );
     // Outside the range it is not represented, so the request is served.
     let mut later = implicit.clone();
-    later.start_date = Some(day_n(3));
+    later.start_date = Some(day_n(3).into());
     assert!(metric_dashboard(&fx.pool, &later).is_ok());
     // Represented only through coverage counts as well.
     cover(
@@ -4906,7 +4924,7 @@ fn the_statement_count_does_not_grow_with_works_days_or_rows() {
     commit(&fx, many[0], fx.platform_id, fx.sessions, day_n(2), 1);
     let large = counted_statements(&input);
     let mut wide = input.clone();
-    wide.end_date = d1() + Duration::days(366);
+    wide.end_date = (d1() + Duration::days(366)).into();
     let wide = counted_statements(&wide);
 
     // The pool's checkout check, transaction control, custom plans, the
@@ -5699,7 +5717,7 @@ fn only_represented_publishers_take_part_in_coverage_and_their_assertions_combin
     );
     let combined_item = item(&combined, fx.sessions);
     assert_eq!(combined_item.status, MetricCoverageStatus::Unknown);
-    assert_eq!(combined_item.data_through, Some(day_n(1)));
+    assert_eq!(combined_item.data_through, Some(day_n(1).into()));
     assert!(
         !combined_item.institution_coverage,
         "day 3 has no assertion"
@@ -5707,7 +5725,7 @@ fn only_represented_publishers_take_part_in_coverage_and_their_assertions_combin
     // Day 4 alone: both publishers assert COMPLETE, but only one of them
     // includes the country dimension, so the combined flag is false.
     let mut day_four = totals_only(&selected(&fx, &both, |_| {}));
-    day_four.start_date = Some(day_n(4));
+    day_four.start_date = Some(day_n(4).into());
     let day_four = read(&fx, &day_four);
     let day_four = item(&day_four, fx.sessions);
     assert_eq!(day_four.status, MetricCoverageStatus::Complete);
@@ -5731,7 +5749,7 @@ fn only_represented_publishers_take_part_in_coverage_and_their_assertions_combin
     );
     assert_eq!(bucket_values(&only_mine, fx.sessions), vec![some("0"); 4]);
     assert_eq!(only_mine.coverage.status, MetricCoverageStatus::Complete);
-    assert_eq!(only_mine.data_through, Some(day_n(4)));
+    assert_eq!(only_mine.data_through, Some(day_n(4).into()));
 
     // Nor does its source-account configuration: a second eligible account
     // for the excluded publisher changes nothing for this request...
@@ -5744,7 +5762,7 @@ fn only_represented_publishers_take_part_in_coverage_and_their_assertions_combin
     );
     assert_eq!(bucket_values(&excluded, fx.sessions), vec![some("0"); 4]);
     assert_eq!(excluded.coverage.status, MetricCoverageStatus::Complete);
-    assert_eq!(excluded.data_through, Some(day_n(4)));
+    assert_eq!(excluded.data_through, Some(day_n(4).into()));
     // ...and once that publisher is represented it is not refused
     // (MET-WP4-MULTI-ACCOUNT-01): its coverage is merged, so while the new
     // account asserts nothing every day is UNKNOWN...
@@ -5805,8 +5823,8 @@ fn every_eligible_account_of_every_represented_publisher_must_assert_a_day() {
     let assert_day =
         |day: i64, status: MetricCoverageStatus, value: Option<String>, label: &str| {
             let mut input = totals_only(&selected(&fx, &both, |_| {}));
-            input.start_date = Some(day_n(day));
-            input.end_date = day_n(day + 1);
+            input.start_date = Some(day_n(day).into());
+            input.end_date = day_n(day + 1).into();
             let dashboard = read(&fx, &input);
             assert_eq!(item(&dashboard, fx.sessions).status, status, "{label}");
             assert_eq!(
@@ -6046,8 +6064,8 @@ fn institution_rows_are_bounded_at_100000_without_truncation() {
     // statement. 50,000 in June from the monthly projection and 50,000 others
     // on 1 July are served.
     let mut spanning = april.clone();
-    spanning.start_date = Some(d(2025, 6, 1));
-    spanning.end_date = d(2025, 7, 2);
+    spanning.start_date = Some(d(2025, 6, 1).into());
+    spanning.end_date = d(2025, 7, 2).into();
     bound_rows(&fx, fx.works[0], d(2025, 6, 10), 1, 50_000);
     bound_rows(&fx, fx.works[0], d(2025, 7, 1), 50_001, 100_000);
     rebuild_month_projections(&fx.pool).expect("rebuild the monthly projections");
@@ -6074,8 +6092,8 @@ fn institution_rows_are_bounded_at_100000_without_truncation() {
 
     // A complete calendar year, read from the yearly projection.
     let mut year = april.clone();
-    year.start_date = Some(d(2024, 1, 1));
-    year.end_date = d(2025, 1, 1);
+    year.start_date = Some(d(2024, 1, 1).into());
+    year.end_date = d(2025, 1, 1).into();
     year.timeline_grain = Some(MetricTimelineGrain::Year);
     bound_rows(&fx, fx.works[0], d(2024, 5, 5), 1, 100_000);
     rebuild_month_projections(&fx.pool).expect("rebuild the monthly projections");
@@ -6152,14 +6170,14 @@ fn section_ambiguity_fails_only_the_requested_sections_on_months_and_edges() {
     ];
     let month = |start: NaiveDate| {
         let mut input = window(&fx, &[fx.sessions]);
-        input.start_date = Some(start);
-        input.end_date = next_month(start);
+        input.start_date = Some(start.into());
+        input.end_date = next_month(start).into();
         input
     };
     let edge = |day: NaiveDate| {
         let mut input = window(&fx, &[fx.sessions]);
-        input.start_date = Some(day);
-        input.end_date = day + Duration::days(1);
+        input.start_date = Some(day.into());
+        input.end_date = (day + Duration::days(1)).into();
         input
     };
     let with = |input: &MetricDashboardInput, countries: bool, institutions: bool| {
@@ -6379,7 +6397,7 @@ fn each_section_needs_its_own_dimensions_range_wide() {
         vec![(fx.sessions, harvard, "6".to_string())]
     );
     // dataThrough follows the shared completeness.
-    assert_eq!(all.data_through, Some(day_n(2)));
+    assert_eq!(all.data_through, Some(day_n(2).into()));
 }
 
 // ==========================================================================
@@ -6861,7 +6879,10 @@ fn assert_serving_matches_the_day_oracle(
             assert_eq!(served_grain, grain, "{label}");
         }
         assert_eq!(
-            (dashboard.start_date, dashboard.end_date),
+            (
+                dashboard.start_date.into_inner(),
+                dashboard.end_date.into_inner()
+            ),
             (start, end),
             "{label}"
         );
@@ -6875,7 +6896,7 @@ fn assert_serving_matches_the_day_oracle(
                 .timeline
                 .iter()
                 .filter(|bucket| bucket.measure_id == measure)
-                .map(|bucket| (bucket.start_date, bucket.end_date))
+                .map(|bucket| (bucket.start_date.into_inner(), bucket.end_date.into_inner()))
                 .collect();
             assert_eq!(
                 buckets,
@@ -7399,7 +7420,7 @@ fn represented_quarantine_warns_under_a_narrowed_selection_without_a_work_identi
             vec![MetricWarningCode::UnresolvedIdentifiers]
         );
         assert_eq!(dashboard.coverage.status, MetricCoverageStatus::Complete);
-        assert_eq!(dashboard.data_through, Some(day_n(4)));
+        assert_eq!(dashboard.data_through, Some(day_n(4).into()));
     }
     // Reading reinterpreted nothing: the quarantine row still carries its
     // unresolved DOI and has no reconciliation row.
@@ -7755,7 +7776,7 @@ fn identifier_quality_is_orthogonal_to_section_coverage_and_section_flags() {
     // Sections decided the shared status before and after.
     assert_eq!(before[0].coverage.status, MetricCoverageStatus::Partial);
     assert_eq!(before[3].coverage.status, MetricCoverageStatus::Complete);
-    assert_eq!(before[3].data_through, Some(day_n(4)));
+    assert_eq!(before[3].data_through, Some(day_n(4).into()));
 }
 
 // ==========================================================================
@@ -8237,10 +8258,10 @@ fn rollup_lag_is_scoped_to_the_resolved_works() {
         unaffected.warnings.is_empty(),
         "unrelated backlog is not lag"
     );
-    assert_eq!(unaffected.data_through, Some(day_n(4)));
+    assert_eq!(unaffected.data_through, Some(day_n(4).into()));
     let everything = read(&fx, &window(&fx, &[fx.sessions]));
     assert_eq!(codes(&everything), vec![MetricWarningCode::RollupLag]);
-    assert_eq!(everything.data_through, Some(day_n(1)));
+    assert_eq!(everything.data_through, Some(day_n(1).into()));
     // Backlog on the selected work itself is lag.
     commit(&fx, fx.works[0], fx.platform_id, fx.sessions, day_n(3), 1);
     assert_eq!(codes(&read(&fx, &mine)), vec![MetricWarningCode::RollupLag]);
@@ -9157,8 +9178,8 @@ fn over(
     grain: MetricTimelineGrain,
 ) -> MetricDashboardInput {
     MetricDashboardInput {
-        start_date: start,
-        end_date: end,
+        start_date: start.map(Into::into),
+        end_date: end.into(),
         timeline_grain: Some(grain),
         ..input.clone()
     }
@@ -9243,7 +9264,7 @@ fn assert_all_time_equivalence(
         &over(
             omitted,
             Some(METRIC_DASHBOARD_EARLIEST_DATE),
-            omitted.end_date,
+            omitted.end_date.into(),
             MetricTimelineGrain::Year,
         ),
     );
@@ -9263,8 +9284,8 @@ fn assert_all_time_equivalence(
         fx,
         &over(
             omitted,
-            Some(served.start_date),
-            omitted.end_date,
+            Some(served.start_date.into()),
+            omitted.end_date.into(),
             served.timeline_grain,
         ),
     );
@@ -9327,7 +9348,10 @@ fn month_and_year_ranges_have_no_calendar_cap_and_a_day_timeline_keeps_366_days(
     assert_eq!(monthly.timeline.len(), 312);
     assert_eq!(monthly.timeline_grain, MetricTimelineGrain::Month);
     assert_eq!(
-        (monthly.start_date, monthly.end_date),
+        (
+            monthly.start_date.into_inner(),
+            monthly.end_date.into_inner()
+        ),
         (d(2000, 1, 1), d(2026, 1, 1))
     );
     assert_eq!(total(&monthly, fx.platform_id, fx.sessions), some("12"));
@@ -9695,10 +9719,13 @@ fn auto_serves_day_then_month_then_year_once_the_pairs_and_the_start_are_known()
         None,
     ));
     let served = assert_all_time_equivalence(&fx, &omitted).expect("the all-time read");
-    assert_eq!(served.start_date, d(2009, 2, 10));
+    assert_eq!(served.start_date.into_inner(), d(2009, 2, 10));
     assert_eq!(served.timeline_grain, MetricTimelineGrain::Year);
     assert_eq!(
-        (served.timeline[0].start_date, served.timeline[0].end_date),
+        (
+            served.timeline[0].start_date.into_inner(),
+            served.timeline[0].end_date.into_inner()
+        ),
         (d(2009, 2, 10), d(2010, 1, 1))
     );
 }
@@ -9795,7 +9822,10 @@ fn a_year_bucket_is_an_exact_sum_a_justified_zero_or_null() {
         ),
     );
     assert_eq!(
-        (clipped.timeline[0].start_date, clipped.timeline[0].end_date),
+        (
+            clipped.timeline[0].start_date.into_inner(),
+            clipped.timeline[0].end_date.into_inner()
+        ),
         (d(2021, 3, 15), d(2022, 1, 1))
     );
     assert_eq!(
@@ -10064,7 +10094,11 @@ fn an_omitted_start_begins_at_the_earliest_evidence_of_every_kind() {
                 first_evidence_day()
             };
             assert_eq!(
-                (served.start_date, served.end_date, served.timeline_grain),
+                (
+                    served.start_date.into_inner(),
+                    served.end_date.into_inner(),
+                    served.timeline_grain
+                ),
                 (start, end, MetricTimelineGrain::Month),
                 "{label}: the output echoes what was served"
             );
@@ -10074,7 +10108,10 @@ fn an_omitted_start_begins_at_the_earliest_evidence_of_every_kind() {
                 "{label}"
             );
             assert_eq!(
-                (served.timeline[0].start_date, served.timeline[0].end_date),
+                (
+                    served.timeline[0].start_date.into_inner(),
+                    served.timeline[0].end_date.into_inner()
+                ),
                 (start, next_month(start)),
                 "{label}: S is an exact day and the first bucket is clipped at it"
             );
@@ -10221,7 +10258,11 @@ fn an_omitted_start_without_evidence_works_or_pairs_serves_the_fallback_month() 
     // No evidence at all.
     let served = assert_all_time_equivalence(&fx, &explicit_pair).expect("no evidence");
     assert_eq!(
-        (served.start_date, served.end_date, served.timeline_grain),
+        (
+            served.start_date.into_inner(),
+            served.end_date.into_inner(),
+            served.timeline_grain
+        ),
         (fallback, end, MetricTimelineGrain::Day)
     );
     assert_eq!(served.timeline.len(), 4);
@@ -10236,13 +10277,13 @@ fn an_omitted_start_without_evidence_works_or_pairs_serves_the_fallback_month() 
         ),
     );
     assert_eq!(
-        (served.start_date, served.timeline.len()),
+        (served.start_date.into_inner(), served.timeline.len()),
         (d(2026, 2, 1), 28)
     );
     // No pairs: nothing is represented, so the frozen empty shape.
     let served = read(&fx, &omitted_pairs(&explicit_pair));
     assert!(served.totals.is_empty() && served.timeline.is_empty());
-    assert_eq!(served.start_date, fallback);
+    assert_eq!(served.start_date.into_inner(), fallback);
     assert_eq!(served.coverage.status, MetricCoverageStatus::Unknown);
     // No works: a known work of another publisher resolves to none.
     let mut no_works = explicit_pair.clone();
@@ -12082,8 +12123,8 @@ fn day_oracle(
             timeline.push(MetricTimeBucket {
                 platform_id: *platform_id,
                 measure_id: *measure_id,
-                start_date: from,
-                end_date: to,
+                start_date: from.into(),
+                end_date: to.into(),
                 value: value(from, to),
             });
         }
@@ -12117,7 +12158,7 @@ fn day_oracle(
             } else {
                 MetricCoverageStatus::Complete
             },
-            data_through,
+            data_through: data_through.map(Into::into),
             country_coverage: every_day(|day| day.country),
             institution_coverage: every_day(|day| day.institution),
         });
@@ -12138,7 +12179,7 @@ fn day_oracle(
     } else {
         items
             .iter()
-            .map(|item| item.data_through)
+            .map(|item| item.data_through.map(Into::into))
             .collect::<Option<Vec<NaiveDate>>>()
             .and_then(|dates| dates.into_iter().min())
     };
@@ -12175,12 +12216,12 @@ fn day_oracle(
         institutions: Vec::new(),
         coverage: MetricDashboardCoverage { status, items },
         as_of: frontier.as_of,
-        data_through,
+        data_through: data_through.map(Into::into),
         rollup_watermark: frontier.watermark_at,
         is_partial: !warnings.is_empty(),
         warnings,
-        start_date: window.start,
-        end_date: window.end,
+        start_date: window.start.into(),
+        end_date: window.end.into(),
         timeline_grain: window.grain,
     })
 }
@@ -12423,8 +12464,8 @@ fn the_interval_engine_equals_the_day_oracle_on_random_fixtures() {
                 &case,
                 &assertions,
                 (bucket.platform_id, bucket.measure_id),
-                bucket.start_date,
-                bucket.end_date,
+                bucket.start_date.into_inner(),
+                bucket.end_date.into_inner(),
             ) {
                 Some(NullCause::OneSilentAccount) => multi_one_silent += 1,
                 Some(NullCause::PublisherWithoutAccount) => multi_publisher_without += 1,
@@ -13294,7 +13335,13 @@ fn month01_count(
         }
         if buckets.iter().any(|bucket| {
             bucket.value.is_none()
-                && month01_null_from_cut(case, &oracle, pair, bucket.start_date, bucket.end_date)
+                && month01_null_from_cut(
+                    case,
+                    &oracle,
+                    pair,
+                    bucket.start_date.into_inner(),
+                    bucket.end_date.into_inner(),
+                )
         }) {
             hit("a cut-month null");
         }
@@ -13571,7 +13618,7 @@ fn three_reads_proceed_a_fourth_waits_without_a_connection_and_is_busy_past_the_
 
         // A request refused by validation takes no slot and does not wait.
         let mut reversed = input.clone();
-        reversed.end_date = d(2026, 2, 1);
+        reversed.end_date = d(2026, 2, 1).into();
         let started = Instant::now();
         assert_eq!(
             metric_dashboard_with_controls(&busy_pool, &reversed, MetricMonthServing::Off, short),
@@ -14675,7 +14722,10 @@ fn same_stream_overlap_in_the_served_range_fails_closed_and_elsewhere_is_never_r
     let input = window(&fx, &[fx.sessions]);
     let served = read(&fx, &input);
     assert_eq!(total(&served, fx.platform_id, fx.sessions), some("3"));
-    assert_eq!(item(&served, fx.sessions).data_through, Some(day_n(2)));
+    assert_eq!(
+        item(&served, fx.sessions).data_through,
+        Some(day_n(2).into())
+    );
 
     // Inside the served range, explicit or all-time, the read fails whole
     // once every statement has run, and rolls back.
@@ -15803,8 +15853,8 @@ fn values_of(
         dashboard.timeline.clone(),
         dashboard.countries.clone(),
         dashboard.institutions.clone(),
-        dashboard.start_date,
-        dashboard.end_date,
+        dashboard.start_date.into(),
+        dashboard.end_date.into(),
         dashboard.timeline_grain,
     )
 }
@@ -15949,7 +15999,10 @@ fn a_native_month_counts_once_and_adds_to_other_works_days() {
         vec![some("8"), some("0"), some("0")]
     );
     assert_eq!(item(&on, fx.units).status, MetricCoverageStatus::Complete);
-    assert_eq!(item(&on, fx.units).data_through, Some(d(2026, 3, 31)));
+    assert_eq!(
+        item(&on, fx.units).data_through,
+        Some(d(2026, 3, 31).into())
+    );
     assert!(codes(&on).is_empty());
     input.include_countries = Some(true);
     let sections = read_on(&fx, &input);
@@ -15999,7 +16052,7 @@ fn a_conflicted_month_serves_its_days_and_either_side_zeroed_clears_it() {
     );
     assert_eq!(
         item(&conflicted, fx.units).data_through,
-        Some(d(2026, 1, 31))
+        Some(d(2026, 1, 31).into())
     );
     assert_eq!(codes(&conflicted), vec![MetricWarningCode::PartialCoverage]);
     let year = read_on(
@@ -17185,7 +17238,7 @@ fn every_refusing_fixture_refuses_alike_under_on_and_off() {
         (
             "367 DAY days",
             edited(&|input| {
-                input.end_date = d1() + Duration::days(367);
+                input.end_date = (d1() + Duration::days(367)).into();
                 input.timeline_grain = Some(MetricTimelineGrain::Day);
             }),
             RANGE_TOO_LONG,
@@ -17203,8 +17256,8 @@ fn every_refusing_fixture_refuses_alike_under_on_and_off() {
         (
             "a start before the floor",
             edited(&|input| {
-                input.start_date = Some(d(1990, 1, 1));
-                input.end_date = d(2026, 1, 1);
+                input.start_date = Some(d(1990, 1, 1).into());
+                input.end_date = d(2026, 1, 1).into();
                 input.timeline_grain = Some(MetricTimelineGrain::Year);
             }),
             START_BEFORE_FLOOR,
@@ -17213,15 +17266,15 @@ fn every_refusing_fixture_refuses_alike_under_on_and_off() {
             "an omitted start with endDate on the floor",
             edited(&|input| {
                 input.start_date = None;
-                input.end_date = d(2000, 1, 1);
+                input.end_date = d(2000, 1, 1).into();
             }),
             END_NOT_AFTER_FLOOR,
         ),
         (
             "an endDate 400 days after today",
             edited(&|input| {
-                input.start_date = Some(today);
-                input.end_date = today + Duration::days(400);
+                input.start_date = Some(today.into());
+                input.end_date = (today + Duration::days(400)).into();
                 input.timeline_grain = Some(MetricTimelineGrain::Year);
             }),
             END_TOO_LATE,
@@ -17746,7 +17799,7 @@ fn status_and_through(
     measure_id: Uuid,
 ) -> (MetricCoverageStatus, Option<NaiveDate>) {
     let found = item(dashboard, measure_id);
-    (found.status, found.data_through)
+    (found.status, found.data_through.map(Into::into))
 }
 
 /// T16's oracle: each item of an all-time read under `ON` equals the item of
@@ -17776,11 +17829,12 @@ fn assert_items_equal_restricted_reads(
         .coverage
         .items
         .iter()
-        .map(|found| found.data_through)
+        .map(|found| found.data_through.map(Into::into))
         .collect::<Option<Vec<NaiveDate>>>()
         .and_then(|dates| dates.into_iter().min());
     assert_eq!(
-        on.data_through, through,
+        on.data_through.map(chrono::NaiveDate::from),
+        through,
         "{label}: the top-level dataThrough"
     );
 }
@@ -17828,7 +17882,11 @@ fn a_monthly_pair_and_a_later_day_pair_are_each_complete_from_their_own_start() 
     );
     let on = read_on(&fx, &input);
     assert_eq!(
-        (on.start_date, on.end_date, on.timeline_grain),
+        (
+            on.start_date.into_inner(),
+            on.end_date.into_inner(),
+            on.timeline_grain
+        ),
         (d(2015, 1, 1), end, MetricTimelineGrain::Year)
     );
     for measure_id in [fx.units, fx.sessions] {
@@ -17838,7 +17896,7 @@ fn a_monthly_pair_and_a_later_day_pair_are_each_complete_from_their_own_start() 
         );
     }
     assert_eq!(on.coverage.status, MetricCoverageStatus::Complete);
-    assert_eq!(on.data_through, through);
+    assert_eq!(on.data_through, through.map(Into::into));
     assert!(codes(&on).is_empty() && !on.is_partial);
     let mut units = vec![some("0"); 10];
     units[0] = some("5");
@@ -17877,7 +17935,7 @@ fn two_day_pairs_of_different_starts_are_each_judged_from_their_own() {
             (MetricCoverageStatus::Complete, through)
         );
     }
-    assert_eq!(on.data_through, through);
+    assert_eq!(on.data_through, through.map(Into::into));
     assert!(codes(&on).is_empty());
     assert_eq!(
         bucket_values(&on, fx.sessions),
@@ -17977,11 +18035,11 @@ fn a_cross_product_pair_without_evidence_is_unknown_as_today() {
         );
         let served = item_of(&on, fx.platform_id, measure_id);
         assert_eq!(
-            (served.status, served.data_through),
+            (served.status, served.data_through.map(Into::into)),
             (MetricCoverageStatus::Complete, Some(d(2024, 12, 31)))
         );
     }
-    assert_eq!(on.data_through, None);
+    assert_eq!(on.data_through.map(chrono::NaiveDate::from), None);
 }
 
 #[test]

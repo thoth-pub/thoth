@@ -9,7 +9,7 @@ use thoth_errors::{ThothError, ThothResult};
 /// These policies enforce publisher scoping and prevent attachment to chapter records.
 pub struct EndorsementPolicy;
 
-fn ensure_work_is_book(db: &crate::db::PgPool, work_id: uuid::Uuid) -> ThothResult<()> {
+fn ensure_work_is_book(db: &crate::db::PgPool, work_id: crate::model::Uuid) -> ThothResult<()> {
     let work = Work::from_id(db, &work_id)?;
     if work.work_type == WorkType::BookChapter {
         Err(ThothError::ChapterBookMetadataError)

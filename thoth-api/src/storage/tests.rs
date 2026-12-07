@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::PgPool;
+use crate::model::Uuid;
 use crate::model::{
     file::{File, FileType, NewFile, NewFileUpload},
     imprint::{Imprint, NewImprint},
@@ -8,7 +9,6 @@ use crate::model::{
 };
 use std::time::Duration;
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 #[test]
 fn storage_config_from_imprint_returns_values() {

@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::r2d2::ConnectionManager;
 use diesel::{sql_query, RunQueryDsl};
-use uuid::Uuid;
 
 use super::write::*;
 use super::MetricCitationRefreshStatus as Status;
@@ -134,7 +134,7 @@ fn link(id: &str, doi: Option<&str>) -> CitationLinkInput {
         citing_title: Some(format!("Title of {id}")),
         citing_type: Some("article".into()),
         citing_publication_year: Some(2024),
-        citing_publication_date: NaiveDate::from_ymd_opt(2024, 3, 9),
+        citing_publication_date: NaiveDate::from_ymd_opt(2024, 3, 9).map(Into::into),
         citing_venue: Some("A Journal".into()),
         citing_author_names: Some(vec!["Ada Lovelace".into()]),
         citing_authors_total: Some(1),

@@ -11,10 +11,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::{sql_query, RunQueryDsl};
 use juniper::{graphql_object, DefaultScalarValue, EmptySubscription, FieldResult, RootNode};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use super::dataloader::fixture::{BatchStats, SqlProbe};
 use super::dataloader::RequestLoaders;
@@ -1033,7 +1033,7 @@ struct DirectPublisher {
     publisher_id: Uuid,
 }
 
-type DirectSchema = RootNode<'static, DirectQuery, EmptyMutation, EmptySubscription<Context>>;
+type DirectSchema = RootNode<DirectQuery, EmptyMutation, EmptySubscription<Context>>;
 struct EmptyMutation;
 
 #[graphql_object(Context = Context, Scalar = DefaultScalarValue, name = "BE02DirectQuery")]

@@ -14,11 +14,11 @@
 
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::{MetricRecordRevision, MetricRecordRevisionStatus};
 use crate::db::{PgPool, MIGRATIONS};

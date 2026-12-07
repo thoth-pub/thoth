@@ -1,6 +1,6 @@
-use chrono::NaiveDate;
+use crate::model::Date;
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult};
-use uuid::Uuid;
 
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimField, AsyncJobClaimInput, AsyncJobClaimResult, AsyncJobCommandInput,
@@ -962,8 +962,8 @@ impl MutationRoot {
                 || child.withdrawn_date != w.withdrawn_date
             {
                 let mut data: PatchWork = child.clone().into();
-                data.publication_date = w.publication_date;
-                data.withdrawn_date = w.withdrawn_date;
+                data.publication_date = w.publication_date.map(Into::into);
+                data.withdrawn_date = w.withdrawn_date.map(Into::into);
                 data.work_status = w.work_status;
                 child.update(context, &data)?;
             }
@@ -996,6 +996,22 @@ impl MutationRoot {
 
         publisher
             .set_metrics_dashboard_url(context, metrics_dashboard_url.as_deref())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Set or clear the URL of a publisher's CMS. Superuser only. Pass null to clear; leaving the argument out is the same as null. The URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters; it is stored exactly as given. Setting it does not depend on, or change, the subscription package."
+    )]
+    fn set_publisher_cms_url(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+        #[graphql(description = "The CMS URL, or null to clear it")] cms_url: Option<String>,
+    ) -> FieldResult<Publisher> {
+        PublisherPolicy::can_set_cms_url(context)?;
+        let publisher: Publisher = context.load_current(&publisher_id)?;
+
+        publisher
+            .set_cms_url(context, cms_url.as_deref())
             .map_err(IntoFieldError::into_field_error)
     }
 
@@ -2253,11 +2269,11 @@ impl MutationRoot {
         #[graphql(
             description = "The first day the account's coverage counts, inclusive, or null for no start"
         )]
-        window_start: Option<NaiveDate>,
+        window_start: Option<Date>,
         #[graphql(
             description = "The day from which the account's coverage no longer counts, exclusive, or null for no end. It must be after windowStart"
         )]
-        window_end: Option<NaiveDate>,
+        window_end: Option<Date>,
         #[graphql(
             description = "The account's succession: 1 to 64 lowercase letters, digits and single hyphens, shared only by accounts of one publisher and platform that collect one source of traffic, or null for none"
         )]
@@ -2265,8 +2281,8 @@ impl MutationRoot {
     ) -> FieldResult<MetricSourceAccount> {
         let data = MetricSourceAccountWindow {
             code,
-            window_start,
-            window_end,
+            window_start: window_start.map(Into::into),
+            window_end: window_end.map(Into::into),
             succession,
         };
         authorize_metric_registry_admin(context)

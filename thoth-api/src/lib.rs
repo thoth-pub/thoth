@@ -7,6 +7,8 @@ pub mod graphql;
 #[cfg(test)]
 mod legacy_job_audit_tests;
 #[cfg(all(test, feature = "backend"))]
+mod legacy_job_contraction_tests;
+#[cfg(all(test, feature = "backend"))]
 mod legacy_job_proof_tests;
 pub mod markup;
 #[macro_use]

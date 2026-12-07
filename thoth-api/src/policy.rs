@@ -1,4 +1,4 @@
-use uuid::Uuid;
+use crate::model::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use crate::db::PgPool;

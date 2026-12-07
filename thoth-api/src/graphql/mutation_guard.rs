@@ -102,7 +102,7 @@ macro_rules! is_excluded {
 /// Read a `Boolean` out of a resolved const `InputValue`.
 fn bool_of<S: ScalarValue>(value: &InputValue<S>) -> Option<bool> {
     match value {
-        InputValue::Scalar(scalar) => scalar.as_bool(),
+        InputValue::Scalar(scalar) => scalar.try_to_bool(),
         _ => None,
     }
 }
@@ -274,7 +274,7 @@ pub(crate) fn emit_event(event: &GuardEvent) {
 pub(crate) fn evaluate<QueryT, MutationT, SubscriptionT, S>(
     mode: MutationGuardMode,
     request: &GraphQLRequest<S>,
-    root_node: &juniper::RootNode<'_, QueryT, MutationT, SubscriptionT, S>,
+    root_node: &juniper::RootNode<QueryT, MutationT, SubscriptionT, S>,
 ) -> GuardDecision
 where
     S: ScalarValue,
@@ -420,7 +420,7 @@ where
 /// the rejection's `RuleError` carries real locations.
 pub(crate) fn collision_positions<QueryT, MutationT, SubscriptionT, S>(
     request: &GraphQLRequest<S>,
-    root_node: &juniper::RootNode<'_, QueryT, MutationT, SubscriptionT, S>,
+    root_node: &juniper::RootNode<QueryT, MutationT, SubscriptionT, S>,
     collisions: &[String],
 ) -> Vec<juniper::parser::SourcePosition>
 where

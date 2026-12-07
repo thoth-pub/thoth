@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::sql_types::{
@@ -40,7 +41,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
-use uuid::Uuid;
 
 use super::MetricCitationRefreshStatus;
 use crate::db::PgPool;
@@ -119,7 +119,7 @@ pub struct CitationLinkInput {
     pub citing_title: Option<String>,
     pub citing_type: Option<String>,
     pub citing_publication_year: Option<i32>,
-    pub citing_publication_date: Option<NaiveDate>,
+    pub citing_publication_date: Option<crate::model::Date>,
     pub citing_venue: Option<String>,
     #[graphql(description = "Up to the first five author names")]
     pub citing_author_names: Option<Vec<String>>,
@@ -791,7 +791,7 @@ fn clean_link(link: &CitationLinkInput) -> Option<CleanLink> {
             .as_deref()
             .and_then(|t| clean_text(t, MAX_TYPE_CHARS)),
         year,
-        date: link.citing_publication_date,
+        date: link.citing_publication_date.map(Into::into),
         venue: link
             .citing_venue
             .as_deref()
