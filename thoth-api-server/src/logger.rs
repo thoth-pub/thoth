@@ -86,7 +86,15 @@ where
                 // A body the server will not read (over the payload limit, or
                 // one that fails in transit) is the request's own error, such
                 // as 413, never a panic.
-                let body = req.extract::<web::Bytes>().await?;
+                // The access log sits inside this middleware and never sees
+                // the refusal, so it is logged here, without the body.
+                let body = match req.extract::<web::Bytes>().await {
+                    Ok(body) => body,
+                    Err(error) => {
+                        log::warn!("refused a /graphql request body: {error}");
+                        return Err(error);
+                    }
+                };
                 req.extensions_mut().insert(body.clone());
                 req.set_payload(bytes_to_payload(body));
             }
