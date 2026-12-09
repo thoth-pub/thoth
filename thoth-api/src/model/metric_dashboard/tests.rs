@@ -18570,7 +18570,7 @@ fn a_second_site_from_its_go_live_day_leaves_earlier_days_unknown_and_clips_its_
 }
 
 #[test]
-fn the_combination_bound_is_one_hundred() {
+fn the_combination_bound_is_four_hundred() {
     assert_eq!(METRIC_DASHBOARD_MAX_COMBINATIONS, 400);
     assert_eq!(check_combinations(0), Ok(()));
     assert_eq!(check_combinations(400), Ok(()));

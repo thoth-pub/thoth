@@ -379,14 +379,14 @@ pub struct MetricDashboardInput {
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "Thoth IDs of the measures to serve, from at most 10 unique IDs. Omitted or empty means every measure represented for the selected works and range. Every served measure must be additive across time and works"
+            description = "Thoth IDs of the measures to serve, from at most 20 unique IDs. Omitted or empty means every measure represented for the selected works and range. Every served measure must be additive across time and works"
         )
     )]
     pub measures: Option<Vec<Uuid>>,
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "Thoth IDs of the platforms to serve, from at most 10 unique IDs. Omitted or empty means every platform represented for the selected works and range"
+            description = "Thoth IDs of the platforms to serve, from at most 20 unique IDs. Omitted or empty means every platform represented for the selected works and range"
         )
     )]
     pub platforms: Option<Vec<Uuid>>,
