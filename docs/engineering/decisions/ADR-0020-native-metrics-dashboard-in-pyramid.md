@@ -110,7 +110,7 @@ Review: one reviewer on the project's default model per stage; escalation to a s
 
 ## 8. Decisions needed from Javi
 
-1. Confirm A4a (token in each Pyramid project) with T2 (one service user per site), or fall back to A4b.
+1. DECIDED 2026-12-10 by Javi (decision card): A4a with T2, one service user per site. A4b stays the fallback if the S0 spike fails.
 2. Package host: workspace packages inside `metrics-dashboard` (recommended) or a new repository.
 3. npm: public registry like `metrics-widget` (recommended; the packages contain no secret) or private.
 4. Route path: `/metrics` on each site (recommended).
