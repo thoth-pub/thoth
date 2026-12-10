@@ -83,7 +83,18 @@ where
             // store request body in the request extensions container for retrieval by logger later
             // only store GraphQL queries to avoid logging credentials
             if req.path().eq("/graphql") {
-                let body = req.extract::<web::Bytes>().await.unwrap();
+                // A body the server will not read (over the payload limit, or
+                // one that fails in transit) is the request's own error, such
+                // as 413, never a panic.
+                // The access log sits inside this middleware and never sees
+                // the refusal, so it is logged here, without the body.
+                let body = match req.extract::<web::Bytes>().await {
+                    Ok(body) => body,
+                    Err(error) => {
+                        log::warn!("refused a /graphql request body: {error}");
+                        return Err(error);
+                    }
+                };
                 req.extensions_mut().insert(body.clone());
                 req.set_payload(bytes_to_payload(body));
             }
@@ -216,6 +227,35 @@ mod tests {
         for body in bodies {
             assert_logged_as_before(body);
         }
+    }
+
+    #[actix_web::test]
+    async fn a_body_over_the_payload_limit_is_refused_with_413_and_never_panics() {
+        use actix_web::{http::StatusCode, test, App, HttpResponse};
+
+        let app = test::init_service(
+            App::new()
+                .wrap(super::BodyLogger)
+                .route("/graphql", web::post().to(HttpResponse::Ok)),
+        )
+        .await;
+        let post = |bytes: usize| {
+            test::TestRequest::post()
+                .uri("/graphql")
+                .set_payload(vec![b'x'; bytes])
+                .to_request()
+        };
+        // The default payload limit is 256 KiB.
+        let within = test::try_call_service(&app, post(262_144)).await;
+        assert_eq!(within.expect("served").status(), StatusCode::OK);
+        let over = test::try_call_service(&app, post(262_145)).await;
+        let Err(error) = over else {
+            panic!("a body over the limit must be refused");
+        };
+        assert_eq!(
+            error.as_response_error().status_code(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 
     #[test]

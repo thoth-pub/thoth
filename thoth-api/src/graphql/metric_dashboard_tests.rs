@@ -670,8 +670,8 @@ async fn every_bounded_failure_carries_its_frozen_classification() {
             "METRIC_QUERY_LIMIT_EXCEEDED",
         ),
         (
-            "11 measures",
-            with(json!({ "measures": (0..11).map(|_| Uuid::new_v4()).collect::<Vec<_>>() })),
+            "21 measures",
+            with(json!({ "measures": (0..21).map(|_| Uuid::new_v4()).collect::<Vec<_>>() })),
             "METRIC_QUERY_LIMIT_EXCEEDED",
         ),
         (

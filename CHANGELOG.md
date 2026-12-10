@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [[1.18.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.2) - 2026-12-10
+### Changed
+  - [1129](https://github.com/thoth-pub/thoth/issues/1129) - Serve up to 20 platforms, 20 measures and 400 combinations in one `metricDashboard` read (was 10, 10 and 100), so a publisher with many sources can open its default view
+### Fixed
+  - [1127](https://github.com/thoth-pub/thoth/issues/1127) - A GraphQL request body over the API's 256 KiB limit is refused with 413 instead of failing the request with a server panic
+
 ## [[1.18.1]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.1) - 2026-12-07
 ### Security
   - [1124](https://github.com/thoth-pub/thoth/issues/1124) - Update `serde_json` to 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650

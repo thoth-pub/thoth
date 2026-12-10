@@ -148,11 +148,11 @@ pub const METRIC_DASHBOARD_EARLIEST_DATE: NaiveDate = match NaiveDate::from_ymd_
 /// [`METRIC_DASHBOARD_MAX_RANGE_DAYS`].
 pub const METRIC_DASHBOARD_MAX_FUTURE_DAYS: i64 = 366;
 /// The most unique measures one dashboard request may select or resolve.
-pub const METRIC_DASHBOARD_MAX_MEASURES: usize = 10;
+pub const METRIC_DASHBOARD_MAX_MEASURES: usize = 20;
 /// The most unique platforms one dashboard request may select or resolve.
-pub const METRIC_DASHBOARD_MAX_PLATFORMS: usize = 10;
+pub const METRIC_DASHBOARD_MAX_PLATFORMS: usize = 20;
 /// The most platform/measure combinations one request may serve.
-pub const METRIC_DASHBOARD_MAX_COMBINATIONS: usize = 100;
+pub const METRIC_DASHBOARD_MAX_COMBINATIONS: usize = 400;
 const _: () = assert!(
     METRIC_DASHBOARD_MAX_COMBINATIONS
         == METRIC_DASHBOARD_MAX_PLATFORMS * METRIC_DASHBOARD_MAX_MEASURES
@@ -379,14 +379,14 @@ pub struct MetricDashboardInput {
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "Thoth IDs of the measures to serve, from at most 10 unique IDs. Omitted or empty means every measure represented for the selected works and range. Every served measure must be additive across time and works"
+            description = "Thoth IDs of the measures to serve, from at most 20 unique IDs. Omitted or empty means every measure represented for the selected works and range. Every served measure must be additive across time and works"
         )
     )]
     pub measures: Option<Vec<Uuid>>,
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "Thoth IDs of the platforms to serve, from at most 10 unique IDs. Omitted or empty means every platform represented for the selected works and range"
+            description = "Thoth IDs of the platforms to serve, from at most 20 unique IDs. Omitted or empty means every platform represented for the selected works and range"
         )
     )]
     pub platforms: Option<Vec<Uuid>>,
@@ -896,13 +896,13 @@ pub(crate) const END_NOT_AFTER_FLOOR: &str =
 pub(crate) const EVIDENCE_BEFORE_FLOOR: &str = "Metrics in this scope are dated before 2000-01-01, which this dashboard cannot serve. Give a startDate on or after 2000-01-01.";
 pub(crate) const DUPLICATE_MEASURE: &str = "measures must not contain duplicate IDs.";
 pub(crate) const DUPLICATE_PLATFORM: &str = "platforms must not contain duplicate IDs.";
-pub(crate) const TOO_MANY_MEASURES: &str = "At most 10 measures may be served in one request.";
-pub(crate) const TOO_MANY_PLATFORMS: &str = "At most 10 platforms may be served in one request.";
+pub(crate) const TOO_MANY_MEASURES: &str = "At most 20 measures may be served in one request.";
+pub(crate) const TOO_MANY_PLATFORMS: &str = "At most 20 platforms may be served in one request.";
 pub(crate) const UNKNOWN_MEASURE: &str = "measures contains an unknown metric measure ID.";
 pub(crate) const UNKNOWN_PLATFORM: &str = "platforms contains an unknown metric platform ID.";
 pub(crate) const NON_ADDITIVE_MEASURE: &str = "A served metric measure is not additive across both time and works, so this dashboard cannot sum it.";
 pub(crate) const TOO_MANY_COMBINATIONS: &str =
-    "At most 100 platform and measure combinations may be served in one request.";
+    "At most 400 platform and measure combinations may be served in one request.";
 pub(crate) const TOO_MANY_CELLS: &str = "The request would return more than 5000 timeline cells. Narrow the range, use a coarser timelineGrain, or serve fewer combinations.";
 pub(crate) const AGGREGATE_OUT_OF_RANGE: &str =
     "An aggregate value exceeds the supported numeric range. Narrow the request.";
@@ -4711,7 +4711,7 @@ fn bucket_count(start: NaiveDate, end: NaiveDate, grain: MetricTimelineGrain) ->
 
 /// Refuse a request that serves more than
 /// [`METRIC_DASHBOARD_MAX_COMBINATIONS`] platform/measure combinations. The
-/// ten-platform and ten-measure bounds already keep the cross product at or
+/// twenty-platform and twenty-measure bounds already keep the cross product at or
 /// below that count, so this is a second line of defence; it is a function so
 /// the bound itself is tested.
 fn check_combinations(count: usize) -> Result<(), MetricReadError> {
