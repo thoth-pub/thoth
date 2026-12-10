@@ -1,6 +1,6 @@
 # ADR-0020 (provisional number) - Metrics dashboard rendered natively inside Pyramid sites
 
-Status: DRAFT (not approved; nothing in it is authorized)
+Status: DRAFT (section 8 decisions agreed by Javi 2026-12-10; ADR itself not yet reviewed or approved; nothing in it is authorized)
 Date: 2026-12-10
 Decision owner: CTO
 Decision input: Javi, CTO, 2026-12-10: chose option A4 of the 2026-11-25 scoping (native embed, with the site's own navbar and footer) over a link, a rewrite or an iframe.
@@ -117,6 +117,8 @@ Review: one reviewer on the project's default model per stage; escalation to a s
 5. Approve S0 as the first and only stage until its report is read.
 6. Confirm that `METRICS_EMBED_ENABLED` (off by default) is the protection model for Pyramid pages.
 7. Keep the standalone dashboards in service after the Pyramid pages launch (recommended: yes, six publishers have no Pyramid site).
+
+Javi, 2026-12-10 15:46Z: "agreed" to the recommended defaults of items 2 to 7 above. Item 5 approves S0 as the first stage in principle only; the S0 authorization (branches, spike work) still needs its own go.
 
 ## 9. Not decided here
 
