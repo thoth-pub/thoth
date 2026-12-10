@@ -87,7 +87,7 @@ fn runtime(
 const READS: [&str; 3] = [
     "{ identityStatus { mode packageRuleOn } }",
     "{ identityPublisherAccess(publisherId: \"00000000-0000-0000-0000-000000000001\") { linked } }",
-    "{ identityAccount(userId: \"1\") { userId } }",
+    "{ identityPerson(userId: \"1\") { userId } }",
 ];
 
 #[test]
@@ -255,11 +255,11 @@ fn a_superuser_reads_one_person_across_publishers_and_a_failure_is_an_error() {
     let schema = create_schema();
     let context = test_db::test_context_with_user(Arc::clone(&pool), test_db::test_superuser("su"))
         .with_identity(runtime(IdentityMode::Read, PackageRule::Off, &directory));
-    let query = "{ identityAccount(userId: \"7\") { userId displayName grants { organisationId \
+    let query = "{ identityPerson(userId: \"7\") { userId displayName grants { organisationId \
                  publisherId grant { excessRoles } } } }";
     let response = run_sync(&schema, &context, query);
     assert!(response.get("errors").is_none(), "{response}");
-    let grants = response["data"]["identityAccount"]["grants"]
+    let grants = response["data"]["identityPerson"]["grants"]
         .as_array()
         .unwrap();
     assert_eq!(grants.len(), 2);
@@ -281,13 +281,13 @@ fn a_superuser_reads_one_person_across_publishers_and_a_failure_is_an_error() {
     let bad = run_sync(
         &schema,
         &context,
-        "{ identityAccount(userId: \"1 OR 1\") { userId } }",
+        "{ identityPerson(userId: \"1 OR 1\") { userId } }",
     );
     assert!(bad["errors"].is_array());
     assert_eq!(directory.call_count(), calls);
     directory.set_failing(true);
     let failed = run_sync(&schema, &context, query);
-    assert!(failed["errors"].is_array() && failed["data"]["identityAccount"].is_null());
+    assert!(failed["errors"].is_array() && failed["data"]["identityPerson"].is_null());
 }
 
 // ---- The package rule in the guards and in `me` ------------------------

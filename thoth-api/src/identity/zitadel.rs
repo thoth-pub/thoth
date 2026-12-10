@@ -198,12 +198,18 @@ impl ZitadelDirectory {
             {
                 return Err(unavailable("the response was too large"));
             }
-            let bytes = response
-                .bytes()
+            // Read in chunks so a body without a length cannot grow past the cap.
+            let mut response = response;
+            let mut bytes: Vec<u8> = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
                 .await
-                .map_err(|_| unavailable("the response could not be read"))?;
-            if bytes.len() > MAX_BODY_BYTES {
-                return Err(unavailable("the response was too large"));
+                .map_err(|_| unavailable("the response could not be read"))?
+            {
+                if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+                    return Err(unavailable("the response was too large"));
+                }
+                bytes.extend_from_slice(&chunk);
             }
             return serde_json::from_slice(&bytes)
                 .map_err(|_| unavailable("the response had an unexpected shape"));
@@ -216,29 +222,28 @@ impl ZitadelDirectory {
     ) -> ThothResult<Vec<RawAuthorization>> {
         let mut out = Vec::new();
         let mut raw_rows = 0usize;
-        let mut total: Option<u64> = None;
         for page in 0..MAX_PAGES {
             let offset = page * PAGE_LIMIT;
             let body = authorizations_request(&self.project_id, filter, offset);
             let response: AuthorizationsResponse = self.post(AUTHORIZATIONS_PATH, &body).await?;
             let rows = response.authorizations.len();
             raw_rows += rows;
-            if let Some(reported) = response.pagination.and_then(|p| p.total_result) {
-                total = Some(reported);
-            }
+            // The total is required: without it a truncated listing could not
+            // be told from a complete one.
+            let total = response
+                .pagination
+                .and_then(|p| p.total_result)
+                .ok_or_else(|| unavailable("the response had an unexpected shape"))?;
             for dto in response.authorizations {
                 if let Some(row) = dto.into_row(&self.project_id)? {
                     out.push(row);
                 }
             }
-            let done = match total {
-                Some(total) => raw_rows as u64 >= total || rows == 0,
-                None => rows < PAGE_LIMIT,
-            };
+            let done = raw_rows as u64 >= total || rows == 0;
             if done {
                 // A listing that does not add up is an error, not a shorter
                 // list (ADR-0018 section 4.7 item 8).
-                if total.is_some_and(|total| raw_rows as u64 != total) {
+                if raw_rows as u64 != total {
                     return Err(unavailable("the listing was incomplete"));
                 }
                 return Ok(out
@@ -259,11 +264,11 @@ impl ZitadelDirectory {
             });
             let response: UsersResponse = self.post(USERS_PATH, &body).await?;
             let returned = response.result.len();
-            if response
+            let total = response
                 .details
                 .and_then(|d| d.total_result)
-                .is_some_and(|total| total > returned as u64)
-            {
+                .ok_or_else(|| unavailable("the response had an unexpected shape"))?;
+            if total > returned as u64 {
                 return Err(unavailable("the listing was incomplete"));
             }
             for dto in response.result {
@@ -371,10 +376,11 @@ impl AuthorizationDto {
     /// be read with certainty.
     fn into_row(self, project_id: &str) -> ThothResult<Option<RawAuthorization>> {
         let shape = || unavailable("the response had an unexpected shape");
-        if let Some(project) = self.project.and_then(|p| p.id) {
-            if project != project_id {
-                return Ok(None);
-            }
+        // The project is required: a row that cannot be tied to the managed
+        // project is never trusted (test and production share one instance).
+        let project = self.project.and_then(|p| p.id).ok_or_else(shape)?;
+        if project != project_id {
+            return Ok(None);
         }
         let org_id = self.organization.and_then(|o| o.id).ok_or_else(shape)?;
         let user_id = self.user.and_then(|u| u.id).ok_or_else(shape)?;

@@ -93,7 +93,7 @@ pub struct IdentityGrant {
     #[graphql(description = "The managed roles the grant holds")]
     pub roles: Vec<ManagedRole>,
     #[graphql(
-        description = "Whether the account also holds a role outside the managed roles (SUPERUSER, a machine role, a future role): such an account is protected"
+        description = "A hint: whether the account also holds a role outside the managed roles in this project (SUPERUSER, a machine role, a future role). It does not see grants in other projects"
     )]
     pub holds_unmanaged_roles: bool,
     #[graphql(description = "The preset of the grant, if its base roles equal one exactly")]

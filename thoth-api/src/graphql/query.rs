@@ -2240,7 +2240,7 @@ impl QueryRoot {
     #[graphql(
         description = "One person and every grant they hold in the managed project, read live from the identity provider. Null when the identity provider knows neither the account nor a grant. Superuser only. Refused unless identity reads are enabled"
     )]
-    async fn identity_account(
+    async fn identity_person(
         context: &Context,
         #[graphql(description = "The identity provider's user ID (decimal digits)")]
         user_id: String,

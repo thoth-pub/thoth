@@ -91,6 +91,12 @@ pub(crate) enum Role {
 }
 
 impl Role {
+    /// Whether the package rule can ever refuse this role.
+    fn is_package_governed(self) -> bool {
+        self.managed()
+            .is_some_and(ManagedRole::is_package_dependent)
+    }
+
     /// The managed role this role key is, for the four publisher-scoped roles
     /// of ADR-0018 section 4.5 rule 2.
     fn managed(self) -> Option<ManagedRole> {
@@ -486,7 +492,7 @@ pub(crate) trait PolicyContext {
         let org_id = value.zitadel_id(self.db())?;
 
         if user.has_role_for_org(role, &org_id) {
-            if self.package_rule().is_on() {
+            if self.package_rule().is_on() && role.is_package_governed() {
                 let publisher = Publisher::from_id(self.db(), &value.publisher_id(self.db())?)?;
                 if !package_rule_permits(self.package_rule(), role, publisher.subscription_package)
                 {
@@ -519,7 +525,7 @@ pub(crate) trait PolicyContext {
             }
         }
 
-        if self.package_rule().is_on() {
+        if self.package_rule().is_on() && role.is_package_governed() {
             for publisher_id in value.publisher_ids(self.db())? {
                 let publisher = Publisher::from_id(self.db(), &publisher_id)?;
                 if !package_rule_permits(self.package_rule(), role, publisher.subscription_package)

@@ -217,6 +217,8 @@ async fn a_row_that_cannot_be_read_with_certainty_fails_the_listing() {
         json!({ "project": {"id":"111"}, "organization": {"id":"org-a"}, "roles": [] }),
         json!({ "project": {"id":"111"}, "organization": {"id":"org-a"}, "user": {"id":"1"} }),
         json!({ "project": {"id":"111"}, "organization": {"id":"org-a"}, "user": {"id":"1"}, "roles": [{}] }),
+        // No project: cannot be tied to the managed project, so never trusted.
+        json!({ "organization": {"id":"org-a"}, "user": {"id":"1"}, "roles": [] }),
     ] {
         let server = serve(vec![(200, page(vec![broken], json!(1)))]);
         let result = directory(&server, &Arc::new(AtomicUsize::new(0)))
@@ -352,4 +354,53 @@ fn the_constructor_refuses_a_bad_url_project_or_key_without_echoing_them() {
     }
     let directory = ZitadelDirectory::from_base64_key("https://z.example", "123", &key).unwrap();
     assert!(!format!("{directory:?}").contains("PEM-SECRET"));
+}
+
+#[tokio::test]
+async fn a_listing_without_a_total_is_an_error_for_both_reads() {
+    let row = auth_row("1", "org-a", "111", &["PUBLISHER_USER"]);
+    let server = serve(vec![(200, json!({ "authorizations": [row] }).to_string())]);
+    assert!(directory(&server, &Arc::new(AtomicUsize::new(0)))
+        .list_authorizations(&org_filter())
+        .await
+        .is_err());
+
+    let server = serve(vec![(
+        200,
+        json!({ "result": [{ "userId": "1", "machine": {} }] }).to_string(),
+    )]);
+    assert!(directory(&server, &Arc::new(AtomicUsize::new(0)))
+        .list_users(&["1".to_string()])
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed_and_the_token_goes_nowhere_else() {
+    let other = serve(vec![(200, page(vec![], json!(0)))]);
+    let target = format!("{}{}", other.url, AUTHORIZATIONS_PATH);
+    // Hand-built reply with a Location header.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        let reply = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+    let dir = ZitadelDirectory::for_test(
+        &url,
+        "111",
+        Box::new(Counting {
+            fetches: Arc::new(AtomicUsize::new(0)),
+        }),
+    );
+    assert!(dir.list_authorizations(&org_filter()).await.is_err());
+    assert!(
+        other.seen.lock().unwrap().is_empty(),
+        "no request reached the redirect target"
+    );
 }
