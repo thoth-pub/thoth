@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+  - [1129](https://github.com/thoth-pub/thoth/issues/1129) - Serve up to 20 platforms, 20 measures and 400 combinations in one `metricDashboard` read (was 10, 10 and 100), so a publisher with many sources can open its default view
 ### Fixed
   - [1127](https://github.com/thoth-pub/thoth/issues/1127) - A GraphQL request body over the API's 256 KiB limit is refused with 413 instead of failing the request with a server panic
 

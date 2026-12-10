@@ -4219,16 +4219,16 @@ fn request_shape_is_validated_before_any_database_access() {
         MetricReadError::QueryInvalid(DUPLICATE_PLATFORM),
     ));
     let mut input = base.clone();
-    input.measures = Some(ids(11));
+    input.measures = Some(ids(21));
     cases.push((
-        "11 measures",
+        "21 measures",
         input,
         MetricReadError::QueryLimitExceeded(TOO_MANY_MEASURES),
     ));
     let mut input = base.clone();
-    input.platforms = Some(ids(11));
+    input.platforms = Some(ids(21));
     cases.push((
-        "11 platforms",
+        "21 platforms",
         input,
         MetricReadError::QueryLimitExceeded(TOO_MANY_PLATFORMS),
     ));
@@ -4245,8 +4245,8 @@ fn request_shape_is_validated_before_any_database_access() {
     // 100 publishers and every selector list at its bound.
     let mut input = base.clone();
     input.end_date = (d1() + Duration::days(366)).into();
-    input.measures = Some(ids(10));
-    input.platforms = Some(ids(10));
+    input.measures = Some(ids(20));
+    input.platforms = Some(ids(20));
     input.selector = MetricSelectorInput {
         publisher_ids: Some(ids(100)),
         imprint_ids: Some(ids(50)),
@@ -4373,14 +4373,14 @@ fn publisher_existence_and_registry_ids_are_validated_inside_the_snapshot() {
 #[test]
 fn combination_timeline_and_resolved_dimension_limits_are_enforced_exactly() {
     let (_guard, fx) = setup();
-    let platforms: Vec<Uuid> = (0..11)
+    let platforms: Vec<Uuid> = (0..21)
         .map(|index| {
             let platform_id = Uuid::new_v4();
             insert_platform_row(&fx.pool, platform_id, &format!("bound_platform_{index:02}"));
             platform_id
         })
         .collect();
-    let measures: Vec<Uuid> = (0..10)
+    let measures: Vec<Uuid> = (0..20)
         .map(|index| insert_measure(&fx.pool, &format!("bound_measure_{index}"), true, true))
         .collect();
     let at = |days: i64, p: &[Uuid], m: &[Uuid], grain| {
@@ -4433,16 +4433,16 @@ fn combination_timeline_and_resolved_dimension_limits_are_enforced_exactly() {
             .len(),
         30
     );
-    // The new limit exactly: 10 platforms x 10 measures = 100 combinations over one day.
-    let hundred = read(&fx, &at(1, &platforms[..10], &measures[..10], None));
-    assert_eq!(hundred.totals.len(), 100);
-    assert_eq!(hundred.timeline.len(), 100);
-    // Ten explicit platforms with one measure is within every bound.
+    // The new limit exactly: 20 platforms x 20 measures = 400 combinations over one day.
+    let limit = read(&fx, &at(1, &platforms[..20], &measures[..20], None));
+    assert_eq!(limit.totals.len(), 400);
+    assert_eq!(limit.timeline.len(), 400);
+    // Twenty explicit platforms with one measure is within every bound.
     assert_eq!(
-        read(&fx, &at(1, &platforms[..10], &measures[..1], None))
+        read(&fx, &at(1, &platforms[..20], &measures[..1], None))
             .totals
             .len(),
-        10
+        20
     );
     // 366 days is the longest range.
     assert_eq!(
@@ -4452,7 +4452,7 @@ fn combination_timeline_and_resolved_dimension_limits_are_enforced_exactly() {
         366
     );
 
-    // An omitted dimension that resolves to more than ten identities is
+    // An omitted dimension that resolves to more than twenty identities is
     // refused rather than truncated.
     let mut rows = String::new();
     for platform_id in &platforms {
@@ -17244,13 +17244,13 @@ fn every_refusing_fixture_refuses_alike_under_on_and_off() {
             RANGE_TOO_LONG,
         ),
         (
-            "11 measures",
-            edited(&|input| input.measures = Some(ids(11))),
+            "21 measures",
+            edited(&|input| input.measures = Some(ids(21))),
             TOO_MANY_MEASURES,
         ),
         (
-            "11 platforms",
-            edited(&|input| input.platforms = Some(ids(11))),
+            "21 platforms",
+            edited(&|input| input.platforms = Some(ids(21))),
             TOO_MANY_PLATFORMS,
         ),
         (
@@ -17290,7 +17290,7 @@ fn every_refusing_fixture_refuses_alike_under_on_and_off() {
     }
 
     let (_guard, fx) = setup();
-    let platforms: Vec<Uuid> = (0..11)
+    let platforms: Vec<Uuid> = (0..21)
         .map(|index| {
             let platform_id = Uuid::new_v4();
             insert_platform_row(&fx.pool, platform_id, &format!("t5_platform_{index:02}"));
@@ -17346,7 +17346,7 @@ fn every_refusing_fixture_refuses_alike_under_on_and_off() {
         &fx.pool,
         &implicit,
         MetricReadError::QueryLimitExceeded(TOO_MANY_PLATFORMS),
-        "eleven represented platforms",
+        "twenty-one represented platforms",
     );
     // Evidence before the floor refuses an all-time read.
     commit(
@@ -18570,13 +18570,13 @@ fn a_second_site_from_its_go_live_day_leaves_earlier_days_unknown_and_clips_its_
 }
 
 #[test]
-fn the_combination_bound_is_one_hundred() {
-    assert_eq!(METRIC_DASHBOARD_MAX_COMBINATIONS, 100);
+fn the_combination_bound_is_four_hundred() {
+    assert_eq!(METRIC_DASHBOARD_MAX_COMBINATIONS, 400);
     assert_eq!(check_combinations(0), Ok(()));
-    assert_eq!(check_combinations(100), Ok(()));
+    assert_eq!(check_combinations(400), Ok(()));
     assert_eq!(
-        check_combinations(101),
+        check_combinations(401),
         Err(MetricReadError::QueryLimitExceeded(TOO_MANY_COMBINATIONS))
     );
-    assert!(TOO_MANY_COMBINATIONS.contains("100"));
+    assert!(TOO_MANY_COMBINATIONS.contains("400"));
 }
