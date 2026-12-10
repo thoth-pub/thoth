@@ -2,6 +2,9 @@ use crate::model::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use crate::db::PgPool;
+use crate::identity::PackageRule;
+use crate::model::publisher::Publisher;
+use crate::model::publisher::{ManagedRole, ThothPackage};
 use crate::model::{Crud, PublisherId, PublisherIds};
 use thoth_errors::{ThothError, ThothResult};
 
@@ -85,6 +88,50 @@ pub(crate) enum Role {
     /// `SUPERUSER`, no other machine role's authority, and `SUPERUSER` does
     /// not imply it.
     RorSyncService,
+}
+
+impl Role {
+    /// The managed role this role key is, for the four publisher-scoped roles
+    /// of ADR-0018 section 4.5 rule 2.
+    fn managed(self) -> Option<ManagedRole> {
+        match self {
+            Role::PublisherUser => Some(ManagedRole::PublisherUser),
+            Role::PublisherAdmin => Some(ManagedRole::PublisherAdmin),
+            Role::WorkLifecycle => Some(ManagedRole::WorkLifecycle),
+            Role::CdnWrite => Some(ManagedRole::CdnWrite),
+            Role::Superuser
+            | Role::DisseminationWorker
+            | Role::MetricsIngestService
+            | Role::MetricsReadService
+            | Role::RorSyncService => None,
+        }
+    }
+}
+
+/// The authorization rule of ADR-0018 section 4.7 item 3: with the rule on, a
+/// publisher-scoped role that depends on the package counts only while the
+/// package allows it. With the rule off, every role counts as it does today.
+/// Roles the rule does not govern (base roles, unscoped roles) always count.
+pub(crate) fn package_rule_permits(rule: PackageRule, role: Role, package: ThothPackage) -> bool {
+    match (rule, role.managed()) {
+        (PackageRule::On, Some(managed)) if managed.is_package_dependent() => {
+            package.allows_managed_role(managed)
+        }
+        _ => true,
+    }
+}
+
+/// The permissions a non-superuser holds at a publisher once the package rule
+/// is applied. Superusers are unaffected and never pass through here.
+pub(crate) fn apply_package_rule(
+    permissions: PublisherPermissions,
+    rule: PackageRule,
+    package: ThothPackage,
+) -> PublisherPermissions {
+    PublisherPermissions {
+        cdn_write: permissions.cdn_write && package_rule_permits(rule, Role::CdnWrite, package),
+        ..permissions
+    }
 }
 
 /// The unscoped-role check, expressed once.
@@ -272,6 +319,12 @@ pub(crate) trait PolicyContext {
     /// Return the authenticated user for the current request, if any.
     fn user(&self) -> Option<&IntrospectedUser>;
 
+    /// The package-rule setting of ADR-0018 section 4.9 item 4. Off unless a
+    /// context says otherwise, which is today's behaviour.
+    fn package_rule(&self) -> PackageRule {
+        PackageRule::Off
+    }
+
     /// Require that a user is authenticated and return the authenticated user.
     ///
     /// # Errors
@@ -433,6 +486,13 @@ pub(crate) trait PolicyContext {
         let org_id = value.zitadel_id(self.db())?;
 
         if user.has_role_for_org(role, &org_id) {
+            if self.package_rule().is_on() {
+                let publisher = Publisher::from_id(self.db(), &value.publisher_id(self.db())?)?;
+                if !package_rule_permits(self.package_rule(), role, publisher.subscription_package)
+                {
+                    return Err(ThothError::Unauthorised);
+                }
+            }
             Ok(user)
         } else {
             Err(ThothError::Unauthorised)
@@ -456,6 +516,16 @@ pub(crate) trait PolicyContext {
         for org_id in value.zitadel_ids(self.db())? {
             if !user.has_role_for_org(role, &org_id) {
                 return Err(ThothError::Unauthorised);
+            }
+        }
+
+        if self.package_rule().is_on() {
+            for publisher_id in value.publisher_ids(self.db())? {
+                let publisher = Publisher::from_id(self.db(), &publisher_id)?;
+                if !package_rule_permits(self.package_rule(), role, publisher.subscription_package)
+                {
+                    return Err(ThothError::Unauthorised);
+                }
             }
         }
 
@@ -1111,5 +1181,83 @@ mod tests {
         let p = user.permissions_for_org("any");
 
         assert_eq!(p, PublisherPermissions::for_superuser());
+    }
+}
+
+#[cfg(test)]
+mod package_rule_tests {
+    use super::*;
+
+    const PACKAGES: [ThothPackage; 4] = [
+        ThothPackage::Oasis,
+        ThothPackage::Obelisk,
+        ThothPackage::Sphinx,
+        ThothPackage::Pyramid,
+    ];
+
+    const ALL_ROLES: [Role; 9] = [
+        Role::Superuser,
+        Role::PublisherAdmin,
+        Role::PublisherUser,
+        Role::WorkLifecycle,
+        Role::CdnWrite,
+        Role::DisseminationWorker,
+        Role::MetricsIngestService,
+        Role::MetricsReadService,
+        Role::RorSyncService,
+    ];
+
+    #[test]
+    fn with_the_rule_off_every_role_permits_on_every_package() {
+        for package in PACKAGES {
+            for role in ALL_ROLES {
+                assert!(package_rule_permits(PackageRule::Off, role, package));
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_rule_on_only_cdn_write_depends_on_the_package() {
+        for package in PACKAGES {
+            for role in ALL_ROLES {
+                let expected = role != Role::CdnWrite || package != ThothPackage::Oasis;
+                assert_eq!(
+                    package_rule_permits(PackageRule::On, role, package),
+                    expected,
+                    "{role:?} {package}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn applying_the_rule_changes_only_cdn_write() {
+        let held = PublisherPermissions {
+            publisher_admin: true,
+            work_lifecycle: true,
+            cdn_write: true,
+        };
+        assert_eq!(
+            apply_package_rule(held, PackageRule::Off, ThothPackage::Oasis),
+            held
+        );
+        assert_eq!(
+            apply_package_rule(held, PackageRule::On, ThothPackage::Oasis),
+            PublisherPermissions {
+                cdn_write: false,
+                ..held
+            }
+        );
+        assert_eq!(
+            apply_package_rule(held, PackageRule::On, ThothPackage::Sphinx),
+            held
+        );
+        // The rule never grants.
+        let none = PublisherPermissions::default();
+        for package in PACKAGES {
+            for rule in [PackageRule::Off, PackageRule::On] {
+                assert_eq!(apply_package_rule(none, rule, package), none);
+            }
+        }
     }
 }

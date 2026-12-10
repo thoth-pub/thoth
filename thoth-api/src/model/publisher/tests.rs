@@ -1328,3 +1328,76 @@ mod cms_url_db {
         assert!(update(&mut connection, URL.to_string()).is_ok());
     }
 }
+
+mod package_role_matrix {
+    use super::*;
+
+    const PACKAGES: [ThothPackage; 4] = [
+        ThothPackage::Oasis,
+        ThothPackage::Obelisk,
+        ThothPackage::Sphinx,
+        ThothPackage::Pyramid,
+    ];
+
+    /// ADR-0018 section 4.7 item 2, written out pair by pair so that a change
+    /// to the matrix cannot pass unnoticed: every package allows the three
+    /// base roles, and `CDN_WRITE` belongs to Obelisk, Sphinx and Pyramid.
+    #[test]
+    fn the_matrix_is_exactly_the_approved_one() {
+        let expected = |package: ThothPackage, role: ManagedRole| match role {
+            ManagedRole::PublisherUser
+            | ManagedRole::PublisherAdmin
+            | ManagedRole::WorkLifecycle => true,
+            ManagedRole::CdnWrite => package != ThothPackage::Oasis,
+        };
+        for package in PACKAGES {
+            for role in ManagedRole::ALL {
+                assert_eq!(
+                    package.allows_managed_role(role),
+                    expected(package, role),
+                    "{package} / {}",
+                    role.key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oasis_allows_no_cdn_write_and_the_other_packages_do() {
+        assert!(!ThothPackage::Oasis.allows_managed_role(ManagedRole::CdnWrite));
+        assert!(ThothPackage::Obelisk.allows_managed_role(ManagedRole::CdnWrite));
+        assert!(ThothPackage::Sphinx.allows_managed_role(ManagedRole::CdnWrite));
+        assert!(ThothPackage::Pyramid.allows_managed_role(ManagedRole::CdnWrite));
+    }
+
+    #[test]
+    fn the_role_keys_round_trip_and_unmanaged_keys_are_not_managed() {
+        for role in ManagedRole::ALL {
+            assert_eq!(ManagedRole::from_key(role.key()), Some(role));
+        }
+        for key in [
+            "SUPERUSER",
+            "DISSEMINATION_WORKER",
+            "METRICS_INGEST_SERVICE",
+            "METRICS_READ_SERVICE",
+            "ROR_SYNC_SERVICE",
+            "publisher_user",
+            "",
+        ] {
+            assert_eq!(ManagedRole::from_key(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn only_cdn_write_is_package_dependent_and_it_is_exactly_the_role_some_package_denies() {
+        for role in ManagedRole::ALL {
+            let denied_somewhere = PACKAGES.iter().any(|p| !p.allows_managed_role(role));
+            assert_eq!(
+                role.is_package_dependent(),
+                denied_somewhere,
+                "{}",
+                role.key()
+            );
+        }
+    }
+}

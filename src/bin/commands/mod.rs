@@ -40,6 +40,11 @@ lazy_static! {
         .arg(arguments::metric_month_serving())
         // And again for `metric-citations-serving` (`CITATIONS-01`).
         .arg(arguments::metric_citations_serving())
+        // And again for the identity settings (`IDENTITY-02`).
+        .arg(arguments::identity_mode())
+        .arg(arguments::identity_project_id())
+        .arg(arguments::identity_service_key())
+        .arg(arguments::identity_package_rule())
         .arg(arguments::ingest_pool_size())
         .arg(arguments::aws_access_key_id())
         .arg(arguments::aws_secret_access_key())

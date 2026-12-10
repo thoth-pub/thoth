@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+  - [1139](https://github.com/thoth-pub/thoth/issues/1139) - Superuser-only reads of who holds which publisher role in ZITADEL (off by default), the package-to-role matrix, and an optional rule (off by default) that counts `CDN_WRITE` only while the publisher's package allows it
 ### Changed
   - [1136](https://github.com/thoth-pub/thoth/issues/1136) - ADR-0018 amended with the results of the ZITADEL pre-implementation check
 
