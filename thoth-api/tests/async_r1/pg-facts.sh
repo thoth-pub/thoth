@@ -30,7 +30,7 @@ truncate log;
 delete from work where id=1;
 SQL
 order=$(P -c "select string_agg(who, ' | ' order by n) from $S.log")
-if [ "$order" = "child work_bump_child | DELETE work:async_work_emit" ]; then ok "F1a child bump fires before the work emit trigger"; else echo "DIFF F1a spec order differs: $order"; fail=1; fi
+if [ "$order" = "DELETE work:async_work_emit | child work_bump_child" ]; then ok "F1a observed order (CTO-accepted wording fix to 5.3): the work emit trigger fires first, the cascade children bump afterwards and match no row"; else echo "DIFF F1a unexpected order: $order"; fail=1; fi
 ev=$(P -c "select count(*) from $S.log where who like '%async_work_emit'")
 [ "$ev" = 1 ] && ok "F1b exactly one emit-trigger firing for the delete, none from the late bump" || bad F1b "emit firings=$ev ($order)"
 
