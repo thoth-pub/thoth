@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [[1.19.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.0) - 2026-12-11
 ### Added
   - [1144](https://github.com/thoth-pub/thoth/issues/1144) - `metricCitedWorks` lists a publisher's cited works with their citation counts, most cited first (served only while citations are served)
   - [1139](https://github.com/thoth-pub/thoth/issues/1139) - Superuser-only reads of who holds which publisher role in ZITADEL (off by default), the package-to-role matrix, and an optional rule (off by default) that counts `CDN_WRITE` only while the publisher's package allows it
