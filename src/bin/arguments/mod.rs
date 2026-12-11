@@ -139,6 +139,66 @@ pub fn metric_citations_serving() -> Arg {
         .num_args(1)
 }
 
+/// The identity administration mode (ADR-0018 section 4.9, `IDENTITY-02`),
+/// read once at process start.
+///
+/// ```text
+/// OFF   no identity operation is served and no ZITADEL call is made (default)
+/// READ  superuser directory reads are served from ZITADEL
+/// ```
+///
+/// `WRITE` is not available in this release and is refused at startup. A
+/// deployment without a project ID and a service key behaves as `OFF`.
+pub fn identity_mode() -> Arg {
+    Arg::new("identity-mode")
+        .long("identity-mode")
+        .value_name("THOTH_IDENTITY_MODE")
+        .env("THOTH_IDENTITY_MODE")
+        .default_value("OFF")
+        .help("Identity administration: OFF or READ")
+        .num_args(1)
+}
+
+/// The ZITADEL project the identity module manages (ADR-0018 section 4.2).
+pub fn identity_project_id() -> Arg {
+    Arg::new("identity-project-id")
+        .long("identity-project-id")
+        .value_name("THOTH_IDENTITY_PROJECT_ID")
+        .env("THOTH_IDENTITY_PROJECT_ID")
+        .help("ZITADEL project ID that identity administration manages")
+        .num_args(1)
+}
+
+/// The identity service account's key (ADR-0018 section 4.3): the base64
+/// encoding of its ZITADEL JSON key. Its value is hidden from `--help`.
+pub fn identity_service_key() -> Arg {
+    Arg::new("identity-service-key")
+        .long("identity-service-key")
+        .value_name("THOTH_IDENTITY_SERVICE_KEY")
+        .env("THOTH_IDENTITY_SERVICE_KEY")
+        .hide_env_values(true)
+        .help("Identity service account key (base64-encoded JSON key)")
+        .num_args(1)
+}
+
+/// The package rule (ADR-0018 section 4.7 item 3, section 4.9 item 4), read
+/// once at process start.
+///
+/// ```text
+/// OFF  a publisher-scoped role counts whenever ZITADEL grants it (default)
+/// ON   CDN_WRITE counts only while the publisher's package allows it
+/// ```
+pub fn identity_package_rule() -> Arg {
+    Arg::new("identity-package-rule")
+        .long("identity-package-rule")
+        .value_name("THOTH_IDENTITY_PACKAGE_RULE")
+        .env("THOTH_IDENTITY_PACKAGE_RULE")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Package rule for publisher roles: OFF or ON")
+        .num_args(1)
+}
+
 /// Size of the dedicated metric-ingestion database pool (`INGEST-POOL-01`).
 pub fn ingest_pool_size() -> Arg {
     Arg::new("ingest-pool-size")

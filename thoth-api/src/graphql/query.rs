@@ -9,6 +9,9 @@ use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimInput, AsyncJobDetail, AsyncJobExecutorActivity, AsyncJobFilterInput,
     AsyncJobKindSignals, AsyncJobListPositionInput, AsyncJobTargetState,
 };
+use crate::graphql::types::identity::{
+    self as identity_reads, IdentityAccount, IdentityPublisherAccess, IdentityStatus,
+};
 use crate::graphql::types::me::{Me, ToMe};
 use crate::graphql::Context;
 use crate::markup::{convert_from_jats, ConversionLimit, MarkupFormat};
@@ -37,7 +40,10 @@ use crate::model::{
     locale::LocaleCode,
     location::{Location, LocationOrderBy, LocationPlatform},
     metric_citation::{
-        read::{metric_citations as read_citations, MetricCitations, MetricCitationsInput},
+        read::{
+            metric_citations as read_citations, metric_cited_works as read_cited_works,
+            MetricCitations, MetricCitationsInput, MetricCitedWorks, MetricCitedWorksInput,
+        },
         write::{citation_refresh_works, CitationRefreshWorksInput, CitationRefreshWorksPage},
     },
     metric_dashboard::{
@@ -2218,6 +2224,34 @@ impl QueryRoot {
     }
 
     #[graphql(
+        description = "The identity administration settings of this API. Superuser only. Makes no call to the identity provider"
+    )]
+    fn identity_status(context: &Context) -> FieldResult<IdentityStatus> {
+        identity_reads::identity_status(context)
+    }
+
+    #[graphql(
+        description = "Who has access to one publisher, with each person's roles judged against the publisher's package, read live from the identity provider. Superuser only. Refused unless identity reads are enabled; a failed or incomplete read is an error, never an empty list"
+    )]
+    async fn identity_publisher_access(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+    ) -> FieldResult<IdentityPublisherAccess> {
+        identity_reads::identity_publisher_access(context, publisher_id).await
+    }
+
+    #[graphql(
+        description = "One person and every grant they hold in the managed project, read live from the identity provider. Null when the identity provider knows neither the account nor a grant. Superuser only. Refused unless identity reads are enabled"
+    )]
+    async fn identity_person(
+        context: &Context,
+        #[graphql(description = "The identity provider's user ID (decimal digits)")]
+        user_id: String,
+    ) -> FieldResult<Option<IdentityAccount>> {
+        identity_reads::identity_account(context, user_id).await
+    }
+
+    #[graphql(
         description = "Look up one metric platform by its stable code. Superuser only. This is an administrative lookup, not a public registry query: it returns exactly one platform and offers no listing, search, filter or pagination"
     )]
     fn metric_platform_by_code(
@@ -2336,6 +2370,20 @@ impl QueryRoot {
             .require_metrics_read_service()
             .map_err(MetricReadError::from)
             .and_then(|_| read_citations(&context.db, context.metric_citations_serving, &input))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "The cited works of the selected publishers with the number of active citation links each has, most cited first, as a bounded, paginated read in one snapshot. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Counts are never summed across sources. Refused as METRIC_CITATIONS_NOT_SERVED while this server does not serve citations"
+    )]
+    fn metric_cited_works(
+        context: &Context,
+        #[graphql(description = "The bounded request")] input: MetricCitedWorksInput,
+    ) -> FieldResult<MetricCitedWorks> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| read_cited_works(&context.db, context.metric_citations_serving, &input))
             .map_err(IntoFieldError::into_field_error)
     }
 

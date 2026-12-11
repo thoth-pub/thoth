@@ -7,6 +7,8 @@ mod dataloader;
 #[cfg(test)]
 mod distribution_platform_tests;
 pub mod document_limits;
+#[cfg(test)]
+mod identity_tests;
 #[cfg(all(test, feature = "backend"))]
 mod metric_citation_read_tests;
 #[cfg(all(test, feature = "backend"))]

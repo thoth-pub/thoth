@@ -5,6 +5,7 @@ use thoth::{
     api::{
         async_worker::{launch, WorkerArgs},
         graphql::MutationGuardMode,
+        identity::{IdentityMode, IdentityRuntime, IdentitySettings, PackageRule, Secret},
         model::{
             metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
             metric_widget::MetricWidgetSwitch,
@@ -35,6 +36,10 @@ lazy_static! {
                 .arg(arguments::metric_widget())
                 .arg(arguments::metric_month_serving())
                 .arg(arguments::metric_citations_serving())
+                .arg(arguments::identity_mode())
+                .arg(arguments::identity_project_id())
+                .arg(arguments::identity_service_key())
+                .arg(arguments::identity_package_rule())
                 .arg(arguments::ingest_pool_size())
                 .arg(arguments::aws_access_key_id())
                 .arg(arguments::aws_secret_access_key())
@@ -141,6 +146,39 @@ pub(crate) fn metric_citations_serving(
         .map_err(ThothError::InternalError)
 }
 
+/// Resolve the identity runtime from parsed arguments (`IDENTITY-02`): the
+/// mode, the package rule and, only when the mode is `READ` and the project
+/// ID and key are set, the ZITADEL directory. A malformed value stops the
+/// process; a missing key or project ID resolves to `OFF`. Both `start
+/// graphql-api` and `init` register the four arguments.
+pub(crate) fn identity_runtime(
+    arguments: &ArgMatches,
+    zitadel_url: &str,
+) -> ThothResult<IdentityRuntime> {
+    let mode = arguments
+        .get_one::<String>("identity-mode")
+        .map(String::as_str)
+        .unwrap_or("OFF")
+        .parse::<IdentityMode>()
+        .map_err(ThothError::InternalError)?;
+    let package_rule = arguments
+        .get_one::<String>("identity-package-rule")
+        .map(String::as_str)
+        .unwrap_or("OFF")
+        .parse::<PackageRule>()
+        .map_err(ThothError::InternalError)?;
+    let settings = IdentitySettings {
+        mode,
+        package_rule,
+        project_id: arguments.get_one::<String>("identity-project-id").cloned(),
+        service_key: arguments
+            .get_one::<String>("identity-service-key")
+            .cloned()
+            .map(Secret::new),
+    };
+    IdentityRuntime::from_settings(&settings, zitadel_url)
+}
+
 pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
     let database_url = arguments.get_one::<String>("db").unwrap().to_owned();
     let host = arguments.get_one::<String>("host").unwrap().to_owned();
@@ -157,6 +195,7 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
     let metric_widget = metric_widget(arguments)?;
     let metric_month_serving = metric_month_serving(arguments)?;
     let metric_citations_serving = metric_citations_serving(arguments)?;
+    let identity = identity_runtime(arguments, &zitadel_url)?;
     let ingest_pool_size = *arguments.get_one::<u32>("ingest-pool-size").unwrap();
 
     api_server(
@@ -172,6 +211,7 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
         metric_widget,
         metric_month_serving,
         metric_citations_serving,
+        identity,
         ingest_pool_size,
         arguments
             .get_one::<String>("aws-access-key-id")

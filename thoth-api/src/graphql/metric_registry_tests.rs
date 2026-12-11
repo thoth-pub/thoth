@@ -730,7 +730,7 @@ fn the_sdl_exposes_exactly_the_nine_approved_operations() {
         "metricPlatforms",
     ];
     let wp4_widget_01_query_fields = ["metricWidget"];
-    let citations_01_query_fields = ["metricCitations"];
+    let citations_01_query_fields = ["metricCitations", "metricCitedWorks"];
     let wp2_02_mutation_fields = ["updateMetricSourceCheckpoint"];
     let field_name = |line: &str| -> String {
         line.trim_start()
@@ -832,7 +832,7 @@ fn the_sdl_exposes_exactly_the_nine_approved_operations() {
     assert_eq!(
         in_group(&all_query_fields, &citations_01_query_fields),
         owned(&citations_01_query_fields),
-        "the CITATIONS-01 citation read must appear exactly once"
+        "the CITATIONS-01 citation reads must each appear exactly once"
     );
     assert_eq!(
         in_group(&all_mutation_fields, &wp2_02_mutation_fields),

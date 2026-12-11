@@ -1440,3 +1440,130 @@ mod metric_citations_serving_control {
         );
     }
 }
+
+/// Control evidence for the identity settings (`IDENTITY-02`, ADR-0018 section
+/// 4.9): both production command paths register the four arguments, every
+/// default is off, `WRITE` and invalid values fail startup, and a missing
+/// project ID or key resolves to `OFF` instead of failing.
+#[cfg(test)]
+mod identity_settings_control {
+    use super::*;
+    use clap::ArgMatches;
+    use std::env::{remove_var, var_os};
+    use thoth::api::identity::{IdentityMode, PackageRule};
+
+    const ENV: [&str; 4] = [
+        "THOTH_IDENTITY_MODE",
+        "THOTH_IDENTITY_PROJECT_ID",
+        "THOTH_IDENTITY_SERVICE_KEY",
+        "THOTH_IDENTITY_PACKAGE_RULE",
+    ];
+
+    fn parse(path: &[&str], extra: &[&str]) -> Result<ArgMatches, clap::Error> {
+        let mut argv = vec!["thoth"];
+        argv.extend_from_slice(path);
+        argv.extend_from_slice(extra);
+        let mut matches = THOTH.clone().try_get_matches_from(argv)?;
+        for name in path {
+            matches = matches
+                .remove_subcommand()
+                .filter(|(found, _)| found == name)
+                .map(|(_, sub)| sub)
+                .expect("sub-matches");
+        }
+        Ok(matches)
+    }
+
+    fn clear_env() -> Vec<(&'static str, Option<std::ffi::OsString>)> {
+        let saved = ENV.iter().map(|name| (*name, var_os(name))).collect();
+        for name in ENV {
+            remove_var(name);
+        }
+        saved
+    }
+
+    fn restore_env(saved: Vec<(&'static str, Option<std::ffi::OsString>)>) {
+        for (name, value) in saved {
+            if let Some(value) = value {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_are_off_on_both_production_paths_and_a_key_without_read_stays_off() {
+        let _lock = super::test_env_lock::hold();
+        let saved = clear_env();
+        for path in [&["init"][..], &["start", "graphql-api"][..]] {
+            let runtime = commands::start::identity_runtime(
+                &parse(path, &[]).expect("should parse"),
+                "https://zitadel.example",
+            )
+            .expect("defaults resolve");
+            assert_eq!(runtime.mode(), IdentityMode::Off);
+            assert_eq!(runtime.package_rule(), PackageRule::Off);
+
+            // READ without a project ID and a key is OFF, not a startup failure.
+            let runtime = commands::start::identity_runtime(
+                &parse(path, &["--identity-mode", "READ"]).expect("should parse"),
+                "https://zitadel.example",
+            )
+            .expect("resolves");
+            assert_eq!(runtime.mode(), IdentityMode::Off);
+
+            let runtime = commands::start::identity_runtime(
+                &parse(path, &["--identity-package-rule", "ON"]).expect("should parse"),
+                "https://zitadel.example",
+            )
+            .expect("resolves");
+            assert_eq!(runtime.package_rule(), PackageRule::On);
+        }
+        restore_env(saved);
+    }
+
+    #[test]
+    fn write_and_invalid_values_stop_startup() {
+        let _lock = super::test_env_lock::hold();
+        let saved = clear_env();
+        let path = &["start", "graphql-api"][..];
+        for value in ["WRITE", "read", "yes", ""] {
+            let matches = parse(path, &["--identity-mode", value]).expect("parses");
+            assert!(
+                commands::start::identity_runtime(&matches, "https://zitadel.example").is_err(),
+                "{value}"
+            );
+        }
+        let error = parse(path, &["--identity-package-rule", "MAYBE"])
+            .expect_err("an invalid rule must fail parsing");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        restore_env(saved);
+    }
+
+    #[test]
+    fn both_paths_bind_the_documented_variables_and_hide_the_key() {
+        let _lock = super::test_env_lock::hold();
+        let graphql_api = commands::start::COMMAND
+            .get_subcommands()
+            .find(|command| command.get_name() == "graphql-api")
+            .expect("start must declare graphql-api");
+        for command in [&*commands::INIT, graphql_api] {
+            for (id, env) in [
+                ("identity-mode", ENV[0]),
+                ("identity-project-id", ENV[1]),
+                ("identity-service-key", ENV[2]),
+                ("identity-package-rule", ENV[3]),
+            ] {
+                let argument = command
+                    .get_arguments()
+                    .find(|arg| arg.get_id() == id)
+                    .unwrap_or_else(|| panic!("{id} must be registered"));
+                assert_eq!(argument.get_env().and_then(|e| e.to_str()), Some(env));
+            }
+            let key = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == "identity-service-key")
+                .unwrap();
+            assert!(key.is_hide_env_values_set());
+        }
+    }
+}
