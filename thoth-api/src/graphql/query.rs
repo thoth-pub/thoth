@@ -40,7 +40,10 @@ use crate::model::{
     locale::LocaleCode,
     location::{Location, LocationOrderBy, LocationPlatform},
     metric_citation::{
-        read::{metric_citations as read_citations, MetricCitations, MetricCitationsInput},
+        read::{
+            metric_citations as read_citations, metric_cited_works as read_cited_works,
+            MetricCitations, MetricCitationsInput, MetricCitedWorks, MetricCitedWorksInput,
+        },
         write::{citation_refresh_works, CitationRefreshWorksInput, CitationRefreshWorksPage},
     },
     metric_dashboard::{
@@ -2367,6 +2370,20 @@ impl QueryRoot {
             .require_metrics_read_service()
             .map_err(MetricReadError::from)
             .and_then(|_| read_citations(&context.db, context.metric_citations_serving, &input))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "The cited works of the selected publishers with the number of active citation links each has, most cited first, as a bounded, paginated read in one snapshot. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Counts are never summed across sources. Refused as METRIC_CITATIONS_NOT_SERVED while this server does not serve citations"
+    )]
+    fn metric_cited_works(
+        context: &Context,
+        #[graphql(description = "The bounded request")] input: MetricCitedWorksInput,
+    ) -> FieldResult<MetricCitedWorks> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| read_cited_works(&context.db, context.metric_citations_serving, &input))
             .map_err(IntoFieldError::into_field_error)
     }
 
