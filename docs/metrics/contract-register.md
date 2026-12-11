@@ -3984,3 +3984,18 @@ role, migration or table is added.
   no measures, so it never enters `metricDashboard`.
 
 New error code: `METRIC_CITATIONS_NOT_SERVED`.
+
+### `metricCitedWorks` (thoth#1144)
+
+A second query in the same module for the same role, with the same gates: the
+role, the serving switch, the request's shape, then one `READ ONLY, REPEATABLE
+READ` snapshot with entitlement re-checked on every page, the same read slots and
+deadline, and the same one-source rule. Its input has the same fields and limits
+as `metricCitations` (`publisherIds`, `workIds`, `citingFrom`, `citingTo`,
+`sourceCodes`, `first`, `after`). It returns `works` (each a `work`, the same
+`MetricCitedWork` as on a link, and `citationCount`) and `pageInfo`. Only works
+with at least one active link in scope are listed; `citationCount` counts the
+links `metricCitations` would list for that work and range. Order: `citationCount`
+DESC, then `workId` DESC. The cursor is opaque, at most 512 characters, bound to a
+hash of the request with a tag of its own, so a `metricCitations` cursor is
+refused here and the other way round. No new error code.
