@@ -229,10 +229,12 @@ impl ZitadelDirectory {
             let rows = response.authorizations.len();
             raw_rows += rows;
             // The total is required: without it a truncated listing could not
-            // be told from a complete one.
+            // be told from a complete one. ZITADEL leaves the total out of an
+            // empty listing (live check, thoth#1142), so a missing total counts
+            // as zero only when the pagination object is there and no row came.
             let total = response
                 .pagination
-                .and_then(|p| p.total_result)
+                .and_then(|p| p.total_result.or((rows == 0).then_some(0)))
                 .ok_or_else(|| unavailable("the response had an unexpected shape"))?;
             for dto in response.authorizations {
                 if let Some(row) = dto.into_row(&self.project_id)? {
@@ -264,9 +266,10 @@ impl ZitadelDirectory {
             });
             let response: UsersResponse = self.post(USERS_PATH, &body).await?;
             let returned = response.result.len();
+            // Same rule as for authorizations: an empty listing has no total.
             let total = response
                 .details
-                .and_then(|d| d.total_result)
+                .and_then(|d| d.total_result.or((returned == 0).then_some(0)))
                 .ok_or_else(|| unavailable("the response had an unexpected shape"))?;
             if total > returned as u64 {
                 return Err(unavailable("the listing was incomplete"));

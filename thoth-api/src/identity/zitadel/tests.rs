@@ -376,6 +376,46 @@ async fn a_listing_without_a_total_is_an_error_for_both_reads() {
 }
 
 #[tokio::test]
+async fn an_empty_listing_without_a_total_is_empty_for_both_reads() {
+    // Shapes seen live on auth.thoth.pub: the total is left out when no row matches.
+    let server = serve(vec![(
+        200,
+        json!({ "authorizations": [], "pagination": { "appliedLimit": "100" } }).to_string(),
+    )]);
+    let rows = directory(&server, &Arc::new(AtomicUsize::new(0)))
+        .list_authorizations(&org_filter())
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+
+    let server = serve(vec![(
+        200,
+        json!({ "result": [], "details": { "timestamp": "2026-12-11T00:00:00Z" } }).to_string(),
+    )]);
+    let users = directory(&server, &Arc::new(AtomicUsize::new(0)))
+        .list_users(&["1".to_string()])
+        .await
+        .unwrap();
+    assert!(users.is_empty());
+
+    // Rows with no total, or no pagination object at all, stay an error.
+    let row = auth_row("1", "org-a", "111", &["PUBLISHER_USER"]);
+    let server = serve(vec![(
+        200,
+        json!({ "authorizations": [row], "pagination": {} }).to_string(),
+    )]);
+    assert!(directory(&server, &Arc::new(AtomicUsize::new(0)))
+        .list_authorizations(&org_filter())
+        .await
+        .is_err());
+    let server = serve(vec![(200, json!({ "authorizations": [] }).to_string())]);
+    assert!(directory(&server, &Arc::new(AtomicUsize::new(0)))
+        .list_authorizations(&org_filter())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn a_redirect_is_not_followed_and_the_token_goes_nowhere_else() {
     let other = serve(vec![(200, page(vec![], json!(0)))]);
     let target = format!("{}{}", other.url, AUTHORIZATIONS_PATH);
