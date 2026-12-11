@@ -1,0 +1,33 @@
+name: async-r1-pg-facts
+
+on:
+  push:
+    branches:
+      - 'feature/worker--r1-*'
+  workflow_dispatch:
+
+jobs:
+  pg-facts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: facts
+          POSTGRES_USER: thoth
+          POSTGRES_PASSWORD: thoth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq bc postgresql-client
+      - run: PGURL=postgres://thoth:thoth@localhost:5432/facts scripts/async-r1/pg-facts.sh
