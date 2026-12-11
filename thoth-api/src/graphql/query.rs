@@ -9,6 +9,9 @@ use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimInput, AsyncJobDetail, AsyncJobExecutorActivity, AsyncJobFilterInput,
     AsyncJobKindSignals, AsyncJobListPositionInput, AsyncJobTargetState,
 };
+use crate::graphql::types::identity::{
+    self as identity_reads, IdentityAccount, IdentityPublisherAccess, IdentityStatus,
+};
 use crate::graphql::types::me::{Me, ToMe};
 use crate::graphql::Context;
 use crate::markup::{convert_from_jats, ConversionLimit, MarkupFormat};
@@ -2215,6 +2218,34 @@ impl QueryRoot {
     fn me(context: &Context) -> FieldResult<Me> {
         let user = context.require_authentication()?;
         user.to_me(context)
+    }
+
+    #[graphql(
+        description = "The identity administration settings of this API. Superuser only. Makes no call to the identity provider"
+    )]
+    fn identity_status(context: &Context) -> FieldResult<IdentityStatus> {
+        identity_reads::identity_status(context)
+    }
+
+    #[graphql(
+        description = "Who has access to one publisher, with each person's roles judged against the publisher's package, read live from the identity provider. Superuser only. Refused unless identity reads are enabled; a failed or incomplete read is an error, never an empty list"
+    )]
+    async fn identity_publisher_access(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+    ) -> FieldResult<IdentityPublisherAccess> {
+        identity_reads::identity_publisher_access(context, publisher_id).await
+    }
+
+    #[graphql(
+        description = "One person and every grant they hold in the managed project, read live from the identity provider. Null when the identity provider knows neither the account nor a grant. Superuser only. Refused unless identity reads are enabled"
+    )]
+    async fn identity_person(
+        context: &Context,
+        #[graphql(description = "The identity provider's user ID (decimal digits)")]
+        user_id: String,
+    ) -> FieldResult<Option<IdentityAccount>> {
+        identity_reads::identity_account(context, user_id).await
     }
 
     #[graphql(

@@ -20,6 +20,7 @@ use thoth_api::{
         check_document_limits, create_schema, run_mutation_guard, Context, GraphQLRequest,
         MutationGuardMode, Schema,
     },
+    identity::IdentityRuntime,
     model::{
         metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
         metric_widget::MetricWidgetSwitch,
@@ -105,6 +106,7 @@ async fn graphql(
     metric_widget: Data<MetricWidgetSwitch>,
     metric_month_serving: Data<MetricMonthServing>,
     metric_citations_serving: Data<MetricCitationsServing>,
+    identity: Data<IdentityRuntime>,
     ingest_pool: Data<IngestPool>,
     user: Option<IntrospectedUser>,
     data: Json<GraphQLRequest>,
@@ -151,6 +153,7 @@ async fn graphql(
             .with_metric_widget(metric_widget)
             .with_metric_month_serving(metric_month_serving)
             .with_metric_citations_serving(metric_citations_serving)
+            .with_identity(identity.get_ref().clone())
             .with_ingest_pool(Arc::clone(&ingest_pool.0));
             data.execute(&st, &ctx).await
         }
@@ -179,6 +182,7 @@ pub async fn start_server(
     metric_widget: MetricWidgetSwitch,
     metric_month_serving: MetricMonthServing,
     metric_citations_serving: MetricCitationsServing,
+    identity: IdentityRuntime,
     ingest_pool_size: u32,
     aws_access_key_id: String,
     aws_secret_access_key: String,
@@ -229,6 +233,7 @@ pub async fn start_server(
             .app_data(Data::new(metric_widget))
             .app_data(Data::new(metric_month_serving))
             .app_data(Data::new(metric_citations_serving))
+            .app_data(Data::new(identity.clone()))
             .service(index)
             .service(graphql_index)
             .service(graphql)
@@ -312,6 +317,8 @@ mod tests {
                 // `CITATIONS-01`: the citations serving switch, at its
                 // default `OFF`.
                 .app_data(Data::new(MetricCitationsServing::default()))
+                // `IDENTITY-02`: identity administration, at its default `OFF`.
+                .app_data(Data::new(IdentityRuntime::default()))
                 .service(graphql),
         )
         .await

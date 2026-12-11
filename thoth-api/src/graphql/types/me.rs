@@ -1,7 +1,7 @@
 use crate::graphql::Context;
 use crate::model::publisher::{Publisher, PublisherOrderBy};
 use crate::model::Crud;
-use crate::policy::{PublisherPermissions, UserAccess};
+use crate::policy::{apply_package_rule, PolicyContext, PublisherPermissions, UserAccess};
 use juniper::FieldResult;
 use zitadel::actix::introspection::IntrospectedUser;
 
@@ -90,9 +90,17 @@ fn publisher_contexts_for_user(
         .into_iter()
         .filter_map(|publisher| {
             let org_id = publisher.zitadel_id.as_deref()?.to_string();
+            // ADR-0018 section 4.7 item 3: with the package rule on, the
+            // permissions `me` reports follow the package. Superusers (the
+            // branch above) are unaffected.
+            let permissions = apply_package_rule(
+                user.permissions_for_org(&org_id),
+                context.package_rule(),
+                publisher.subscription_package,
+            );
             Some(PublisherContext {
                 publisher,
-                permissions: user.permissions_for_org(&org_id),
+                permissions,
             })
         })
         .collect())

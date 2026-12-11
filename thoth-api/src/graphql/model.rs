@@ -130,6 +130,13 @@ pub struct Context {
     /// Default `OFF`; set once at process start through
     /// [`Context::with_metric_citations_serving`].
     pub(crate) metric_citations_serving: crate::model::metric_citation::MetricCitationsServing,
+    /// The identity administration settings and directory (ADR-0018,
+    /// `IDENTITY-02`).
+    ///
+    /// Default: everything off and no directory; set once at process start
+    /// through [`Context::with_identity`], so `Context::new` keeps its
+    /// signature.
+    pub(crate) identity: crate::identity::IdentityRuntime,
     /// How many `metricWidget` resolutions this request has claimed
     /// (`MET-WP4-WIDGET-01` specification section 4.1 step 3).
     ///
@@ -171,6 +178,7 @@ impl Context {
             metric_month_serving: crate::model::metric_dashboard::MetricMonthServing::default(),
             metric_citations_serving:
                 crate::model::metric_citation::MetricCitationsServing::default(),
+            identity: crate::identity::IdentityRuntime::default(),
             metric_widget_claims: AtomicUsize::new(0),
             work_filter_options_claims: AtomicUsize::new(0),
             async_registry: &PRODUCTION_REGISTRY,
@@ -212,6 +220,12 @@ impl Context {
         self
     }
 
+    /// Set the identity administration settings and directory.
+    pub fn with_identity(mut self, identity: crate::identity::IdentityRuntime) -> Self {
+        self.identity = identity;
+        self
+    }
+
     /// Serve the async job resolvers with `registry` instead of the empty
     /// production registry. Tests use it to inject their kinds.
     pub fn with_async_registry(mut self, registry: &'static AsyncJobRegistry) -> Self {
@@ -234,6 +248,9 @@ impl PolicyContext for Context {
     }
     fn user(&self) -> Option<&IntrospectedUser> {
         self.user.as_ref()
+    }
+    fn package_rule(&self) -> crate::identity::PackageRule {
+        self.identity.package_rule()
     }
 }
 
