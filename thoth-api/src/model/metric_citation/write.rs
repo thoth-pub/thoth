@@ -1247,9 +1247,11 @@ struct WorkStateRow {
 /// the links seen are at least 50% of it, or the same lower count was seen on
 /// the previous complete refresh; otherwise nothing is withdrawn and the
 /// refresh ends COMPLETED_WITH_ERRORS. Progress goes to `last_completed_at`
-/// and the lease is released; the cursor is never written. The lease release
-/// means a repeated call is refused as a stale claim; the driver reads the
-/// outcome from the first response.
+/// and the lease is released, unless the refresh saw no work: then the lease
+/// is kept until it expires, so the next claim goes to the next account. The
+/// cursor is never written. A repeated call is refused as a stale claim (the
+/// refresh is no longer RUNNING); the driver reads the outcome from the first
+/// response.
 pub fn complete_citation_refresh(
     db: &PgPool,
     input: &CompleteCitationRefreshInput,
@@ -1278,6 +1280,7 @@ pub fn complete_citation_refresh(
             .collect()
         };
         let mut folded: BTreeMap<Uuid, FoldedWork> = BTreeMap::new();
+        let saw_work = refresh.works_seen > 0 || !outcomes.is_empty();
         for value in outcomes {
             let batch: BatchOutcome =
                 serde_json::from_value(value).map_err(|_| internal_inconsistency())?;
@@ -1412,13 +1415,20 @@ pub fn complete_citation_refresh(
         sql_query("DELETE FROM metric_citation_refresh_seen WHERE refresh_id = $1")
             .bind::<SqlUuid, _>(input.refresh_id)
             .execute(connection)?;
+        // A refresh that saw no work keeps its lease until it expires, so the
+        // next claim moves on to the next account instead of handing this one
+        // back (the account with the lowest code would otherwise end every
+        // run). A refresh that saw work releases the lease at once.
+        let release_lease = saw_work;
         sql_query(
             "UPDATE metric_source_checkpoint \
                 SET last_completed_at = transaction_timestamp(), \
-                    lease_owner = NULL, lease_expires_at = NULL \
+                    lease_owner = CASE WHEN $2 THEN NULL ELSE lease_owner END, \
+                    lease_expires_at = CASE WHEN $2 THEN NULL ELSE lease_expires_at END \
               WHERE source_checkpoint_id = $1",
         )
         .bind::<SqlUuid, _>(authority.checkpoint_id)
+        .bind::<Bool, _>(release_lease)
         .execute(connection)?;
         closed.into_output()
     })

@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+  - [1149](https://github.com/thoth-pub/thoth/issues/1149) - A citation refresh that saw no work keeps its account's lease until it expires, so the citations drain moves on to the next account instead of stopping at the first one with nothing due
 
 ## [[1.19.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.0) - 2026-12-11
 ### Added

@@ -252,6 +252,35 @@ fn expire_lease(f: &Fixture) {
 }
 
 #[test]
+fn a_refresh_that_saw_no_work_keeps_its_lease_so_the_next_claim_moves_on() {
+    let (_guard, f) = setup();
+    let first = claim(&f);
+    let refresh = begin(&f, first.lease_token).unwrap();
+    complete(&f, first.lease_token, refresh.refresh_id).unwrap();
+    // Nothing was asked for or submitted: the account is not handed back.
+    let claims = claim_metric_source_units(
+        &f.pool,
+        &ClaimMetricSourceUnitsInput {
+            source_code: SOURCE.into(),
+            limit: Some(5),
+            lease_seconds: Some(600),
+        },
+    )
+    .expect("claim");
+    assert!(claims.is_empty());
+    // Once the lease expires the account is claimable again.
+    expire_lease(&f);
+    assert_ne!(claim(&f).lease_token, first.lease_token);
+}
+
+#[test]
+fn a_refresh_that_submitted_work_releases_its_lease_at_once() {
+    let (_guard, f) = setup();
+    refresh_once(&f, f.works[0], &["W1"]);
+    assert_ne!(claim(&f).lease_token, Uuid::nil());
+}
+
+#[test]
 fn begin_is_idempotent_per_claim_and_a_later_claim_fails_the_stale_refresh() {
     let (_guard, f) = setup();
     let first = claim(&f);
