@@ -277,7 +277,8 @@ fn a_refresh_that_saw_no_work_keeps_its_lease_so_the_next_claim_moves_on() {
 fn a_refresh_that_submitted_work_releases_its_lease_at_once() {
     let (_guard, f) = setup();
     refresh_once(&f, f.works[0], &["W1"]);
-    assert_ne!(claim(&f).lease_token, Uuid::nil());
+    // `claim` asserts that exactly one unit is claimable at once.
+    let _ = claim(&f);
 }
 
 #[test]

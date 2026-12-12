@@ -1249,9 +1249,10 @@ struct WorkStateRow {
 /// refresh ends COMPLETED_WITH_ERRORS. Progress goes to `last_completed_at`
 /// and the lease is released, unless the refresh saw no work: then the lease
 /// is kept until it expires, so the next claim goes to the next account. The
-/// cursor is never written. A repeated call is refused as a stale claim (the
-/// refresh is no longer RUNNING); the driver reads the outcome from the first
-/// response.
+/// cursor is never written. A repeated call is refused (the refresh is no
+/// longer RUNNING); the driver reads the outcome from the first response. The
+/// kept lease is not renewed: it expires at claim time plus the claim's lease
+/// seconds, so a driver run should not outlast its lease.
 pub fn complete_citation_refresh(
     db: &PgPool,
     input: &CompleteCitationRefreshInput,
