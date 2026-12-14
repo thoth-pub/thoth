@@ -4474,7 +4474,7 @@ impl MetricSourceAccount {
     }
 
     #[graphql(
-        description = "First day on which the account's coverage counts, if its window is bounded there. A window limits only which days the account's coverage counts for; it restricts no collection and never hides a value"
+        description = "First day on which the account's coverage counts, if its window is bounded there. A window limits only which days the account's coverage counts for; it restricts no collection and never hides a value. Before this day the account is not required for coverage when another account of its publisher has started"
     )]
     pub fn window_start(&self) -> Option<Date> {
         self.window_start.map(Date::from)

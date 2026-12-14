@@ -13505,15 +13505,16 @@ fn month01_windows_alone(case: &EngineCase, label: &str) -> WindowsAlone {
     seen.compared = true;
     // MET-WP4-NOT-STARTED-01: a slot that has not started requires nothing
     // while another slot of its publisher has started, so a window start may
-    // raise the days before it. Every day from the latest start on, and every
-    // read without a start inside the range, keeps the original property.
+    // raise the days before it. The read-level property is therefore checked
+    // over the range from the latest start on, where it still holds, and the
+    // totals and buckets before it may gain a justified zero.
     let latest_start = windowed
         .windows
         .values()
         .filter_map(|window| window.start)
         .max();
     let start_inside = latest_start.is_some_and(|start| start > windowed.window.start);
-    if !start_inside {
+    let read_level = |with: &MetricDashboard, without: &MetricDashboard| {
         assert!(
             oracle_rank(with.coverage.status) >= oracle_rank(without.coverage.status),
             "{label}: the read's status"
@@ -13531,6 +13532,20 @@ fn month01_windows_alone(case: &EngineCase, label: &str) -> WindowsAlone {
                 "{label}: {with:?} with windows, {without:?} without"
             );
         }
+    };
+    match latest_start.filter(|_| start_inside) {
+        None => read_level(&with, &without),
+        Some(from) if from < windowed.window.end => {
+            let clip = |case: &EngineCase| {
+                let mut clipped = case.clone();
+                clipped.window = Window::new(from, case.window.end, case.window.grain);
+                month01_assemble(&clipped)
+            };
+            if let (Ok(with), Ok(without)) = (clip(&windowed), clip(&bare)) {
+                read_level(&with, &without);
+            }
+        }
+        Some(_) => {}
     }
     for (with, without) in with.totals.iter().zip(&without.totals) {
         if with.value.is_some()
@@ -13542,10 +13557,11 @@ fn month01_windows_alone(case: &EngineCase, label: &str) -> WindowsAlone {
     for (with, without) in with.timeline.iter().zip(&without.timeline) {
         if with.value.is_some() {
             // A zero the not-started rule justifies is `null` without it.
-            if !(start_inside && without.value.is_none() && with.value == Some(BigInt::ZERO)) {
+            let before = latest_start.is_some_and(|from| start_inside && with.start_date < from);
+            if !(before && without.value.is_none() && with.value == Some(BigInt::ZERO)) {
                 assert_eq!(with.value, without.value, "{label}: {with:?}");
             }
-        } else if !start_inside {
+        } else if latest_start.is_none_or(|from| !start_inside || with.start_date >= from) {
             seen.unjustified_a_zero |= without.value == Some(BigInt::ZERO);
         }
     }

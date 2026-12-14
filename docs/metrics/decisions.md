@@ -87,7 +87,8 @@ pair from its own start. In detail:
   out withdrawn and cancelled works, which are never looked up.
 - **Windows and successions (3.6, 3.7).** A window `[window_start,
   window_end)` limits where an account's coverage counts and never lowers what
-  a day requires; a succession groups accounts of one publisher and platform
+  a day requires, except that a slot none of whose accounts has started is not
+  required while another account of its publisher has (MET-WP4-NOT-STARTED-01); a succession groups accounts of one publisher and platform
   that collect one source of traffic, and only a succession lets accounts
   stand in for each other. Archive accounts are ordinary eligible accounts.
 - **Pair starts (3.8).** Under `ON`, an all-time read judges each pair's

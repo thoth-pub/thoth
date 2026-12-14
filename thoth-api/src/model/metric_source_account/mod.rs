@@ -60,7 +60,7 @@ pub const CLOUDFRONT_DRIVER_KEY: &str = "cloudfront";
 /// `window_start`, `window_end` and `succession` (`MET-WP4-MONTH-01`) are the
 /// account's optional half-open coverage window `[window_start, window_end)`
 /// and its succession label. They are read-time coverage rules only: a window
-/// limits which days the account's coverage counts for, and accounts of one
+/// limits which days the account's coverage counts for (and a window that has not started is not required while another account of its publisher has, `MET-WP4-NOT-STARTED-01`), and accounts of one
 /// publisher and platform that share a label stand in for each other.
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

@@ -5599,7 +5599,8 @@ impl Evaluation<'_> {
     /// `P` stays `UNKNOWN`. With no window and no succession it is the number
     /// of distinct eligible accounts per publisher, or 1 for one with none,
     /// on every day; with no represented publisher it is 0 and nothing is
-    /// asserted.
+    /// asserted. A slot none of whose members has started on `d` requires
+    /// nothing when the publisher has another slot that has started.
     fn requirement(&self, platform_id: Uuid) -> Requirement {
         // A slot is keyed by publisher and either a succession label or the
         // one account without a label.
