@@ -5501,17 +5501,32 @@ impl AccountWindow {
 /// `required(P, d)`, the sum over the represented publishers of 1 for one
 /// without an eligible account on `P`, and otherwise, over its slots on `P`
 /// (each succession, and each account without one), of the slot's members
-/// whose window contains `d`, at least 1. It is constant between the window
-/// boundaries.
+/// whose window contains `d`, at least 1. A slot none of whose members has
+/// started by `d` (every member has a start after `d`) requires nothing on
+/// `d` when its publisher has another slot that has started, so an account
+/// that has not started yet is not required (`MET-WP4-NOT-STARTED-01`); a
+/// publisher none of whose slots has started still requires 1, and a slot
+/// that has started and left a gap or ended still requires at least 1. It is
+/// constant between the window boundaries.
 #[derive(Debug, Default)]
 struct Requirement {
     /// The streams every day requires: publishers without an account, and
     /// slots none of whose members has a window.
     constant: usize,
-    /// The member windows of every other slot.
-    windowed: Vec<Vec<AccountWindow>>,
+    /// The slots of every publisher that has a windowed slot.
+    windowed: Vec<PublisherSlots>,
     /// The windowed slots' window boundaries, sorted and distinct.
     boundaries: Vec<NaiveDate>,
+}
+
+/// The windowed slots of one publisher on one platform.
+#[derive(Debug, Default)]
+struct PublisherSlots {
+    /// Whether the publisher also has a slot none of whose members has a
+    /// window, which has started on every day.
+    anchored: bool,
+    /// The member windows of each windowed slot.
+    slots: Vec<Vec<AccountWindow>>,
 }
 
 impl Requirement {
@@ -5520,15 +5535,38 @@ impl Requirement {
             + self
                 .windowed
                 .iter()
-                .map(|members| {
-                    members
+                .map(|publisher| {
+                    let own: usize = publisher
+                        .slots
                         .iter()
-                        .filter(|window| window.contains(day))
-                        .count()
-                        .max(1)
+                        .filter(|members| !slot_not_started(members, day))
+                        .map(|members| {
+                            members
+                                .iter()
+                                .filter(|window| window.contains(day))
+                                .count()
+                                .max(1)
+                        })
+                        .sum();
+                    // A publisher none of whose slots has started still
+                    // requires one stream, which never asserts.
+                    if own == 0 && !publisher.anchored {
+                        1
+                    } else {
+                        own
+                    }
                 })
                 .sum::<usize>()
     }
+}
+
+/// Whether a slot has not started on `day`: every member has a start, and
+/// every start is after `day`.
+fn slot_not_started(members: &[AccountWindow], day: NaiveDate) -> bool {
+    !members.is_empty()
+        && members
+            .iter()
+            .all(|window| window.start.is_some_and(|start| day < start))
 }
 
 /// Everything the interval engine evaluates for one read.
@@ -5592,9 +5630,11 @@ impl Evaluation<'_> {
                 requirement.constant += 1;
                 continue;
             }
+            let mut slots = PublisherSlots::default();
             for members in own {
                 if members.iter().all(AccountWindow::is_unbounded) {
                     requirement.constant += members.len().max(1);
+                    slots.anchored = true;
                 } else {
                     for window in members {
                         for boundary in [window.start, window.end].into_iter().flatten() {
@@ -5603,8 +5643,11 @@ impl Evaluation<'_> {
                             }
                         }
                     }
-                    requirement.windowed.push(members.clone());
+                    slots.slots.push(members.clone());
                 }
+            }
+            if !slots.slots.is_empty() {
+                requirement.windowed.push(slots);
             }
         }
         requirement.boundaries.sort_unstable();
