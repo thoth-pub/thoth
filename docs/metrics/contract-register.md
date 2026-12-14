@@ -259,7 +259,7 @@ type MetricNativeMonthRecomputeResult {
   unsupported is neither updated nor audited, as by `updateMetricSourceAccount`.
   `PatchMetricSourceAccount` is unchanged, so `updateMetricSourceAccount`
   never touches the three fields.
-- A window limits only which days the account's coverage counts for. It does not restrict claims or collection, and it never hides a value. A window alone never lowers what a day requires: an account replaces another only inside a succession, which asserts that its members collect one source of traffic. Operators set a succession only for accounts that collect the same site, checked as for enabling another account.
+- A window limits only which days the account's coverage counts for. It does not restrict claims or collection, and it never hides a value. A window alone never lowers what a day requires, except that an account whose window has not started yet, with no other account of its slot started, is not required while another account of its publisher has started (MET-WP4-NOT-STARTED-01). An account replaces another only inside a succession, which asserts that its members collect one source of traffic. Operators set a succession only for accounts that collect the same site, checked as for enabling another account.
 - `recomputeMetricNativeMonths` deletes and re-derives the native-month rows
   of every work now under the publisher's imprints (section 3.6). An unknown
   publisher fails as not found before any write. `works` is the number of
