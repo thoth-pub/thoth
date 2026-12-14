@@ -11865,7 +11865,8 @@ fn oracle_slots(case: &EngineCase, publisher_id: Uuid, platform_id: Uuid) -> Ora
 /// One pair's combined assertion per day of the window: a day is asserted
 /// only when every represented publisher has an eligible account on the
 /// platform and, in each of its slots, the members whose window contains the
-/// day all assert it (a slot with none leaves it unasserted), never by
+/// day all assert it (a slot with none leaves it unasserted, unless it has not
+/// started and another slot of its publisher has), never by
 /// counting.
 fn oracle_coverage(
     case: &EngineCase,
@@ -11889,7 +11890,22 @@ fn oracle_coverage(
                 if own.is_empty() {
                     return None;
                 }
-                for members in own.values() {
+                // MET-WP4-NOT-STARTED-01: a slot none of whose members has
+                // started requires nothing while another slot of its
+                // publisher has started; with none started, the day stays
+                // unasserted.
+                let not_started = |members: &Vec<EligibleAccount>| {
+                    members.iter().all(|account| {
+                        case.windows
+                            .get(account)
+                            .and_then(|window| window.start)
+                            .is_some_and(|start| *day < start)
+                    })
+                };
+                if own.values().all(not_started) {
+                    return None;
+                }
+                for members in own.values().filter(|members| !not_started(members)) {
                     let inside: Vec<&EligibleAccount> = members
                         .iter()
                         .filter(|account| oracle_in_window(case.windows.get(account), *day))
@@ -13487,32 +13503,65 @@ fn month01_windows_alone(case: &EngineCase, label: &str) -> WindowsAlone {
         }
     };
     seen.compared = true;
-    assert!(
-        oracle_rank(with.coverage.status) >= oracle_rank(without.coverage.status),
-        "{label}: the read's status"
-    );
-    assert!(
-        with.data_through <= without.data_through,
-        "{label}: dataThrough"
-    );
-    for (with, without) in with.coverage.items.iter().zip(&without.coverage.items) {
+    // MET-WP4-NOT-STARTED-01: a slot that has not started requires nothing
+    // while another slot of its publisher has started, so a window start may
+    // raise the days before it. The read-level property is therefore checked
+    // over the range from the latest start on, where it still holds, and the
+    // totals and buckets before it may gain a justified zero.
+    let latest_start = windowed
+        .windows
+        .values()
+        .filter_map(|window| window.start)
+        .max();
+    let start_inside = latest_start.is_some_and(|start| start > windowed.window.start);
+    let read_level = |with: &MetricDashboard, without: &MetricDashboard| {
         assert!(
-            oracle_rank(with.status) >= oracle_rank(without.status)
-                && with.data_through <= without.data_through
-                && (!with.country_coverage || without.country_coverage)
-                && (!with.institution_coverage || without.institution_coverage),
-            "{label}: {with:?} with windows, {without:?} without"
+            oracle_rank(with.coverage.status) >= oracle_rank(without.coverage.status),
+            "{label}: the read's status"
         );
+        assert!(
+            with.data_through <= without.data_through,
+            "{label}: dataThrough"
+        );
+        for (with, without) in with.coverage.items.iter().zip(&without.coverage.items) {
+            assert!(
+                oracle_rank(with.status) >= oracle_rank(without.status)
+                    && with.data_through <= without.data_through
+                    && (!with.country_coverage || without.country_coverage)
+                    && (!with.institution_coverage || without.institution_coverage),
+                "{label}: {with:?} with windows, {without:?} without"
+            );
+        }
+    };
+    match latest_start.filter(|_| start_inside) {
+        None => read_level(&with, &without),
+        Some(from) if from < windowed.window.end => {
+            let clip = |case: &EngineCase| {
+                let mut clipped = case.clone();
+                clipped.window = Window::new(from, case.window.end, case.window.grain);
+                month01_assemble(&clipped)
+            };
+            if let (Ok(with), Ok(without)) = (clip(&windowed), clip(&bare)) {
+                read_level(&with, &without);
+            }
+        }
+        Some(_) => {}
     }
     for (with, without) in with.totals.iter().zip(&without.totals) {
-        if with.value.is_some() {
+        if with.value.is_some()
+            && !(start_inside && without.value.is_none() && with.value == Some(BigInt::ZERO))
+        {
             assert_eq!(with.value, without.value, "{label}: {with:?}");
         }
     }
     for (with, without) in with.timeline.iter().zip(&without.timeline) {
         if with.value.is_some() {
-            assert_eq!(with.value, without.value, "{label}: {with:?}");
-        } else {
+            // A zero the not-started rule justifies is `null` without it.
+            let before = latest_start.is_some_and(|from| start_inside && with.start_date < from);
+            if !(before && without.value.is_none() && with.value == Some(BigInt::ZERO)) {
+                assert_eq!(with.value, without.value, "{label}: {with:?}");
+            }
+        } else if latest_start.is_none_or(|from| !start_inside || with.start_date >= from) {
             seen.unjustified_a_zero |= without.value == Some(BigInt::ZERO);
         }
     }
@@ -13522,7 +13571,11 @@ fn month01_windows_alone(case: &EngineCase, label: &str) -> WindowsAlone {
     for pair in &case.combinations {
         let with = oracle_pair_days(&windowed, &with_assertions, *pair);
         let without = oracle_pair_days(&bare, &without_assertions, *pair);
+        let days = days_between(windowed.window.start, windowed.window.end);
         for at in 0..with.shared.len() {
+            if latest_start.is_some_and(|start| days[at] < start) {
+                continue;
+            }
             assert!(
                 oracle_rank(with.shared[at]) >= oracle_rank(without.shared[at])
                     && oracle_rank(with.effective[at]) >= oracle_rank(without.effective[at]),
@@ -18433,7 +18486,9 @@ fn a_succession_carries_coverage_across_its_boundary_and_windows_alone_never_do(
     // Windows alone never raise a day.
     set_window(&fx, archive, None, Some(boundary), None);
     set_window(&fx, live, Some(boundary), None, None);
-    expect("windows alone", Unknown, None, None);
+    // MET-WP4-NOT-STARTED-01: the live account has not started in January,
+    // so only the archive is required and asserts it.
+    expect("windows alone", Unknown, Some(d(2026, 1, 31)), None);
     // Two overlapping runs of the live account before its window neither
     // count nor refuse.
     exec_raw(
@@ -18451,7 +18506,7 @@ fn a_succession_carries_coverage_across_its_boundary_and_windows_alone_never_do(
             measure = fx.sessions,
         ),
     );
-    expect("runs outside a window", Unknown, None, None);
+    expect("runs outside a window", Unknown, Some(d(2026, 1, 31)), None);
     // One succession: complete across the boundary.
     set_window(&fx, archive, None, Some(boundary), Some("site"));
     set_window(&fx, live, Some(boundary), None, Some("site"));
@@ -18492,7 +18547,7 @@ fn a_succession_carries_coverage_across_its_boundary_and_windows_alone_never_do(
 }
 
 #[test]
-fn a_second_site_from_its_go_live_day_leaves_earlier_days_unknown_and_clips_its_evidence() {
+fn a_second_site_from_its_go_live_day_is_not_required_earlier_and_clips_its_evidence() {
     let (_guard, fx) = setup();
     let (start, go_live, end) = (d(2026, 1, 1), d(2026, 2, 1), d(2026, 3, 1));
     let site = add_account(&fx, fx.platform_id, fx.publisher_id);
@@ -18533,8 +18588,10 @@ fn a_second_site_from_its_go_live_day_leaves_earlier_days_unknown_and_clips_its_
     let windowed = read_both(&fx, &input, "a second site");
     assert_eq!(
         status_and_through(&windowed, fx.sessions),
-        (MetricCoverageStatus::Unknown, None),
-        "the first site's complete January is not enough"
+        (MetricCoverageStatus::Complete, Some(d(2026, 2, 28))),
+        // MET-WP4-NOT-STARTED-01 (was: "the first site's complete January is
+        // not enough"): a site that has not started is not required.
+        "the first site's complete January is enough"
     );
     assert_eq!(
         bucket_values(&windowed, fx.sessions),
@@ -18579,4 +18636,59 @@ fn the_combination_bound_is_four_hundred() {
         Err(MetricReadError::QueryLimitExceeded(TOO_MANY_COMBINATIONS))
     );
     assert!(TOO_MANY_COMBINATIONS.contains("400"));
+}
+
+#[test]
+fn an_account_that_has_not_started_is_not_required_while_a_sibling_has() {
+    // MET-WP4-NOT-STARTED-01 (Casemate and Oxbow): two sites of one
+    // publisher; the second asserts only from its start.
+    use MetricCoverageStatus::{Complete, Unknown};
+    let (_guard, fx) = setup();
+    let first = fx.account_id;
+    let second = add_account(&fx, fx.platform_id, fx.publisher_id);
+    let (start, site_from, end) = (d(2026, 1, 1), d(2026, 2, 1), d(2026, 3, 1));
+    sessions_asserted(&fx, first, start, end);
+    sessions_asserted(&fx, second, site_from, end);
+    apply_all(&fx.pool);
+    let input = request(
+        fx.publisher_id,
+        start,
+        end,
+        &[fx.platform_id],
+        &[fx.sessions],
+        Some(MetricTimelineGrain::Month),
+    );
+    let check =
+        |label: &str, status, through, january: Option<String>, february: Option<String>| {
+            let dashboard = read_both(&fx, &input, label);
+            assert_eq!(
+                status_and_through(&dashboard, fx.sessions),
+                (status, through),
+                "{label}"
+            );
+            assert_eq!(
+                bucket_values(&dashboard, fx.sessions),
+                vec![january, february],
+                "{label}"
+            );
+        };
+    // No window: two slots, the second silent in January.
+    check("no window", Unknown, None, None, some("0"));
+    // A window that starts after January: January requires the first only.
+    set_window(&fx, second, Some(site_from), None, None);
+    check(
+        "not started",
+        Complete,
+        Some(d(2026, 2, 28)),
+        some("0"),
+        some("0"),
+    );
+    // A publisher none of whose accounts has started stays unasserted.
+    set_window(&fx, first, Some(site_from), None, None);
+    check("none started", Unknown, None, None, some("0"));
+    // A slot that started and ended is still required: its gap stays unknown.
+    set_window(&fx, first, None, Some(d(2026, 1, 15)), None);
+    set_window(&fx, second, Some(site_from), None, None);
+    // Complete only until the first account ends.
+    check("ended slot", Unknown, Some(d(2026, 1, 14)), None, None);
 }
