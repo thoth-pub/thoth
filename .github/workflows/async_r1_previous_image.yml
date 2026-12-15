@@ -61,7 +61,7 @@ jobs:
       - name: Migrate with the previous image, then add the R1 migration
         working-directory: prev
         run: |
-          cargo test -p thoth-api --lib -- model::publisher::tests --test-threads=1
+          cargo test --workspace -- model::publisher::tests --test-threads=1
           psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -1 -f ../new/thoth-api/migrations/20261215_release_r_events/up.sql
           psql "$TEST_DATABASE_URL" -X -At -c "select count(*) from async_event_kind"
       - name: Previous suite on the new schema
