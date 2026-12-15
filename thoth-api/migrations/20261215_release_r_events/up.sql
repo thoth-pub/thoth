@@ -525,6 +525,78 @@ BEGIN
     RETURN jsonb_build_object('emitted', inserted_n, 'missing', to_jsonb(missing));
 END $$;
 
+-- Gap rows: the close and coverage groups are write-once; nothing else changes (5.4).
+CREATE FUNCTION async_emission_gap_guard() RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'ASYNC_EMISSION_GAP_DELETE_REFUSED' USING ERRCODE = '55000';
+    END IF;
+    IF (to_jsonb(NEW) - 'close_xid' - 'to_at' - 'covered_at' - 'cover_scope' - 'cover_external_ref' - 'cover_routes' - 'cover_command')
+       IS DISTINCT FROM
+       (to_jsonb(OLD) - 'close_xid' - 'to_at' - 'covered_at' - 'cover_scope' - 'cover_external_ref' - 'cover_routes' - 'cover_command')
+       OR (OLD.close_xid IS NOT NULL AND NEW.close_xid IS DISTINCT FROM OLD.close_xid)
+       OR (OLD.to_at IS NOT NULL AND NEW.to_at IS DISTINCT FROM OLD.to_at)
+       OR (OLD.covered_at IS NOT NULL AND NEW.covered_at IS DISTINCT FROM OLD.covered_at) THEN
+        RAISE EXCEPTION 'ASYNC_EMISSION_GAP_WRITE_ONCE' USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER async_emission_gap_guard BEFORE UPDATE OR DELETE ON async_emission_gap
+    FOR EACH ROW EXECUTE FUNCTION async_emission_gap_guard();
+
+-- CLOSE_EMISSION_GAP (staff, 5.4). Takes no routing key and writes only close_xid and to_at.
+-- Refused unless the kind is enabled, its emitter installed and the floor settled (the opening's
+-- reads). SWITCH_STOP and TRIGGER_DISABLED gaps end exactly. For the other causes the first call
+-- stores close_xid and answers EMISSION_GAP_DRAINING (committed); a later call sets to_at only once
+-- every transaction that held an id at the first call has ended, and only with the authority's
+-- assertion that every administrative session of the gap has ended.
+CREATE FUNCTION async_event_close_emission_gap(p_gap_id uuid, actor text, authority text, reason text,
+                                               assertion boolean DEFAULT false, command_id uuid DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE AS $$
+DECLARE b record; g async_emission_gap%ROWTYPE; k async_event_kind%ROWTYPE;
+BEGIN
+    PERFORM async_require_read_committed();
+    SELECT * INTO b FROM async_command_begin('CLOSE_EMISSION_GAP', command_id, actor, authority, reason,
+        jsonb_build_object('gap_id', p_gap_id, 'assertion', assertion));
+    IF b.stored IS NOT NULL THEN RETURN b.stored; END IF;
+    IF b.in_progress THEN
+        RETURN jsonb_build_object('outcome','REFUSED','code','ASYNC_ROUTE_REQUEST_IN_PROGRESS','retryable',true);
+    END IF;
+    SELECT * INTO g FROM async_emission_gap x WHERE x.gap_id = p_gap_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_GAP_UNKNOWN', false, NULL);
+    END IF;
+    IF g.to_at IS NOT NULL THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_GAP_ALREADY_CLOSED', false, NULL);
+    END IF;
+    SELECT * INTO k FROM async_event_kind WHERE event_kind = g.event_kind;
+    IF NOT k.emission_enabled THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_DISABLED', false, NULL);
+    END IF;
+    IF NOT async_event_emitter_installed(g.event_kind) THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_TRIGGER_DISABLED', false, NULL);
+    END IF;
+    IF k.emission_floor_xid IS NULL OR pg_snapshot_xmin(pg_current_snapshot()) < k.emission_floor_xid THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_FLOOR_NOT_SETTLED', true, NULL);
+    END IF;
+    IF g.cause IN ('SWITCH_STOP', 'TRIGGER_DISABLED') THEN
+        UPDATE async_emission_gap SET to_at = clock_timestamp() WHERE gap_id = p_gap_id;
+        RETURN async_command_finish(b.cmd, 'APPLIED', 'OK', false, jsonb_build_object('gap_id', p_gap_id));
+    END IF;
+    IF g.close_xid IS NULL THEN
+        UPDATE async_emission_gap SET close_xid = pg_current_xact_id() WHERE gap_id = p_gap_id;
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_GAP_DRAINING', true, NULL);
+    END IF;
+    IF pg_snapshot_xmin(pg_current_snapshot()) <= g.close_xid THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_GAP_DRAINING', true, NULL);
+    END IF;
+    IF NOT assertion THEN
+        RETURN async_command_finish(b.cmd, 'REFUSED', 'EMISSION_GAP_ASSERTION_REQUIRED', false, NULL);
+    END IF;
+    UPDATE async_emission_gap SET to_at = clock_timestamp() WHERE gap_id = p_gap_id;
+    RETURN async_command_finish(b.cmd, 'APPLIED', 'OK', false, jsonb_build_object('gap_id', p_gap_id));
+END $$;
+
 -- The work triggers are the last statements (5.6): one SHARE ROW EXCLUSIVE lock on work, held briefly.
 CREATE TRIGGER async_work_truncate_guard BEFORE TRUNCATE ON work
     FOR EACH STATEMENT EXECUTE FUNCTION async_work_truncate_guard();

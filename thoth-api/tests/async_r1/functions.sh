@@ -93,6 +93,20 @@ Q -c "select async_event_emission_switch(array['WORK_CHANGED'], false, 't','a','
 err m_reemit_refused_when_disabled "EMISSION_DISABLED" "select async_event_reemit_work(array['$w'::uuid])"
 Q -c "select async_event_emission_switch(array['WORK_CHANGED'], true, 't','a','start')" >/dev/null
 
+# CLOSE_EMISSION_GAP
+gid=$(Q -c "select gap_id from async_emission_gap limit 1")
+r=$(Q -c "select async_event_close_emission_gap('$gid','t','a','close')"); eq m_gap_close_refused_before_floor_settled "$(echo "$r" | jq -r .code)" EMISSION_FLOOR_NOT_SETTLED
+Q -c "select async_event_emission_arm(array['WORK_CHANGED'],'t','a','arm')" >/dev/null
+r=$(Q -c "select async_event_close_emission_gap('$gid','t','a','close')"); eq m_gap_close_draining_first "$(echo "$r" | jq -r .code)" EMISSION_GAP_DRAINING
+r=$(Q -c "select async_event_close_emission_gap('$gid','t','a','close')"); eq m_gap_close_needs_assertion "$(echo "$r" | jq -r .code)" EMISSION_GAP_ASSERTION_REQUIRED
+r=$(Q -c "select async_event_close_emission_gap('$gid','t','a','close', true)"); eq m_gap_close_applied "$(echo "$r" | jq -r .outcome)" APPLIED
+eq m_gap_to_at_set_close_xid_kept "$(Q -c "select to_at is not null and close_xid is not null from async_emission_gap where gap_id='$gid'")" t
+r=$(Q -c "select async_event_close_emission_gap('$gid','t','a','close', true)"); eq m_gap_close_twice_refused "$(echo "$r" | jq -r .code)" EMISSION_GAP_ALREADY_CLOSED
+Q -c "select async_event_record_emission_gap(array['WORK_CHANGED'],'TRIGGER_DISABLED', now(),'t','a','trg off')" >/dev/null
+gid2=$(Q -c "select gap_id from async_emission_gap where cause='TRIGGER_DISABLED'")
+r=$(Q -c "select async_event_close_emission_gap('$gid2','t','a','close')"); eq m_gap_close_trigger_disabled_exact "$(echo "$r" | jq -r .outcome)" APPLIED
+err m_gap_to_at_write_once "ASYNC_EMISSION_GAP_WRITE_ONCE" "update async_emission_gap set to_at = now() where gap_id='$gid'"
+
 # replica-role reset leaves seeds; plain truncate of seeds re-seeds when no data
 Q -c "begin; set local session_replication_role = replica; truncate async_event, async_event_inbox, async_event_kind, async_routing_state, async_route_command, async_emission_gap restart identity cascade; select async_routing_seed(); commit"
 eq m_new_image_reset_passes_after_an_emitting_test "$(Q -c "select count(*) from async_event_kind")|$(Q -c "select routing_generation from async_routing_state")" "2|0"

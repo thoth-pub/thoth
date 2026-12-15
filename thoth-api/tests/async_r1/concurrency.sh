@@ -73,7 +73,7 @@ t0=$(now); Q -c "insert into work(doi) values ('queued')"; el=$(echo "$(now) - $
 lt "$el" 2.5 && ok "m_stalled_key_holder_ended_within_bound: queued writer proceeded in ${el}s" || bad m_stalled_key_holder_ended_within_bound "queued writer waited $el"
 wait
 grep -qiE 'idle-in-transaction|terminating connection|timeout' /tmp/stall.out && ok "m_stalled_client_session_was_ended" || bad m_stalled_client_session_was_ended "$(cat /tmp/stall.out)"
-eq m_control_timeouts_never_zero_in_function "$(psql "$PGURL" -X -q -At -c "begin; select async_event_emission_arm(array['WORK_CHANGED'],'t','a','arm') is not null; select current_setting('statement_timeout')||current_setting('tcp_user_timeout')||current_setting('transaction_timeout'); rollback" | tail -1)" "1s1s5s"
+eq m_control_timeouts_never_zero_in_function "$(psql "$PGURL" -X -q -At -c "begin; select async_event_emission_arm(array['WORK_CHANGED'],'t','a','arm') is not null; select current_setting('statement_timeout')||current_setting('tcp_user_timeout')||current_setting('transaction_timeout'); rollback" | tail -1)" "1s10005s"
 eq m_transaction_timeout_zero_before_the_member_set "$(Q -c "show transaction_timeout")" 0
 
 # C7 break-glass: disable the work trigger
