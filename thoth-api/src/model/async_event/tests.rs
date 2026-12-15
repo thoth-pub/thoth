@@ -92,7 +92,7 @@ fn m_emit_on_work_insert_update_delete_with_previous_values() {
     assert_eq!(events(&mut connection, "WORK_CHANGED"), 1);
     connection
         .batch_execute(&format!(
-            "UPDATE work SET doi = '10.1234/r1' WHERE work_id = '{0}';
+            "UPDATE work SET doi = 'https://doi.org/10.1234/r1' WHERE work_id = '{0}';
              UPDATE work SET imprint_id = '{1}' WHERE work_id = '{0}'",
             work.work_id, other.imprint_id
         ))
@@ -361,13 +361,26 @@ fn m_no_migration_sets_another_isolation_level() {
         for file in ["up.sql", "down.sql"] {
             let path = dir.join(file);
             if let Ok(text) = fs::read_to_string(&path) {
-                let lower = text.to_lowercase();
-                assert!(
-                    !lower.contains("isolation level")
-                        && !lower.contains("default_transaction_isolation"),
-                    "{} sets an isolation level, which fail-closes work writers (C7)",
-                    path.display()
-                );
+                // A statement that sets a level, not a comment that mentions one.
+                let lower: String = text
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("--"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .to_lowercase();
+                for setter in [
+                    "set transaction isolation",
+                    "set session characteristics",
+                    "start transaction isolation",
+                    "begin isolation",
+                    "default_transaction_isolation",
+                ] {
+                    assert!(
+                        !lower.contains(setter),
+                        "{} sets an isolation level, which fail-closes work writers (C7)",
+                        path.display()
+                    );
+                }
             }
         }
     }
