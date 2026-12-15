@@ -9,6 +9,7 @@ use thoth::{
         model::{
             metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
             metric_widget::MetricWidgetSwitch,
+            metric_widget_citations::MetricWidgetCitationsSwitch,
         },
     },
     api_server,
@@ -36,6 +37,7 @@ lazy_static! {
                 .arg(arguments::metric_widget())
                 .arg(arguments::metric_month_serving())
                 .arg(arguments::metric_citations_serving())
+                .arg(arguments::metric_widget_citations())
                 .arg(arguments::identity_mode())
                 .arg(arguments::identity_project_id())
                 .arg(arguments::identity_service_key())
@@ -146,6 +148,20 @@ pub(crate) fn metric_citations_serving(
         .map_err(ThothError::InternalError)
 }
 
+/// Resolve the public widget citations switch from parsed arguments
+/// (`WIDGET-CITATIONS-01`). Defaults to `OFF`. Both `start graphql-api` and
+/// `init` register [`arguments::metric_widget_citations`].
+pub(crate) fn metric_widget_citations(
+    arguments: &ArgMatches,
+) -> ThothResult<MetricWidgetCitationsSwitch> {
+    arguments
+        .get_one::<String>("metric-widget-citations")
+        .map(String::as_str)
+        .unwrap_or("OFF")
+        .parse::<MetricWidgetCitationsSwitch>()
+        .map_err(ThothError::InternalError)
+}
+
 /// Resolve the identity runtime from parsed arguments (`IDENTITY-02`): the
 /// mode, the package rule and, only when the mode is `READ` and the project
 /// ID and key are set, the ZITADEL directory. A malformed value stops the
@@ -195,6 +211,7 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
     let metric_widget = metric_widget(arguments)?;
     let metric_month_serving = metric_month_serving(arguments)?;
     let metric_citations_serving = metric_citations_serving(arguments)?;
+    let metric_widget_citations = metric_widget_citations(arguments)?;
     let identity = identity_runtime(arguments, &zitadel_url)?;
     let ingest_pool_size = *arguments.get_one::<u32>("ingest-pool-size").unwrap();
 
@@ -211,6 +228,7 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
         metric_widget,
         metric_month_serving,
         metric_citations_serving,
+        metric_widget_citations,
         identity,
         ingest_pool_size,
         arguments

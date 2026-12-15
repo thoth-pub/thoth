@@ -40,6 +40,7 @@ lazy_static! {
         .arg(arguments::metric_month_serving())
         // And again for `metric-citations-serving` (`CITATIONS-01`).
         .arg(arguments::metric_citations_serving())
+        .arg(arguments::metric_widget_citations())
         // And again for the identity settings (`IDENTITY-02`).
         .arg(arguments::identity_mode())
         .arg(arguments::identity_project_id())

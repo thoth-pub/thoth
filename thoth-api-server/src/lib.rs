@@ -23,7 +23,7 @@ use thoth_api::{
     identity::IdentityRuntime,
     model::{
         metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
-        metric_widget::MetricWidgetSwitch,
+        metric_widget::MetricWidgetSwitch, metric_widget_citations::MetricWidgetCitationsSwitch,
     },
     storage::{create_cloudfront_client, create_s3_client, CloudFrontClient, S3Client},
 };
@@ -106,6 +106,7 @@ async fn graphql(
     metric_widget: Data<MetricWidgetSwitch>,
     metric_month_serving: Data<MetricMonthServing>,
     metric_citations_serving: Data<MetricCitationsServing>,
+    metric_widget_citations: Data<MetricWidgetCitationsSwitch>,
     identity: Data<IdentityRuntime>,
     ingest_pool: Data<IngestPool>,
     user: Option<IntrospectedUser>,
@@ -122,6 +123,9 @@ async fn graphql(
     // Whether `metricCitations` serves links (`CITATIONS-01`), read once at
     // start like the month switch.
     let metric_citations_serving = *metric_citations_serving.into_inner().as_ref();
+    // Whether `metricWidgetCitations` serves (`WIDGET-CITATIONS-01`), read once
+    // at start.
+    let metric_widget_citations = *metric_widget_citations.into_inner().as_ref();
 
     // Both paths produce ONE `GraphQLResponse`, which then flows through the
     // single existing status branch below. A guard rejection is an ordinary
@@ -153,6 +157,7 @@ async fn graphql(
             .with_metric_widget(metric_widget)
             .with_metric_month_serving(metric_month_serving)
             .with_metric_citations_serving(metric_citations_serving)
+            .with_metric_widget_citations(metric_widget_citations)
             .with_identity(identity.get_ref().clone())
             .with_ingest_pool(Arc::clone(&ingest_pool.0));
             data.execute(&st, &ctx).await
@@ -182,6 +187,7 @@ pub async fn start_server(
     metric_widget: MetricWidgetSwitch,
     metric_month_serving: MetricMonthServing,
     metric_citations_serving: MetricCitationsServing,
+    metric_widget_citations: MetricWidgetCitationsSwitch,
     identity: IdentityRuntime,
     ingest_pool_size: u32,
     aws_access_key_id: String,
@@ -233,6 +239,7 @@ pub async fn start_server(
             .app_data(Data::new(metric_widget))
             .app_data(Data::new(metric_month_serving))
             .app_data(Data::new(metric_citations_serving))
+            .app_data(Data::new(metric_widget_citations))
             .app_data(Data::new(identity.clone()))
             .service(index)
             .service(graphql_index)
@@ -317,6 +324,7 @@ mod tests {
                 // `CITATIONS-01`: the citations serving switch, at its
                 // default `OFF`.
                 .app_data(Data::new(MetricCitationsServing::default()))
+                .app_data(Data::new(MetricWidgetCitationsSwitch::default()))
                 // `IDENTITY-02`: identity administration, at its default `OFF`.
                 .app_data(Data::new(IdentityRuntime::default()))
                 .service(graphql),

@@ -139,6 +139,24 @@ pub fn metric_citations_serving() -> Arg {
         .num_args(1)
 }
 
+/// The public widget citations switch (ADR-0021, `WIDGET-CITATIONS-01`), read
+/// once at process start.
+///
+/// ```text
+/// OFF  metricWidgetCitations is refused as METRIC_WIDGET_UNAVAILABLE (the default)
+/// ON   metricWidgetCitations serves, while THOTH_METRIC_WIDGET is also ON
+/// ```
+pub fn metric_widget_citations() -> Arg {
+    Arg::new("metric-widget-citations")
+        .long("metric-widget-citations")
+        .value_name("THOTH_METRIC_WIDGET_CITATIONS")
+        .env("THOTH_METRIC_WIDGET_CITATIONS")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Public widget citations read (metricWidgetCitations): OFF or ON")
+        .num_args(1)
+}
+
 /// The identity administration mode (ADR-0018 section 4.9, `IDENTITY-02`),
 /// read once at process start.
 ///
