@@ -1440,6 +1440,22 @@ fn the_repair_rebuilds_every_work_of_the_publisher_in_chunks_and_only_for_a_supe
 // T3: the migration
 // ---------------------------------------------------------------------------
 
+/// Names of the objects the Release R R1 migration adds (a later migration's schema).
+const RELEASE_R_R1_OBJECTS: &[&str] = &[
+    "async_event",
+    "async_routing",
+    "async_route_command",
+    "async_emission_gap",
+    "async_work_",
+    "async_truncate_guard",
+    "async_seed_after_truncate",
+    "async_command_",
+    "async_take_kind_keys",
+    "async_control_timeouts",
+    "async_require_",
+    "async_open_epoch_consumes",
+];
+
 fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {
     [
         "SELECT 'relation ' || relname || ' ' || relkind::text AS line FROM pg_class WHERE relnamespace = 'public'::regnamespace",
@@ -1465,6 +1481,8 @@ fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {
             // legacy-job-audit: allow-begin
             && !line.contains("distribution_job")
             // legacy-job-audit: allow-end
+            // Release R slice R1 (events and emission) is a later migration's too.
+            && !RELEASE_R_R1_OBJECTS.iter().any(|name| line.contains(name))
     })
     .collect()
 }
