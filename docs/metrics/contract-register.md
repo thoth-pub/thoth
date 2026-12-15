@@ -3795,7 +3795,7 @@ Scope boundaries a consumer must not infer:
 
 ### 4.5 Public widget citations read (`WIDGET-CITATIONS-01`, proposed)
 
-Under [`ADR-0020`](../engineering/decisions/ADR-0020-public-widget-citations.md) (`PROPOSED`) and issue #1158 (spec R2), a second public read, `metricWidgetCitations`, is planned beside `metricWidget`. It is not implemented, and nothing is served. The contract is the GraphQL block in the issue's spec R2; it is copied here when stage T1 lands.
+Under [`ADR-0021`](../engineering/decisions/ADR-0021-public-widget-citations.md) (`PROPOSED`) and issue #1158 (spec R2), a second public read, `metricWidgetCitations`, is planned beside `metricWidget`. It is not implemented, and nothing is served. The contract is the GraphQL block in the issue's spec R2; it is copied here when stage T1 lands.
 
 | `THOTH_METRIC_WIDGET` | `THOTH_METRIC_WIDGET_CITATIONS` | `THOTH_METRIC_CITATIONS_SERVING` | `metricWidget` | `metricWidgetCitations` | `metricCitations`, `metricCitedWorks` (role required) |
 |---|---|---|---|---|---|
