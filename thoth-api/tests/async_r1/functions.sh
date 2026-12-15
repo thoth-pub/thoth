@@ -51,7 +51,7 @@ err m_work_writer_serializable_fails_on "ASYNC_ROUTE_ISOLATION" "begin isolation
 # truncate guards
 err m_truncate_work_refused_while_enabled "ASYNC_TRUNCATE_WORK_REFUSED" "truncate work cascade"
 err m_truncate_event_refused_with_events "ASYNC_TRUNCATE_REFUSED" "truncate async_event cascade"
-err m_truncate_raises_outside_read_committed "ASYNC_ROUTE_ISOLATION" "begin isolation level repeatable read; truncate async_event_command; rollback" 
+err m_truncate_raises_outside_read_committed "ASYNC_ROUTE_ISOLATION" "begin isolation level repeatable read; truncate async_route_command; rollback" 
 err m_event_immutable "ASYNC_EVENT_IMMUTABLE" "update async_event set payload_version=2"
 err m_inbox_delete_refused "ASYNC_INBOX_DELETE_REFUSED" "delete from async_event_inbox"
 err m_kind_delete_refused "ASYNC_EVENT_KIND_DELETE_REFUSED" "delete from async_event_kind"
@@ -72,7 +72,7 @@ r2=$(Q -c "select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r','$c
 err m_command_outcome_write_once "ASYNC_COMMAND_APPEND_ONLY" "update async_route_command set outcome='REFUSED' where command_id='$cid'"
 
 # timeouts hold after the call (set inside the function, not restored)
-eq m_control_timeouts_outlive_the_call "$(psql "$PGURL" -X -q -At -c "begin; select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r') >'' ; select current_setting('idle_in_transaction_session_timeout')||current_setting('transaction_timeout'); rollback" | tail -1)" "1s5s"
+eq m_control_timeouts_outlive_the_call "$(psql "$PGURL" -X -q -At -c "begin; select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r') is not null; select current_setting('idle_in_transaction_session_timeout')||current_setting('transaction_timeout'); rollback" | tail -1)" "1s5s"
 
 # stop is a clean cut; stop refuses nothing without epochs; start clears the floor
 r=$(Q -c "select async_event_emission_switch(array['WORK_CHANGED'], false, 't','a','stop')"); eq m_switch_stop_applied "$(echo "$r" | jq -r .outcome)" APPLIED
