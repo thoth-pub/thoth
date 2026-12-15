@@ -459,7 +459,9 @@ const EMPTY_TABLES: &str = "DO $$ \
         FROM pg_tables \
         WHERE schemaname = 'public' AND tablename <> '__diesel_schema_migrations'; \
         IF tbls IS NOT NULL THEN \
+            SET LOCAL session_replication_role = replica; \
             EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE'; \
+            IF to_regproc('async_routing_seed') IS NOT NULL THEN PERFORM async_routing_seed(); END IF; \
         END IF; \
     END $$;";
 
