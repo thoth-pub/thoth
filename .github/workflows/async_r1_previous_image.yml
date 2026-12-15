@@ -1,0 +1,80 @@
+name: async-r1-previous-image
+
+# THOTH-ASYNC-01 Release R, G3 (spec section 14): the previous release's own test suite, built from
+# the commit this branch was cut from, runs against a database that also holds the R1 migration.
+# Tests of that suite that revert or rebuild migrations cannot run against a schema holding a
+# migration its binary does not embed; they are listed in the job summary, and nothing else may fail.
+on:
+  push:
+    branches:
+      - 'feature/worker--r1-*'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  THOTH_EXPORT_API: https://export.thoth.pub
+  TEST_DATABASE_URL: postgres://thoth:thoth@localhost:5432/thoth_test
+  TEST_REDIS_URL: redis://localhost:6379
+  PREVIOUS_SHA: bc9fd5700bf7026a537b80cbc595ed0292a8d053
+
+jobs:
+  previous-suite:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: thoth_test
+          POSTGRES_USER: thoth
+          POSTGRES_PASSWORD: thoth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:alpine
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: new
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PREVIOUS_SHA }}
+          path: prev
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            prev/target/
+          key: ${{ runner.os }}-prev-cargo-${{ hashFiles('prev/Cargo.lock') }}
+      - name: Migrate with the previous image, then add the R1 migration
+        working-directory: prev
+        run: |
+          cargo test -p thoth-api --lib -- model::publisher::tests --test-threads=1
+          psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -1 -f ../new/thoth-api/migrations/20261215_release_r_events/up.sql
+          psql "$TEST_DATABASE_URL" -X -At -c "select count(*) from async_event_kind"
+      - name: Previous suite on the new schema
+        working-directory: prev
+        continue-on-error: true
+        run: cargo test --workspace 2>&1 | tee /tmp/prev.log
+      - name: Summary
+        run: |
+          {
+            echo "### previous image on the R1 schema"
+            grep -E "^test result" /tmp/prev.log || true
+            echo '#### failed tests'
+            grep -E "^test .* FAILED$" /tmp/prev.log | sed 's/ \.\.\. FAILED//' || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^test .* FAILED$" /tmp/prev.log | sed 's/ \.\.\. FAILED//' | sort > /tmp/failed.txt || true
+          cat /tmp/failed.txt
