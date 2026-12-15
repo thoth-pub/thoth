@@ -51,7 +51,7 @@ err m_work_writer_serializable_fails_on "ASYNC_ROUTE_ISOLATION" "begin isolation
 # truncate guards
 err m_truncate_work_refused_while_enabled "ASYNC_TRUNCATE_WORK_REFUSED" "truncate work cascade"
 err m_truncate_event_refused_with_events "ASYNC_TRUNCATE_REFUSED" "truncate async_event cascade"
-err m_truncate_raises_outside_read_committed "ASYNC_ROUTE_ISOLATION" "begin isolation level repeatable read; truncate async_route_command; rollback" 
+err m_truncate_raises_outside_read_committed "ASYNC_ROUTE_ISOLATION" "begin isolation level repeatable read; truncate async_route_command, async_emission_gap; rollback" 
 err m_event_immutable "ASYNC_EVENT_IMMUTABLE" "update async_event set payload_version=2"
 err m_inbox_delete_refused "ASYNC_INBOX_DELETE_REFUSED" "delete from async_event_inbox"
 err m_kind_delete_refused "ASYNC_EVENT_KIND_DELETE_REFUSED" "delete from async_event_kind"
