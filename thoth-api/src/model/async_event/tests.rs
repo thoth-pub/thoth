@@ -472,21 +472,19 @@ mod commands {
         // The refusal while the arm floor is unsettled is retryable by design.
         let mut closed = None;
         for _ in 0..40 {
-            match close_gap(
+            let attempt = close_gap(
                 &pool,
                 &audit(Uuid::new_v4(), "cto", "close"),
                 gap.parse().unwrap(),
                 false,
-            ) {
-                Ok(done) => {
-                    closed = Some(done);
-                    break;
-                }
-                Err(error) if format!("{error:?}").contains("EMISSION_FLOOR_NOT_SETTLED") => {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                }
-                Err(error) => panic!("close: {error:?}"),
+            )
+            .expect("close");
+            if attempt.code.as_deref() == Some("EMISSION_FLOOR_NOT_SETTLED") {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                continue;
             }
+            closed = Some(attempt);
+            break;
         }
         let closed = closed.expect("the floor settles");
         assert_eq!(closed.outcome, "APPLIED", "{closed:?}");
