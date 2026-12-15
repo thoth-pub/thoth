@@ -79,11 +79,11 @@ const TOO_MANY_SOURCES: &str = "sourceCodes must contain at most 10 source codes
 const BAD_SOURCE_CODE: &str =
     "sourceCodes must contain non-blank codes of at most 200 characters, without duplicates.";
 const UNKNOWN_SOURCE: &str = "sourceCodes contains an unknown source code.";
-const ONE_SOURCE: &str =
+pub(crate) const ONE_SOURCE: &str =
     "More than one citation source holds data, so sourceCodes must name exactly one.";
 const DATE_ORDER: &str = "citingFrom must not be after citingTo.";
 const BAD_PAGE_SIZE: &str = "first must be between 1 and 100.";
-const BAD_CURSOR: &str = "after is not a valid cursor for this request.";
+pub(crate) const BAD_CURSOR: &str = "after is not a valid cursor for this request.";
 
 /// The request of `metricCitations`.
 #[derive(juniper::GraphQLInputObject, Debug, Clone, PartialEq, Eq)]
@@ -675,11 +675,24 @@ fn scope(
     }
 
     // 3. Sources.
+    resolve_citing_sources(connection, &request.sources, deadline)
+}
+
+/// The sources the read is limited to: the listed codes (all must exist), or
+/// every source when none is listed, narrowed to the sources that hold data.
+/// More than one citing source in scope is refused, because counts are never
+/// summed across sources. Shared by `metricCitations` and the public widget
+/// read.
+fn resolve_citing_sources(
+    connection: &mut diesel::PgConnection,
+    wanted: &[String],
+    deadline: &ReadDeadline,
+) -> Result<Vec<Uuid>, MetricReadError> {
     deadline.check()?;
     let sources: Vec<SourceRow> = sql_query(SOURCES_SQL)
-        .bind::<Array<Text>, _>(&request.sources)
+        .bind::<Array<Text>, _>(wanted)
         .load(connection)?;
-    if !request.sources.is_empty() && sources.len() != request.sources.len() {
+    if !wanted.is_empty() && sources.len() != wanted.len() {
         return Err(MetricReadError::QueryInvalid(UNKNOWN_SOURCE));
     }
     let citing_sources: Vec<Uuid> = sources
@@ -955,6 +968,128 @@ fn evaluate_works(
                 citation_count: i32::try_from(row.n).unwrap_or(i32::MAX),
             })
             .collect(),
+        page_info: MetricCitationsPageInfo {
+            has_next_page,
+            end_cursor,
+        },
+    })
+}
+
+/// The cursor tag of the public widget read: a cursor of `metricCitations`
+/// never fits it, and the other way round.
+const WIDGET_CURSOR_TAG: &str = "metric-widget-citations-cursor-v1";
+
+/// What the public widget read gets back (`WIDGET-CITATIONS-01`).
+pub(crate) struct WidgetCitationsRead {
+    /// The aggregates; only on a first page (no cursor), `None` on later ones.
+    pub(crate) summary: Option<WidgetCitationsSummary>,
+    pub(crate) links: Vec<MetricCitationLink>,
+    pub(crate) page_info: MetricCitationsPageInfo,
+}
+
+pub(crate) struct WidgetCitationsSummary {
+    pub(crate) link_count: i32,
+    pub(crate) last_refreshed_at: Option<Timestamp>,
+    pub(crate) by_citing_year: Vec<MetricCitationYearCount>,
+}
+
+/// One page of the links of `works`, all owned by `publisher`, for the public
+/// widget read. The caller has resolved the work, checked the capability and
+/// the scope, and run the prelude inside a read-only transaction. `works` is
+/// never empty (an empty list would mean every work of the publisher). The
+/// source rule is the one of `metricCitations`: counts are never summed across
+/// sources. A first page (`after` is `None`) carries the aggregates; later
+/// pages run the list statement alone.
+pub(crate) fn read_widget_page(
+    connection: &mut diesel::PgConnection,
+    publisher: Uuid,
+    works: &[Uuid],
+    first: i32,
+    after: Option<&str>,
+    deadline: &ReadDeadline,
+) -> Result<WidgetCitationsRead, MetricReadError> {
+    if works.is_empty() {
+        return Err(MetricReadError::Unavailable);
+    }
+    let mut request = Validated {
+        publishers: vec![publisher],
+        works: works.to_vec(),
+        from: None,
+        to: None,
+        sources: Vec::new(),
+        first,
+        cursor: None,
+    };
+    request.works.sort();
+    request.works.dedup();
+    let hash = filter_hash_tagged(&request, WIDGET_CURSOR_TAG);
+    if let Some(after) = after {
+        request.cursor = Some(decode_cursor(after, &hash)?);
+    }
+    let citing_sources = resolve_citing_sources(connection, &request.sources, deadline)?;
+
+    let count = |value: i64| i32::try_from(value).unwrap_or(i32::MAX);
+    let summary = if request.cursor.is_none() {
+        deadline.check()?;
+        let summary: SummaryRow = sql_query(summary_sql())
+            .bind::<Array<SqlUuid>, _>(&request.publishers)
+            .bind::<Array<SqlUuid>, _>(&request.works)
+            .bind::<Nullable<Date>, _>(request.from)
+            .bind::<Nullable<Date>, _>(request.to)
+            .bind::<Array<SqlUuid>, _>(&citing_sources)
+            .get_result(connection)?;
+        deadline.check()?;
+        let years: Vec<YearRow> = sql_query(years_sql())
+            .bind::<Array<SqlUuid>, _>(&request.publishers)
+            .bind::<Array<SqlUuid>, _>(&request.works)
+            .bind::<Nullable<Date>, _>(request.from)
+            .bind::<Nullable<Date>, _>(request.to)
+            .bind::<Array<SqlUuid>, _>(&citing_sources)
+            .load(connection)?;
+        Some(WidgetCitationsSummary {
+            link_count: count(summary.link_count),
+            last_refreshed_at: summary.last_refreshed,
+            by_citing_year: years
+                .into_iter()
+                .map(|row| MetricCitationYearCount {
+                    year: row.year,
+                    count: count(row.n),
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
+
+    deadline.check()?;
+    let mut page: Vec<LinkRow> = sql_query(page_sql())
+        .bind::<Array<SqlUuid>, _>(&request.publishers)
+        .bind::<Array<SqlUuid>, _>(&request.works)
+        .bind::<Nullable<Date>, _>(request.from)
+        .bind::<Nullable<Date>, _>(request.to)
+        .bind::<Array<SqlUuid>, _>(&citing_sources)
+        .bind::<Nullable<Date>, _>(request.cursor.as_ref().map(|c| c.sort_date))
+        .bind::<Nullable<SqlUuid>, _>(request.cursor.as_ref().map(|c| c.link_id))
+        .bind::<Integer, _>(request.first + 1)
+        .load(connection)?;
+    let has_next_page = page.len() > request.first as usize;
+    page.truncate(request.first as usize);
+    let end_cursor = if has_next_page {
+        page.last().map(|row| {
+            encode_cursor(
+                &hash,
+                &Cursor {
+                    sort_date: row.citing_sort_date,
+                    link_id: row.link_id,
+                },
+            )
+        })
+    } else {
+        None
+    };
+    Ok(WidgetCitationsRead {
+        summary,
+        links: page.into_iter().map(link_from_row).collect(),
         page_info: MetricCitationsPageInfo {
             has_next_page,
             end_cursor,

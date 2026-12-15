@@ -1567,3 +1567,76 @@ mod identity_settings_control {
         }
     }
 }
+
+/// Control evidence for `THOTH_METRIC_WIDGET_CITATIONS` (`WIDGET-CITATIONS-01`):
+/// both production command paths register it, `OFF` is the default and an
+/// invalid value fails parsing instead of being coerced.
+#[cfg(test)]
+mod metric_widget_citations_control {
+    use super::*;
+    use clap::ArgMatches;
+    use std::env::{remove_var, set_var, var_os};
+    use thoth::api::model::metric_widget_citations::MetricWidgetCitationsSwitch;
+
+    const SWITCH_ENV: &str = "THOTH_METRIC_WIDGET_CITATIONS";
+
+    fn parse(path: &[&str], extra: &[&str]) -> Result<ArgMatches, clap::Error> {
+        let mut argv = vec!["thoth"];
+        argv.extend_from_slice(path);
+        argv.extend_from_slice(extra);
+        let mut matches = THOTH.clone().try_get_matches_from(argv)?;
+        for name in path {
+            matches = matches
+                .remove_subcommand()
+                .filter(|(found, _)| found == name)
+                .map(|(_, sub)| sub)
+                .expect("sub-matches");
+        }
+        Ok(matches)
+    }
+
+    fn resolve(path: &[&str], extra: &[&str]) -> MetricWidgetCitationsSwitch {
+        commands::start::metric_widget_citations(&parse(path, extra).expect("should parse"))
+            .expect("setting should resolve")
+    }
+
+    #[test]
+    fn unset_yields_off_and_on_yields_on_on_both_production_paths() {
+        let _lock = super::test_env_lock::hold();
+        let previous = var_os(SWITCH_ENV);
+        remove_var(SWITCH_ENV);
+        for path in [&["init"][..], &["start", "graphql-api"][..]] {
+            assert_eq!(resolve(path, &[]), MetricWidgetCitationsSwitch::Off);
+            assert_eq!(
+                resolve(path, &["--metric-widget-citations", "ON"]),
+                MetricWidgetCitationsSwitch::On
+            );
+            let error = parse(path, &["--metric-widget-citations", "MAYBE"])
+                .expect_err("an invalid value must fail parsing");
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        }
+        if let Some(previous) = previous {
+            set_var(SWITCH_ENV, previous);
+        }
+    }
+
+    #[test]
+    fn both_paths_bind_the_documented_variable_and_the_off_default() {
+        let _lock = super::test_env_lock::hold();
+        let graphql_api = commands::start::COMMAND
+            .get_subcommands()
+            .find(|command| command.get_name() == "graphql-api")
+            .expect("start must declare graphql-api");
+        for command in [&*commands::INIT, graphql_api] {
+            let argument = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == "metric-widget-citations")
+                .expect("metric-widget-citations must be registered");
+            assert_eq!(
+                argument.get_env().and_then(|env| env.to_str()),
+                Some(SWITCH_ENV)
+            );
+            assert_eq!(argument.get_default_values(), ["OFF"]);
+        }
+    }
+}
