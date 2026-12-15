@@ -372,3 +372,165 @@ fn m_no_migration_sets_another_isolation_level() {
         }
     }
 }
+
+mod commands {
+    use super::*;
+    use crate::model::async_event::commands::{
+        close_gap, emission_state, record_gap, reemit_work, switch_emission,
+    };
+    use crate::model::Uuid;
+
+    const KINDS: [&str; 2] = ["WORK_CHANGED", "WORK_DELETED"];
+
+    fn kinds() -> Vec<String> {
+        KINDS.iter().map(|kind| kind.to_string()).collect()
+    }
+
+    #[test]
+    fn m_switch_command_starts_arms_and_is_idempotent() {
+        let (_guard, pool) = setup_test_db();
+        let request = Uuid::new_v4();
+        let started = switch_emission(
+            &pool,
+            request,
+            "staff",
+            "cto",
+            "start",
+            &kinds(),
+            true,
+            None,
+        )
+        .expect("the command runs");
+        assert_eq!(started.outcome, "APPLIED", "{started:?}");
+        let state = emission_state(&pool).expect("the state");
+        assert!(state
+            .iter()
+            .all(|kind| kind.emission_enabled && kind.floor_set && kind.emitter_installed));
+        let again = switch_emission(
+            &pool,
+            request,
+            "staff",
+            "cto",
+            "start",
+            &kinds(),
+            true,
+            None,
+        )
+        .expect("the retry runs");
+        assert_eq!(again, started, "the stored outcome is returned");
+        let conflict = switch_emission(
+            &pool,
+            request,
+            "staff",
+            "cto",
+            "start",
+            &kinds(),
+            false,
+            None,
+        )
+        .expect("the conflicting retry runs");
+        assert_eq!(
+            conflict.code.as_deref(),
+            Some("ASYNC_ROUTE_REQUEST_CONFLICT")
+        );
+        let stopped = switch_emission(
+            &pool,
+            Uuid::new_v4(),
+            "staff",
+            "cto",
+            "stop",
+            &kinds(),
+            false,
+            None,
+        )
+        .expect("the stop runs");
+        assert_eq!(stopped.outcome, "APPLIED");
+        let blank = switch_emission(
+            &pool,
+            Uuid::new_v4(),
+            "staff",
+            " ",
+            "stop",
+            &kinds(),
+            false,
+            None,
+        )
+        .expect("a blank authority is refused, not raised");
+        assert_eq!(blank.code.as_deref(), Some("ASYNC_ROUTE_REASON_INVALID"));
+    }
+
+    #[test]
+    fn m_gap_and_reemit_commands_write_audit_rows() {
+        let (_guard, pool) = setup_test_db();
+        let mut connection = connect();
+        let publisher = create_publisher(&pool);
+        let imprint = create_imprint(&pool, &publisher);
+        let work = create_work(&pool, &imprint);
+        let start = switch_emission(
+            &pool,
+            Uuid::new_v4(),
+            "staff",
+            "cto",
+            "start",
+            &kinds(),
+            true,
+            None,
+        )
+        .expect("start");
+        assert_eq!(start.outcome, "APPLIED");
+        let recorded = record_gap(
+            &pool,
+            Uuid::new_v4(),
+            "staff",
+            "cto",
+            "replica write",
+            &["WORK_CHANGED".to_string()],
+            "TRIGGER_DISABLED",
+            "2026-12-15T00:00:00Z",
+        )
+        .expect("record");
+        assert_eq!(recorded.outcome, "APPLIED", "{recorded:?}");
+        let gap = lines(
+            &mut connection,
+            "SELECT gap_id::text AS line FROM async_emission_gap",
+        )
+        .pop()
+        .expect("a gap");
+        let closed = close_gap(
+            &pool,
+            Uuid::new_v4(),
+            "staff",
+            "cto",
+            "close",
+            gap.parse().unwrap(),
+            false,
+        )
+        .expect("close");
+        assert_eq!(closed.outcome, "APPLIED", "{closed:?}");
+        let reemitted = reemit_work(
+            &pool,
+            Uuid::new_v4(),
+            "staff",
+            "cto",
+            "cover",
+            &[work.work_id],
+        )
+        .expect("reemit");
+        assert_eq!(reemitted.outcome, "APPLIED", "{reemitted:?}");
+        assert_eq!(
+            count(
+                &mut connection,
+                "SELECT count(*) AS n FROM async_event WHERE (payload->>'reemitted') = 'true'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &mut connection,
+                "SELECT count(*) AS n FROM async_route_command WHERE outcome = 'APPLIED'"
+            ),
+            5,
+            "switch, arm, record, close and re-emit each left a decided command row"
+        );
+    }
+}

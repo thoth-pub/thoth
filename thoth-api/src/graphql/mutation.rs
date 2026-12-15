@@ -2,6 +2,10 @@ use crate::model::Date;
 use crate::model::Uuid;
 use juniper::{FieldError, FieldResult};
 
+use crate::graphql::types::async_event::{
+    AsyncEmissionCommandResult, CloseAsyncEmissionGapInput, RecordAsyncEmissionGapInput,
+    ReemitAsyncWorkEventsInput, SwitchAsyncEmissionInput,
+};
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimField, AsyncJobClaimInput, AsyncJobClaimResult, AsyncJobCommandInput,
     AsyncJobCommandResult, AsyncJobLeaseRenewal, ClaimAsyncJobsInput, CompleteAsyncJobInput,
@@ -2310,6 +2314,120 @@ impl MutationRoot {
     // only. Every engine call runs in its own engine-owned READ COMMITTED
     // transaction with the registry the `Context` carries.
     // ----------------------------------------------------------------------
+
+    // ----------------------------------------------------------------------
+    // Release R emission commands (R1, thoth#1141 section 12). Superuser only; each command row is
+    // committed before its SQL function runs as one autocommit statement.
+    // ----------------------------------------------------------------------
+
+    #[graphql(
+        description = "Switch emission of event kinds on or off (Release R). Superuser only. A start is followed by the arm, so the first epoch can open only once the floor settles"
+    )]
+    fn async_switch_emission(
+        context: &Context,
+        #[graphql(description = "The kinds, direction, authority and reason")]
+        input: SwitchAsyncEmissionInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        crate::model::async_event::commands::switch_emission(
+            &context.db,
+            input.request_id,
+            actor,
+            &input.authority,
+            &input.reason,
+            &input.kinds,
+            input.enabled,
+            input.gap_authority.as_deref(),
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Record a period in which writes may have committed without events (Release R). Superuser only"
+    )]
+    fn async_record_emission_gap(
+        context: &Context,
+        #[graphql(description = "The kinds, cause, start, authority and reason")]
+        input: RecordAsyncEmissionGapInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        crate::model::async_event::commands::record_gap(
+            &context.db,
+            input.request_id,
+            actor,
+            &input.authority,
+            &input.reason,
+            &input.kinds,
+            &input.cause,
+            &input.from_at,
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Close a recorded emission gap (Release R). Superuser only. Gaps other than SWITCH_STOP and TRIGGER_DISABLED take two calls"
+    )]
+    fn async_close_emission_gap(
+        context: &Context,
+        #[graphql(description = "The gap, the assertion, authority and reason")]
+        input: CloseAsyncEmissionGapInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        crate::model::async_event::commands::close_gap(
+            &context.db,
+            input.request_id,
+            actor,
+            &input.authority,
+            &input.reason,
+            input.gap_id,
+            input.assertion,
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Re-emit WORK_CHANGED for up to 1000 works (Release R). Superuser only"
+    )]
+    fn async_reemit_work_events(
+        context: &Context,
+        #[graphql(description = "The works, authority and reason")]
+        input: ReemitAsyncWorkEventsInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        crate::model::async_event::commands::reemit_work(
+            &context.db,
+            input.request_id,
+            actor,
+            &input.authority,
+            &input.reason,
+            &input.work_ids,
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
 
     #[graphql(
         description = "Claim ready async jobs of the requested kinds and payload versions. Requires the DISSEMINATION_WORKER role, and every requested kind this server knows must be one that role executes, or nothing is claimed. A request claims at most once: a later claim field with the same field name and arguments returns the same result, and any other is refused with ASYNC_JOB_DUPLICATE_CLAIM, so send a claim as the only field of its request"

@@ -215,8 +215,25 @@ pub const OMITTED_REQUEST_BODY: &str = "[async job operation body omitted]";
 /// text contains the marker, so a malformed body around a live claim token is
 /// not logged either. Every other body is logged exactly as before.
 pub fn access_log_omits_body(body: &[u8]) -> bool {
+    let named = |text: &str| {
+        text.contains(ASYNC_JOB_FIELD_MARKER)
+            || ASYNC_EMISSION_FIELD_MARKERS
+                .iter()
+                .any(|marker| text.contains(marker))
+    };
     match serde_json::from_slice::<GraphQLRequest>(body) {
-        Ok(request) => request.query.contains(ASYNC_JOB_FIELD_MARKER),
-        Err(_) => String::from_utf8_lossy(body).contains(ASYNC_JOB_FIELD_MARKER),
+        Ok(request) => named(&request.query),
+        Err(_) => named(&String::from_utf8_lossy(body)),
     }
 }
+
+/// Substrings of the Release R emission fields (`asyncSwitchEmission`, `asyncRecordEmissionGap`,
+/// `asyncCloseEmissionGap`, `asyncReemitWorkEvents`, `asyncEmissionState`), whose requests carry
+/// audit reasons and authorities that the access log must not hold.
+pub const ASYNC_EMISSION_FIELD_MARKERS: [&str; 5] = [
+    "syncSwitchEmission",
+    "syncRecordEmissionGap",
+    "syncCloseEmissionGap",
+    "syncReemitWorkEvents",
+    "syncEmissionState",
+];

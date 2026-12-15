@@ -2443,6 +2443,19 @@ impl QueryRoot {
     }
 
     #[graphql(
+        description = "Emission state of every event kind: flag, floor, emitter, uncovered gaps and inbox depth (Release R). Superuser only"
+    )]
+    fn async_emission_state(
+        context: &Context,
+    ) -> FieldResult<Vec<crate::graphql::types::async_event::AsyncEmissionKindState>> {
+        context
+            .require_superuser()
+            .and_then(|_| crate::model::async_event::commands::emission_state(&context.db))
+            .map(|states| states.into_iter().map(Into::into).collect())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
         description = "One async job with its attempts and status changes. Superuser only. No claim token is returned"
     )]
     fn async_job(
