@@ -2336,10 +2336,12 @@ impl MutationRoot {
             .map_err(IntoFieldError::into_field_error)?;
         crate::model::async_event::commands::switch_emission(
             &context.db,
-            input.request_id,
-            actor,
-            &input.authority,
-            &input.reason,
+            &crate::model::async_event::commands::Audit {
+                request_id: input.request_id,
+                actor,
+                authority: &input.authority,
+                reason: &input.reason,
+            },
             &input.kinds,
             input.enabled,
             input.gap_authority.as_deref(),
@@ -2364,10 +2366,12 @@ impl MutationRoot {
             .map_err(IntoFieldError::into_field_error)?;
         crate::model::async_event::commands::record_gap(
             &context.db,
-            input.request_id,
-            actor,
-            &input.authority,
-            &input.reason,
+            &crate::model::async_event::commands::Audit {
+                request_id: input.request_id,
+                actor,
+                authority: &input.authority,
+                reason: &input.reason,
+            },
             &input.kinds,
             &input.cause,
             &input.from_at,
@@ -2392,10 +2396,12 @@ impl MutationRoot {
             .map_err(IntoFieldError::into_field_error)?;
         crate::model::async_event::commands::close_gap(
             &context.db,
-            input.request_id,
-            actor,
-            &input.authority,
-            &input.reason,
+            &crate::model::async_event::commands::Audit {
+                request_id: input.request_id,
+                actor,
+                authority: &input.authority,
+                reason: &input.reason,
+            },
             input.gap_id,
             input.assertion,
         )
@@ -2419,10 +2425,12 @@ impl MutationRoot {
             .map_err(IntoFieldError::into_field_error)?;
         crate::model::async_event::commands::reemit_work(
             &context.db,
-            input.request_id,
-            actor,
-            &input.authority,
-            &input.reason,
+            &crate::model::async_event::commands::Audit {
+                request_id: input.request_id,
+                actor,
+                authority: &input.authority,
+                reason: &input.reason,
+            },
             &input.work_ids,
         )
         .map(AsyncEmissionCommandResult::from)

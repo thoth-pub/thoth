@@ -54,6 +54,15 @@ pub struct EmissionKindState {
     pub oldest_inbox_age_seconds: Option<f64>,
 }
 
+/// The audit fields every command carries.
+#[derive(Debug, Clone)]
+pub struct Audit<'a> {
+    pub request_id: Uuid,
+    pub actor: &'a str,
+    pub authority: &'a str,
+    pub reason: &'a str,
+}
+
 pub const INBOX_DEPTH_CAP: i64 = 10_000;
 
 fn internal(error: diesel::result::Error) -> ThothError {
@@ -98,10 +107,10 @@ fn open_command(
     .load::<Json>(connection)
     .map_err(|_| refused("ASYNC_ROUTE_COMMAND_UNAVAILABLE"))?;
     if let Some(row) = insert.into_iter().next() {
-        return Ok(row
+        return row
             .value
             .parse()
-            .map_err(|_| refused("ASYNC_ROUTE_COMMAND_UNAVAILABLE"))?);
+            .map_err(|_| refused("ASYNC_ROUTE_COMMAND_UNAVAILABLE"));
     }
     let same = diesel::sql_query(
         "SELECT command_id::text AS value FROM async_route_command \
@@ -129,14 +138,17 @@ fn parse(text: &str) -> ThothResult<EmissionOutcome> {
 /// arm's request id is derived from the switch's, so a retried mutation finds both outcomes).
 pub fn switch_emission(
     pool: &PgPool,
-    request_id: Uuid,
-    actor: &str,
-    authority: &str,
-    reason: &str,
+    audit: &Audit,
     kinds: &[String],
     enabled: bool,
     gap_authority: Option<&str>,
 ) -> ThothResult<EmissionOutcome> {
+    let Audit {
+        request_id,
+        actor,
+        authority,
+        reason,
+    } = audit.clone();
     let input =
         serde_json::json!({"kinds": kinds, "enabled": enabled, "gap_authority": gap_authority});
     let mut connection = pool
@@ -208,14 +220,17 @@ pub fn switch_emission(
 /// `asyncRecordEmissionGap`.
 pub fn record_gap(
     pool: &PgPool,
-    request_id: Uuid,
-    actor: &str,
-    authority: &str,
-    reason: &str,
+    audit: &Audit,
     kinds: &[String],
     cause: &str,
     from_at: &str,
 ) -> ThothResult<EmissionOutcome> {
+    let Audit {
+        request_id,
+        actor,
+        authority,
+        reason,
+    } = audit.clone();
     let input = serde_json::json!({"kinds": kinds, "cause": cause, "from_at": from_at});
     let mut connection = pool
         .get()
@@ -251,13 +266,16 @@ pub fn record_gap(
 /// `asyncCloseEmissionGap`.
 pub fn close_gap(
     pool: &PgPool,
-    request_id: Uuid,
-    actor: &str,
-    authority: &str,
-    reason: &str,
+    audit: &Audit,
     gap_id: Uuid,
     assertion: bool,
 ) -> ThothResult<EmissionOutcome> {
+    let Audit {
+        request_id,
+        actor,
+        authority,
+        reason,
+    } = audit.clone();
     let input = serde_json::json!({"gap_id": gap_id.to_string(), "assertion": assertion});
     let mut connection = pool
         .get()
@@ -292,12 +310,15 @@ pub fn close_gap(
 /// `asyncReemitWorkEvents`: an ordinary emitting transaction, audited by its own command row.
 pub fn reemit_work(
     pool: &PgPool,
-    request_id: Uuid,
-    actor: &str,
-    authority: &str,
-    reason: &str,
+    audit: &Audit,
     work_ids: &[Uuid],
 ) -> ThothResult<EmissionOutcome> {
+    let Audit {
+        request_id,
+        actor,
+        authority,
+        reason,
+    } = audit.clone();
     let ids: Vec<String> = work_ids.iter().map(Uuid::to_string).collect();
     let input = serde_json::json!({"work_ids": ids});
     let mut connection = pool

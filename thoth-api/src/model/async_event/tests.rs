@@ -376,87 +376,53 @@ fn m_no_migration_sets_another_isolation_level() {
 mod commands {
     use super::*;
     use crate::model::async_event::commands::{
-        close_gap, emission_state, record_gap, reemit_work, switch_emission,
+        close_gap, emission_state, record_gap, reemit_work, switch_emission, Audit,
     };
     use crate::model::Uuid;
 
-    const KINDS: [&str; 2] = ["WORK_CHANGED", "WORK_DELETED"];
-
     fn kinds() -> Vec<String> {
-        KINDS.iter().map(|kind| kind.to_string()).collect()
+        ["WORK_CHANGED", "WORK_DELETED"]
+            .iter()
+            .map(|kind| kind.to_string())
+            .collect()
+    }
+
+    fn audit(request_id: Uuid, authority: &'static str, reason: &'static str) -> Audit<'static> {
+        Audit {
+            request_id,
+            actor: "staff",
+            authority,
+            reason,
+        }
     }
 
     #[test]
     fn m_switch_command_starts_arms_and_is_idempotent() {
         let (_guard, pool) = setup_test_db();
         let request = Uuid::new_v4();
-        let started = switch_emission(
-            &pool,
-            request,
-            "staff",
-            "cto",
-            "start",
-            &kinds(),
-            true,
-            None,
-        )
-        .expect("the command runs");
+        let start = audit(request, "cto", "start");
+        let started =
+            switch_emission(&pool, &start, &kinds(), true, None).expect("the command runs");
         assert_eq!(started.outcome, "APPLIED", "{started:?}");
         let state = emission_state(&pool).expect("the state");
         assert!(state
             .iter()
             .all(|kind| kind.emission_enabled && kind.floor_set && kind.emitter_installed));
-        let again = switch_emission(
-            &pool,
-            request,
-            "staff",
-            "cto",
-            "start",
-            &kinds(),
-            true,
-            None,
-        )
-        .expect("the retry runs");
+        let again = switch_emission(&pool, &start, &kinds(), true, None).expect("the retry runs");
         assert_eq!(again, started, "the stored outcome is returned");
-        let conflict = switch_emission(
-            &pool,
-            request,
-            "staff",
-            "cto",
-            "start",
-            &kinds(),
-            false,
-            None,
-        )
-        .expect("the conflicting retry runs");
+        let conflict =
+            switch_emission(&pool, &start, &kinds(), false, None).expect("the conflicting retry");
         assert_eq!(
             conflict.code.as_deref(),
             Some("ASYNC_ROUTE_REQUEST_CONFLICT")
         );
-        let stopped = switch_emission(
-            &pool,
-            Uuid::new_v4(),
-            "staff",
-            "cto",
-            "stop",
-            &kinds(),
-            false,
-            None,
-        )
-        .expect("the stop runs");
+        let stop = audit(Uuid::new_v4(), "cto", "stop");
+        let stopped = switch_emission(&pool, &stop, &kinds(), false, None).expect("the stop runs");
         assert_eq!(stopped.outcome, "APPLIED");
-        let blank = switch_emission(
-            &pool,
-            Uuid::new_v4(),
-            "staff",
-            " ",
-            "stop",
-            &kinds(),
-            false,
-            None,
-        )
-        .expect("a blank authority is refused, not raised");
-        assert_eq!(blank.code.as_deref(), Some("ASYNC_ROUTE_REASON_INVALID"));
+        let blank = audit(Uuid::new_v4(), " ", "stop");
+        let refused = switch_emission(&pool, &blank, &kinds(), false, None)
+            .expect("a blank authority is refused, not raised");
+        assert_eq!(refused.code.as_deref(), Some("ASYNC_ROUTE_REASON_INVALID"));
     }
 
     #[test]
@@ -468,10 +434,7 @@ mod commands {
         let work = create_work(&pool, &imprint);
         let start = switch_emission(
             &pool,
-            Uuid::new_v4(),
-            "staff",
-            "cto",
-            "start",
+            &audit(Uuid::new_v4(), "cto", "start"),
             &kinds(),
             true,
             None,
@@ -480,10 +443,7 @@ mod commands {
         assert_eq!(start.outcome, "APPLIED");
         let recorded = record_gap(
             &pool,
-            Uuid::new_v4(),
-            "staff",
-            "cto",
-            "replica write",
+            &audit(Uuid::new_v4(), "cto", "trigger off"),
             &["WORK_CHANGED".to_string()],
             "TRIGGER_DISABLED",
             "2026-12-15T00:00:00Z",
@@ -498,10 +458,7 @@ mod commands {
         .expect("a gap");
         let closed = close_gap(
             &pool,
-            Uuid::new_v4(),
-            "staff",
-            "cto",
-            "close",
+            &audit(Uuid::new_v4(), "cto", "close"),
             gap.parse().unwrap(),
             false,
         )
@@ -509,10 +466,7 @@ mod commands {
         assert_eq!(closed.outcome, "APPLIED", "{closed:?}");
         let reemitted = reemit_work(
             &pool,
-            Uuid::new_v4(),
-            "staff",
-            "cto",
-            "cover",
+            &audit(Uuid::new_v4(), "cto", "cover"),
             &[work.work_id],
         )
         .expect("reemit");
