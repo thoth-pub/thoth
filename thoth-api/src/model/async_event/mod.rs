@@ -5,4 +5,6 @@
 //! real schema.
 pub mod commands;
 #[cfg(test)]
+mod rows;
+#[cfg(test)]
 mod tests;

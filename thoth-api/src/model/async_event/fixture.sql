@@ -1,0 +1,26 @@
+INSERT INTO contributor (contributor_id, last_name, full_name) VALUES ('00000000-0000-0000-0000-000000000c01', 'Doe', 'Jane Doe');
+INSERT INTO institution (institution_id, institution_name) VALUES ('00000000-0000-0000-0000-000000000a01', 'Inst');
+INSERT INTO series (series_id, series_type, series_name, imprint_id) VALUES ('00000000-0000-0000-0000-000000000b01', 'book-series', 'S', '{i}');
+INSERT INTO contribution (contribution_id, work_id, contributor_id, contribution_type, last_name, full_name, contribution_ordinal)
+  VALUES ('00000000-0000-0000-0000-000000000d01', '{w}', '00000000-0000-0000-0000-000000000c01', 'author', 'Doe', 'Jane Doe', 1);
+INSERT INTO affiliation (affiliation_id, contribution_id, institution_id, affiliation_ordinal) VALUES ('00000000-0000-0000-0000-000000000e01', '00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000a01', 1);
+INSERT INTO funding (funding_id, work_id, institution_id) VALUES ('00000000-0000-0000-0000-000000000f01', '{w}', '00000000-0000-0000-0000-000000000a01');
+INSERT INTO issue (issue_id, series_id, work_id, issue_ordinal) VALUES ('00000000-0000-0000-0000-000000001001', '00000000-0000-0000-0000-000000000b01', '{w}', 1);
+INSERT INTO publication (publication_id, publication_type, work_id) VALUES ('00000000-0000-0000-0000-000000001101', 'PDF', '{w}');
+INSERT INTO location (location_id, publication_id, landing_page) VALUES ('00000000-0000-0000-0000-000000001201', '00000000-0000-0000-0000-000000001101', 'https://x.org/l');
+INSERT INTO price (price_id, publication_id, currency_code, unit_price) VALUES ('00000000-0000-0000-0000-000000001301', '00000000-0000-0000-0000-000000001101', 'eur', 1.5);
+INSERT INTO abstract (abstract_id, work_id, content, locale_code) VALUES ('00000000-0000-0000-0000-000000001401', '{w}', 'a', 'en');
+INSERT INTO title (title_id, work_id, locale_code, full_title, title) VALUES ('00000000-0000-0000-0000-000000001501', '{w}', 'en', 'T', 'T');
+INSERT INTO biography (biography_id, contribution_id, content, locale_code) VALUES ('00000000-0000-0000-0000-000000001601', '00000000-0000-0000-0000-000000000d01', 'b', 'en');
+INSERT INTO subject (subject_id, work_id, subject_type, subject_code, subject_ordinal) VALUES ('00000000-0000-0000-0000-000000001701', '{w}', 'keyword', 'k', 1);
+INSERT INTO language (language_id, work_id, language_code, language_relation) VALUES ('00000000-0000-0000-0000-000000001801', '{w}', 'eng', 'original');
+INSERT INTO reference (reference_id, work_id, reference_ordinal, unstructured_citation) VALUES ('00000000-0000-0000-0000-000000001901', '{w}', 1, 'c');
+INSERT INTO award (award_id, work_id, title) VALUES ('00000000-0000-0000-0000-000000001a01', '{w}', 'A');
+INSERT INTO book_review (book_review_id, work_id) VALUES ('00000000-0000-0000-0000-000000001b01', '{w}');
+INSERT INTO endorsement (endorsement_id, work_id, author_name) VALUES ('00000000-0000-0000-0000-000000001c01', '{w}', 'E');
+INSERT INTO additional_resource (additional_resource_id, work_id, title, resource_type) VALUES ('00000000-0000-0000-0000-000000001d01', '{w}', 'R', 'AUDIO');
+INSERT INTO work_featured_video (work_featured_video_id, work_id, title) VALUES ('00000000-0000-0000-0000-000000001e01', '{w}', 'V');
+INSERT INTO work_relation (work_relation_id, relator_work_id, related_work_id, relation_type, relation_ordinal) VALUES ('00000000-0000-0000-0000-000000001f01', '{w}', '{v}', 'has-part', 1);
+INSERT INTO work_relation (work_relation_id, relator_work_id, related_work_id, relation_type, relation_ordinal) VALUES ('00000000-0000-0000-0000-000000001f02', '{v}', '{w}', 'is-part-of', 1);
+INSERT INTO file (file_id, file_type, work_id, object_key, cdn_url, mime_type, bytes, sha256) VALUES ('00000000-0000-0000-0000-000000002001', 'frontcover', '{w}', 'k', 'https://x.org/k', 'image/png', 1, repeat('a', 64));
+INSERT INTO file_upload (file_upload_id, file_type, work_id, declared_mime_type, declared_extension, declared_sha256) VALUES ('00000000-0000-0000-0000-000000002101', 'frontcover', '{w}', 'image/png', 'png', repeat('a', 64));

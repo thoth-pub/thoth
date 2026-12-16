@@ -14,7 +14,7 @@ use crate::model::tests::db::{
 };
 
 #[derive(QueryableByName)]
-struct Count {
+pub(super) struct Count {
     #[diesel(sql_type = BigInt)]
     n: i64,
 }
@@ -25,18 +25,18 @@ struct Line {
     line: String,
 }
 
-fn connect() -> PgConnection {
+pub(super) fn connect() -> PgConnection {
     PgConnection::establish(&test_db_url()).expect("a connection")
 }
 
-fn count(connection: &mut PgConnection, sql: &str) -> i64 {
+pub(super) fn count(connection: &mut PgConnection, sql: &str) -> i64 {
     diesel::sql_query(sql)
         .get_result::<Count>(connection)
         .expect("a count")
         .n
 }
 
-fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
+pub(super) fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
     diesel::sql_query(sql)
         .load::<Line>(connection)
         .expect("lines")
@@ -45,7 +45,7 @@ fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
         .collect()
 }
 
-fn emission(connection: &mut PgConnection, enabled: bool) {
+pub(super) fn emission(connection: &mut PgConnection, enabled: bool) {
     connection
         .batch_execute(&format!(
             "UPDATE async_event_kind SET emission_enabled = {enabled}"
@@ -53,7 +53,7 @@ fn emission(connection: &mut PgConnection, enabled: bool) {
         .expect("the flag");
 }
 
-fn events(connection: &mut PgConnection, kind: &str) -> i64 {
+pub(super) fn events(connection: &mut PgConnection, kind: &str) -> i64 {
     count(
         connection,
         &format!("SELECT count(*) AS n FROM async_event WHERE event_kind = '{kind}'"),
@@ -182,64 +182,6 @@ fn m_inventory_every_trigger_table_is_in_the_inventory() {
 }
 
 #[test]
-fn m_inventory_fan_out_imprint_and_publisher_updates_emit_per_work() {
-    let (_guard, pool) = setup_test_db();
-    let mut connection = connect();
-    let publisher = create_publisher(&pool);
-    let imprint = create_imprint(&pool, &publisher);
-    let _a = create_work(&pool, &imprint);
-    let _b = create_work(&pool, &imprint);
-    emission(&mut connection, true);
-    connection
-        .batch_execute(&format!(
-            "UPDATE imprint SET imprint_name = imprint_name || ' x' WHERE imprint_id = '{}'",
-            imprint.imprint_id
-        ))
-        .unwrap();
-    assert_eq!(events(&mut connection, "WORK_CHANGED"), 2);
-    connection
-        .batch_execute(&format!(
-            "UPDATE publisher SET publisher_name = publisher_name || ' x' WHERE publisher_id = '{}'",
-            publisher.publisher_id
-        ))
-        .unwrap();
-    assert_eq!(events(&mut connection, "WORK_CHANGED"), 4);
-}
-
-#[test]
-fn m_inventory_cascade_delete_of_a_publisher_emits_work_deleted_per_work() {
-    let (_guard, pool) = setup_test_db();
-    let mut connection = connect();
-    let publisher = create_publisher(&pool);
-    let imprint = create_imprint(&pool, &publisher);
-    let _a = create_work(&pool, &imprint);
-    let _b = create_work(&pool, &imprint);
-    emission(&mut connection, true);
-    connection
-        .batch_execute(&format!(
-            "DELETE FROM publisher WHERE publisher_id = '{}'",
-            publisher.publisher_id
-        ))
-        .unwrap();
-    assert_eq!(events(&mut connection, "WORK_DELETED"), 2);
-    assert_eq!(events(&mut connection, "WORK_CHANGED"), 0);
-}
-
-#[test]
-fn m_inventory_non_inputs_emit_nothing() {
-    let (_guard, pool) = setup_test_db();
-    let mut connection = connect();
-    emission(&mut connection, true);
-    let publisher = create_publisher(&pool);
-    let _imprint = create_imprint(&pool, &publisher);
-    assert_eq!(
-        count(&mut connection, "SELECT count(*) AS n FROM async_event"),
-        0,
-        "a new publisher or imprint is not a work input"
-    );
-}
-
-#[test]
 fn m_work_writer_outside_read_committed_fails_closed_emission_on_and_off() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
@@ -263,45 +205,6 @@ fn m_work_writer_outside_read_committed_fails_closed_emission_on_and_off() {
             connection.batch_execute("ROLLBACK").ok();
         }
     }
-}
-
-#[test]
-fn m_truncate_work_refused_while_enabled_and_the_new_image_reset_passes_after_emitting() {
-    let (_guard, pool) = setup_test_db();
-    let mut connection = connect();
-    let publisher = create_publisher(&pool);
-    let imprint = create_imprint(&pool, &publisher);
-    let _work = create_work(&pool, &imprint);
-    emission(&mut connection, true);
-    let error = connection
-        .batch_execute("TRUNCATE work CASCADE")
-        .expect_err("refused while enabled")
-        .to_string();
-    assert!(error.contains("ASYNC_TRUNCATE_WORK_REFUSED"), "{error}");
-    connection
-        .batch_execute("UPDATE work SET edition = 3")
-        .unwrap();
-    assert!(events(&mut connection, "WORK_CHANGED") > 0);
-    reset_db(&pool).expect("the shared reset passes after an emitting test");
-    assert_eq!(
-        count(&mut connection, "SELECT count(*) AS n FROM async_event"),
-        0
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT count(*) AS n FROM async_event_kind"
-        ),
-        2,
-        "the seed rows are back"
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT count(*) AS n FROM async_event_kind WHERE emission_enabled"
-        ),
-        0
-    );
 }
 
 fn visit(dir: &Path, found: &mut Vec<(String, String)>) {
