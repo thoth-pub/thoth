@@ -830,3 +830,136 @@ fn s11_3842_non_emitting_writes_recorded_as_gap() {
         .unwrap();
     assert_eq!(installed, 1);
 }
+
+fn insert_work_sql(imprint: &str) -> String {
+    format!(
+        "INSERT INTO work (work_type, work_status, imprint_id, edition) \
+         VALUES ('monograph', 'forthcoming', '{imprint}', 1)"
+    )
+}
+
+const ADVISORY_WAITERS: &str =
+    "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+
+#[test]
+fn m_event_insert_skipped_when_disabled_after_grant() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let publisher = create_publisher(&pool);
+    let imprint = create_imprint(&pool, &publisher);
+    emission(&mut connection, true);
+    // a stop in progress: it holds the exclusive key and has not yet committed the flag
+    let mut holder = connect();
+    holder
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(1095981393, hashtext('WORK_CHANGED'))")
+        .expect("the holder");
+    let sql = insert_work_sql(&imprint.imprint_id.to_string());
+    let writer = thread::spawn(move || connect().batch_execute(&sql).map_err(|e| e.to_string()));
+    // barrier: the writer read "enabled" in the work trigger and now waits for the key
+    wait_until(&mut connection, ADVISORY_WAITERS, 1);
+    holder
+        .batch_execute(
+            "UPDATE async_event_kind SET emission_enabled = false WHERE event_kind = 'WORK_CHANGED'; COMMIT",
+        )
+        .expect("the stop commits");
+    writer
+        .join()
+        .expect("thread")
+        .expect("the work insert succeeds");
+    assert_eq!(count(&mut connection, "SELECT count(*) AS n FROM work"), 1);
+    assert_eq!(
+        events(&mut connection, "WORK_CHANGED"),
+        0,
+        "the writer read the flag after its grant and found it disabled"
+    );
+}
+
+#[test]
+fn m_break_glass_disable_trigger_lock_and_effect() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let publisher = create_publisher(&pool);
+    let imprint = create_imprint(&pool, &publisher);
+    emission(&mut connection, true);
+    let sql = insert_work_sql(&imprint.imprint_id.to_string());
+    let mut writer = connect();
+    writer.batch_execute("BEGIN").unwrap();
+    writer.batch_execute(&sql).unwrap();
+    let disabling = thread::spawn(|| {
+        connect()
+            .batch_execute("ALTER TABLE work DISABLE TRIGGER async_work_emit")
+            .map_err(|e| e.to_string())
+    });
+    // the lock: DISABLE TRIGGER waits for the open writer of `work`
+    wait_until(
+        &mut connection,
+        "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'relation' AND NOT granted",
+        1,
+    );
+    assert!(
+        !disabling.is_finished(),
+        "the disable waits while a writer is open"
+    );
+    writer.batch_execute("COMMIT").unwrap();
+    disabling
+        .join()
+        .expect("thread")
+        .expect("the disable completes");
+    let after_open_writer = events(&mut connection, "WORK_CHANGED");
+    connection.batch_execute(&sql).unwrap();
+    let after_disabled_write = events(&mut connection, "WORK_CHANGED");
+    connection
+        .batch_execute("ALTER TABLE work ENABLE TRIGGER async_work_emit")
+        .unwrap();
+    assert_eq!(after_open_writer, 1, "the writer that was open emitted");
+    assert_eq!(
+        after_disabled_write, 1,
+        "the effect: nothing emits once it is disabled"
+    );
+    connection.batch_execute(&sql).unwrap();
+    assert_eq!(
+        events(&mut connection, "WORK_CHANGED"),
+        2,
+        "enabling restores emission"
+    );
+}
+
+#[test]
+fn m_migration_work_lock_times_out_instead_of_queueing() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let publisher = create_publisher(&pool);
+    let imprint = create_imprint(&pool, &publisher);
+    let _work = create_work(&pool, &imprint);
+    let up = include_str!("../../../migrations/20261215_release_r_events/up.sql");
+    let down = include_str!("../../../migrations/20261215_release_r_events/down.sql");
+    connection.batch_execute(down).expect("the down migration");
+    let mut writer = connect();
+    writer
+        .batch_execute("BEGIN; UPDATE work SET edition = edition")
+        .unwrap();
+    let started = Instant::now();
+    let outcome = thread::spawn(move || connect().batch_execute(up).map_err(|e| e.to_string()))
+        .join()
+        .expect("thread");
+    let waited = started.elapsed();
+    writer.batch_execute("ROLLBACK").unwrap();
+    // restore the schema before any assertion, so a failure does not leave the database down
+    if outcome.is_err() {
+        connection
+            .batch_execute(up)
+            .expect("the migration applies once the writer is gone");
+    }
+    let error = outcome.expect_err("the migration did not queue behind an open writer");
+    assert!(error.contains("lock timeout"), "{error}");
+    assert!(
+        waited < Duration::from_secs(15),
+        "it gave up instead of queueing: {waited:?}"
+    );
+    assert!(
+        count(
+            &mut connection,
+            "SELECT count(*) AS n FROM pg_class WHERE relname = 'async_event'"
+        ) >= 1
+    );
+}

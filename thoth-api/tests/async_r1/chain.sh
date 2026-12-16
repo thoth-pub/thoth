@@ -27,6 +27,19 @@ url=$(fresh chain_empty)
 apply "$url" $ALL && ok x_pa_full_empty_database_chain || bad x_pa_full_empty_database_chain "$(cat /tmp/chain.err | head -3)"
 eq x_pa_empty_chain_emission_off "$(psql "$url" -X -At -c "select count(*) from async_event_kind where emission_enabled")" 0
 
+# x_pa_upgrade_from_pre_v1_7_chain: a populated database at the oldest schema, upgraded through
+# every later migration including R1
+PRE=$(echo "$OLD" | awk '$0 < "20260805"')
+url=$(fresh chain_pre17)
+apply "$url" $PRE || bad x_pa_pre_v1_7_chain_applies "$(head -3 /tmp/chain.err)"
+Q() { psql "$url" -X -q -At -v ON_ERROR_STOP=1 "$@"; }
+pid=$(Q -c "insert into publisher(publisher_name) values ('P') returning publisher_id")
+iid=$(Q -c "insert into imprint(publisher_id, imprint_name) values ('$pid','I') returning imprint_id")
+Q -c "insert into work(work_type, work_status, imprint_id, edition) values ('monograph','forthcoming','$iid',1)" >/dev/null
+REST=$(echo "$ALL" | awk '$0 >= "20260805"')
+apply "$url" $REST && ok x_pa_upgrade_from_pre_v1_7_chain || bad x_pa_upgrade_from_pre_v1_7_chain "$(head -3 /tmp/chain.err)"
+eq x_pa_pre_v1_7_keeps_the_work "$(Q -c 'select count(*) from work')" 1
+
 # x_pa_upgrade_from_v1_18_schema: populated database at the previous schema, then R1
 url=$(fresh chain_upgrade)
 apply "$url" $OLD || bad x_pa_old_chain_applies "$(head -3 /tmp/chain.err)"

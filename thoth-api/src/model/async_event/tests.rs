@@ -10,7 +10,7 @@ use diesel::sql_types::{BigInt, Text};
 use diesel::{Connection, PgConnection, QueryableByName, RunQueryDsl};
 
 use crate::model::tests::db::{
-    create_imprint, create_publisher, create_work, reset_db, setup_test_db, test_db_url,
+    create_imprint, create_publisher, create_work, setup_test_db, test_db_url,
 };
 
 #[derive(QueryableByName)]

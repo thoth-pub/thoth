@@ -7,4 +7,6 @@ pub mod commands;
 #[cfg(test)]
 mod rows;
 #[cfg(test)]
+mod rows17;
+#[cfg(test)]
 mod tests;
