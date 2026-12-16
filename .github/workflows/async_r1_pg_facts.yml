@@ -34,5 +34,6 @@ jobs:
       - run: sudo apt-get install -y -qq jq
       - run: PGURL=postgres://thoth:thoth@localhost:5432/facts thoth-api/tests/async_r1/functions.sh
       - run: PGURL=postgres://thoth:thoth@localhost:5432/facts thoth-api/tests/async_r1/concurrency.sh
+      - run: PGURL=postgres://thoth:thoth@localhost:5432/facts thoth-api/tests/async_r1/chain.sh
       - name: preflight script runs read-only on a scratch database
         run: PGURL=postgres://thoth:thoth@localhost:5432/facts thoth-api/tests/async_r1/preflight.sh > /dev/null
