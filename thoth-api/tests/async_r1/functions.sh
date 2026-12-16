@@ -66,10 +66,15 @@ err m_emission_function_refused_when_caller_holds_a_lock "ASYNC_ROUTE_FIRST_WRIT
 err m_emission_function_refused_when_caller_holds_advisory_lock "ASYNC_ROUTE_FIRST_WRITER" "begin; select pg_advisory_xact_lock(7); select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r'); rollback"
 
 # command idempotency and outcome write-once
-cid=$(Q -c "insert into async_route_command(request_id, command_kind, actor, authority, reason, input_digest) values (public.uuid_generate_v4(),'SWITCH_EMISSION','t','a','r','d') returning command_id")
+cid=$(Q -c "insert into async_route_command(request_id, command_kind, actor, authority, reason, input_digest) values (public.uuid_generate_v4(),'ARM_EMISSION','t','a','r','d') returning command_id")
 r=$(Q -c "select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r','$cid')"); eq m_command_row_outcome_written "$(echo "$r" | jq -r .outcome)" APPLIED
 r2=$(Q -c "select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r','$cid')"); eq m_command_stored_outcome_returned "$r2" "$r"
 err m_command_outcome_write_once "ASYNC_COMMAND_APPEND_ONLY" "update async_route_command set outcome='REFUSED' where command_id='$cid'"
+
+# a command row of another kind is refused (F11); a preset transaction_timeout is refused (F3)
+cid2=$(Q -c "insert into async_route_command(request_id, command_kind, actor, authority, reason, input_digest) values (public.uuid_generate_v4(),'SWITCH_EMISSION','t','a','r','d') returning command_id")
+err m_command_kind_must_match "ASYNC_ROUTE_REQUEST_CONFLICT" "select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r','$cid2')"
+err m_preset_transaction_timeout_refused "ASYNC_ROUTE_TIMEOUT_PRESET" "begin; set local transaction_timeout='9s'; select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r'); rollback"
 
 # timeouts hold after the call (set inside the function, not restored)
 eq m_control_timeouts_outlive_the_call "$(psql "$PGURL" -X -q -At -c "begin; select async_event_emission_arm(array['WORK_CHANGED'],'t','a','r') is not null; select current_setting('idle_in_transaction_session_timeout')||current_setting('transaction_timeout'); rollback" | tail -1)" "1s5s"

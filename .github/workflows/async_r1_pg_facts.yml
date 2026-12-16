@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - 'feature/worker--r1-*'
+  pull_request:
+    branches:
+      - feature/worker
   workflow_dispatch:
 
 jobs:

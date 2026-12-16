@@ -326,6 +326,10 @@ END $$;
 
 CREATE FUNCTION async_control_timeouts() RETURNS void LANGUAGE plpgsql VOLATILE AS $$
 BEGIN
+    -- 6.5: a member reads transaction_timeout before its own SET LOCAL and refuses a non-zero value.
+    IF current_setting('transaction_timeout') NOT IN ('0', '0ms', '0s') THEN
+        RAISE EXCEPTION 'ASYNC_ROUTE_TIMEOUT_PRESET: transaction_timeout is already set' USING ERRCODE = '25000';
+    END IF;
     PERFORM set_config('lock_timeout', '2s', true);
     PERFORM set_config('statement_timeout', '1s', true);
     PERFORM set_config('idle_in_transaction_session_timeout', '1s', true);
@@ -366,6 +370,9 @@ BEGIN
     IF NOT FOUND THEN
         in_progress := true;
         RETURN;
+    END IF;
+    IF r.command_kind <> p_kind THEN
+        RAISE EXCEPTION 'ASYNC_ROUTE_REQUEST_CONFLICT: the command row is of kind %', r.command_kind USING ERRCODE = '22023';
     END IF;
     IF r.outcome IS NOT NULL THEN
         stored := jsonb_build_object('outcome', r.outcome, 'code', r.outcome_code, 'retryable', r.retryable,
@@ -536,7 +543,9 @@ BEGIN
        (to_jsonb(OLD) - 'close_xid' - 'to_at' - 'covered_at' - 'cover_scope' - 'cover_external_ref' - 'cover_routes' - 'cover_command')
        OR (OLD.close_xid IS NOT NULL AND NEW.close_xid IS DISTINCT FROM OLD.close_xid)
        OR (OLD.to_at IS NOT NULL AND NEW.to_at IS DISTINCT FROM OLD.to_at)
-       OR (OLD.covered_at IS NOT NULL AND NEW.covered_at IS DISTINCT FROM OLD.covered_at) THEN
+       OR (OLD.covered_at IS NOT NULL AND NEW.covered_at IS DISTINCT FROM OLD.covered_at)
+       OR (OLD.covered_at IS NOT NULL AND (NEW.cover_scope, NEW.cover_external_ref, NEW.cover_routes, NEW.cover_command)
+           IS DISTINCT FROM (OLD.cover_scope, OLD.cover_external_ref, OLD.cover_routes, OLD.cover_command)) THEN
         RAISE EXCEPTION 'ASYNC_EMISSION_GAP_WRITE_ONCE' USING ERRCODE = '55000';
     END IF;
     RETURN NEW;

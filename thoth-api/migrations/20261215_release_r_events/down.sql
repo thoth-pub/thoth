@@ -1,10 +1,13 @@
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS async_work_emit ON work;
+DROP TRIGGER IF EXISTS async_work_truncate_guard ON work;
+-- The emitters are gone and the lock above is released only at commit, so no emitter can add an
+-- event between this check and the drop.
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM async_event) THEN
         RAISE EXCEPTION 'ASYNC_DOWN_REFUSED: async_event has rows';
     END IF;
 END $$;
-DROP TRIGGER IF EXISTS async_work_emit ON work;
-DROP TRIGGER IF EXISTS async_work_truncate_guard ON work;
 DROP FUNCTION IF EXISTS async_work_emit();
 DROP FUNCTION IF EXISTS async_work_truncate_guard();
 DROP FUNCTION IF EXISTS async_event_close_emission_gap(uuid, text, text, text, boolean, uuid);

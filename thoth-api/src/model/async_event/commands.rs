@@ -4,7 +4,7 @@
 
 use diesel::pg::PgConnection;
 use diesel::sql_types::{Bool, Nullable, Text};
-use diesel::{QueryableByName, RunQueryDsl};
+use diesel::{Connection, QueryableByName, RunQueryDsl};
 use serde::Deserialize;
 use thoth_errors::{ThothError, ThothResult};
 
@@ -130,6 +130,41 @@ fn open_command(
     }
 }
 
+/// Turns the answer of a control function into its outcome. A key that was not granted in time and
+/// a bound that was hit are recorded on the command row as retryable refusals (`ROUTE_BUSY`,
+/// `ROUTE_DEADLINE`, spec 6.5 and 12.1); any other SQL error stays an internal error and leaves
+/// the row undecided, so a retry with the same request id runs again.
+fn decide(
+    connection: &mut PgConnection,
+    command: Uuid,
+    answer: diesel::QueryResult<Json>,
+) -> ThothResult<EmissionOutcome> {
+    match answer {
+        Ok(row) => parse(&row.value),
+        Err(error) => {
+            let text = error.to_string();
+            let code = if text.contains("ASYNC_ROUTE_KEY_BUSY")
+                || text.contains("lock timeout")
+                || text.contains("could not obtain lock")
+            {
+                "ROUTE_BUSY"
+            } else if text.contains("statement timeout") || text.contains("transaction timeout") {
+                "ROUTE_DEADLINE"
+            } else {
+                return Err(internal(error));
+            };
+            let stored = diesel::sql_query(
+                "SELECT async_command_finish($1::uuid, 'REFUSED', $2, true, NULL)::text AS value",
+            )
+            .bind::<Text, _>(command.to_string())
+            .bind::<Text, _>(code)
+            .get_result::<Json>(connection)
+            .map_err(internal)?;
+            parse(&stored.value)
+        }
+    }
+}
+
 fn parse(text: &str) -> ThothResult<EmissionOutcome> {
     serde_json::from_str(text).map_err(|error| ThothError::InternalError(error.to_string()))
 }
@@ -176,10 +211,8 @@ pub fn switch_emission(
     .bind::<Text, _>(reason)
     .bind::<Nullable<Text>, _>(gap_authority.map(str::to_owned))
     .bind::<Text, _>(command.to_string())
-    .get_result::<Json>(&mut connection)
-    .map_err(internal)?
-    .value;
-    let switched = parse(&text)?;
+    .get_result::<Json>(&mut connection);
+    let switched = decide(&mut connection, command, text)?;
     if !enabled || switched.outcome != "APPLIED" {
         return Ok(switched);
     }
@@ -211,10 +244,8 @@ pub fn switch_emission(
     .bind::<Text, _>(authority)
     .bind::<Text, _>(reason)
     .bind::<Text, _>(arm_command.to_string())
-    .get_result::<Json>(&mut connection)
-    .map_err(internal)?
-    .value;
-    parse(&text)
+    .get_result::<Json>(&mut connection);
+    decide(&mut connection, arm_command, text)
 }
 
 /// `asyncRecordEmissionGap`.
@@ -257,10 +288,8 @@ pub fn record_gap(
     .bind::<Text, _>(authority)
     .bind::<Text, _>(reason)
     .bind::<Text, _>(command.to_string())
-    .get_result::<Json>(&mut connection)
-    .map_err(internal)?
-    .value;
-    parse(&text)
+    .get_result::<Json>(&mut connection);
+    decide(&mut connection, command, text)
 }
 
 /// `asyncCloseEmissionGap`.
@@ -301,10 +330,8 @@ pub fn close_gap(
     .bind::<Text, _>(reason)
     .bind::<Bool, _>(assertion)
     .bind::<Text, _>(command.to_string())
-    .get_result::<Json>(&mut connection)
-    .map_err(internal)?
-    .value;
-    parse(&text)
+    .get_result::<Json>(&mut connection);
+    decide(&mut connection, command, text)
 }
 
 /// `asyncReemitWorkEvents`: an ordinary emitting transaction, audited by its own command row.
@@ -336,55 +363,56 @@ pub fn reemit_work(
         Ok(id) => id,
         Err(refusal) => return Ok(refusal),
     };
-    let already = diesel::sql_query(
-        "SELECT CASE WHEN outcome IS NULL THEN NULL ELSE jsonb_build_object('outcome', outcome, 'code', outcome_code, \
-         'retryable', retryable, 'result', result)::text END AS value FROM async_route_command WHERE command_id = $1::uuid",
-    )
-    .bind::<Text, _>(command.to_string())
-    .get_result::<Maybe>(&mut connection)
-    .map_err(internal)?
-    .value;
-    if let Some(stored) = already {
-        return parse(&stored);
-    }
-    let outcome =
-        match diesel::sql_query("SELECT async_event_reemit_work($1::uuid[])::text AS value")
-            .bind::<diesel::sql_types::Array<diesel::sql_types::Uuid>, _>(
-                work_ids
-                    .iter()
-                    .map(|id| id.into_inner())
-                    .collect::<Vec<_>>(),
+    // One transaction: lock the command row (a duplicate of the request waits here and then reads
+    // the stored outcome), run the re-emission under a savepoint, and record the outcome with it.
+    let uuids: Vec<uuid::Uuid> = work_ids.iter().map(|id| id.into_inner()).collect();
+    let stored = connection
+        .transaction::<String, diesel::result::Error, _>(|conn| {
+            let locked = diesel::sql_query(
+                "SELECT CASE WHEN outcome IS NULL THEN NULL ELSE jsonb_build_object('outcome', outcome, \
+                 'code', outcome_code, 'retryable', retryable, 'result', result)::text END AS value \
+                 FROM async_route_command WHERE command_id = $1::uuid FOR UPDATE",
             )
-            .get_result::<Json>(&mut connection)
-        {
-            Ok(row) => (
-                "APPLIED",
-                "OK",
-                false,
-                serde_json::from_str::<serde_json::Value>(&row.value).unwrap_or_default(),
-            ),
-            Err(error) => {
-                let text = error.to_string();
-                let code = if text.contains("EMISSION_DISABLED") {
-                    "EMISSION_DISABLED"
-                } else {
-                    "EMISSION_REEMIT_FAILED"
-                };
-                ("REFUSED", code, false, serde_json::Value::Null)
+            .bind::<Text, _>(command.to_string())
+            .get_result::<Maybe>(conn)?
+            .value;
+            if let Some(stored) = locked {
+                return Ok(stored);
             }
-        };
-    let text = diesel::sql_query(
-        "SELECT async_command_finish($1::uuid, $2, $3, $4, $5::jsonb)::text AS value",
-    )
-    .bind::<Text, _>(command.to_string())
-    .bind::<Text, _>(outcome.0)
-    .bind::<Text, _>(outcome.1)
-    .bind::<Bool, _>(outcome.2)
-    .bind::<Text, _>(outcome.3.to_string())
-    .get_result::<Json>(&mut connection)
-    .map_err(internal)?
-    .value;
-    parse(&text)
+            let attempt = conn.transaction::<serde_json::Value, diesel::result::Error, _>(|inner| {
+                let row = diesel::sql_query(
+                    "SELECT async_event_reemit_work($1::uuid[])::text AS value",
+                )
+                .bind::<diesel::sql_types::Array<diesel::sql_types::Uuid>, _>(uuids.clone())
+                .get_result::<Json>(inner)?;
+                Ok(serde_json::from_str(&row.value).unwrap_or_default())
+            });
+            let (outcome, code, result) = match attempt {
+                Ok(result) => ("APPLIED", "OK", result),
+                Err(error) => {
+                    let text = error.to_string();
+                    if text.contains("EMISSION_DISABLED") {
+                        ("REFUSED", "EMISSION_DISABLED", serde_json::Value::Null)
+                    } else if text.contains("EMISSION_REEMIT_TOO_MANY") {
+                        ("REFUSED", "EMISSION_REEMIT_TOO_MANY", serde_json::Value::Null)
+                    } else {
+                        // Transient or unknown: leave the row undecided so a retry runs again.
+                        return Err(error);
+                    }
+                }
+            };
+            let text = diesel::sql_query(
+                "SELECT async_command_finish($1::uuid, $2, $3, false, $4::jsonb)::text AS value",
+            )
+            .bind::<Text, _>(command.to_string())
+            .bind::<Text, _>(outcome)
+            .bind::<Text, _>(code)
+            .bind::<Text, _>(result.to_string())
+            .get_result::<Json>(conn)?;
+            Ok(text.value)
+        })
+        .map_err(internal)?;
+    parse(&stored)
 }
 
 /// `asyncEmissionState`: flags, floor, emitter, uncovered gaps and the capped inbox depth.
