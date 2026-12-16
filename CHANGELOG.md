@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+  - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph) instead of dropping it
 
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
 ### Fixed

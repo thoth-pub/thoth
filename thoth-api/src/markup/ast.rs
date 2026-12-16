@@ -1,5 +1,5 @@
 use super::ConversionLimit;
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use scraper::{ElementRef, Html, Selector};
 use thoth_errors::{ThothError, ThothResult};
 
@@ -577,11 +577,27 @@ pub fn markdown_to_ast(markdown: &str) -> Node {
                     url: dest_url.to_string(),
                     text: vec![],
                 }),
-                _ => {}
+                // Headings have no JATS counterpart in these fields, so keep their text as a
+                // bold paragraph (two stack entries, both closed by the heading's end event).
+                Tag::Heading { .. } => {
+                    stack.push(Node::Paragraph(vec![]));
+                    stack.push(Node::Bold(vec![]));
+                }
+                // Every other container (block quote, code block, table, image, ...) is
+                // transparent: its content is kept, but it still needs a stack entry because
+                // each end event pops one.
+                _ => stack.push(Node::Document(vec![])),
             },
-            Event::End(_tag) => {
-                if let Some(node) = stack.pop() {
-                    push_node_to_top(&mut stack, node);
+            Event::End(tag) => {
+                let pops = if matches!(tag, TagEnd::Heading(_)) {
+                    2
+                } else {
+                    1
+                };
+                for _ in 0..pops {
+                    if let Some(node) = stack.pop() {
+                        push_node_to_top(&mut stack, node);
+                    }
                 }
             }
             Event::Text(text) => {
