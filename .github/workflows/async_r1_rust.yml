@@ -53,6 +53,6 @@ jobs:
           key: ${{ runner.os }}-r1-rust-cargo-${{ hashFiles('Cargo.lock') }}
       - name: R1 rows and the async guard tests
         run: >-
-          cargo test --workspace --lib
+          cargo test --workspace --lib --
+          --test-threads=1
           model::async_event graphql::async_job_tests graphql::metric_registry_tests
-          -- --test-threads=1
