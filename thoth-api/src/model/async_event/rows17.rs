@@ -43,6 +43,16 @@ fn answer(connection: &mut PgConnection, call: &str) -> String {
         .expect("an answer")
 }
 
+fn deadlocks(connection: &mut PgConnection) -> i64 {
+    connection
+        .batch_execute("SELECT pg_stat_clear_snapshot()")
+        .ok();
+    count(
+        connection,
+        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
+    )
+}
+
 #[test]
 fn m_switch_runs_as_application_role_from_sql() {
     let (_guard, _pool) = setup_test_db();
@@ -81,6 +91,7 @@ fn m_switch_runs_as_application_role_from_sql() {
 fn m_switch_stop_is_a_clean_cut() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
+    let deadlocks_before = deadlocks(&mut connection);
     let publisher = create_publisher(&pool);
     let imprint = create_imprint(&pool, &publisher);
     let start = switch_emission(&pool, &audit("start"), &kinds(), true, None).expect("start");
@@ -125,12 +136,19 @@ fn m_switch_stop_is_a_clean_cut() {
         1,
         "nothing emits after the stop"
     );
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        deadlocks(&mut connection),
+        deadlocks_before,
+        "no deadlock between switch, arm and writers"
+    );
 }
 
 #[test]
 fn m_arm_holds_keys_against_stop_and_start() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
+    let deadlocks_before = deadlocks(&mut connection);
     let start = switch_emission(&pool, &audit("start"), &kinds(), true, None).expect("start");
     assert_eq!(start.outcome, "APPLIED", "{start:?}");
     // an arm in progress: its transaction holds both exclusive keys until it commits
@@ -161,6 +179,12 @@ fn m_arm_holds_keys_against_stop_and_start() {
             "SELECT count(*) AS n FROM async_event_kind WHERE emission_enabled"
         ),
         0
+    );
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        deadlocks(&mut connection),
+        deadlocks_before,
+        "no deadlock between switch, arm and writers"
     );
 }
 
@@ -332,23 +356,4 @@ fn m_emission_versions_locked_for_work_kinds() {
         ),
         vec!["{1}".to_string()]
     );
-}
-
-#[test]
-fn m_deadlock_counter_does_not_move_during_key_contention() {
-    let (_guard, pool) = setup_test_db();
-    let mut connection = connect();
-    let before = count(
-        &mut connection,
-        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
-    );
-    let start = switch_emission(&pool, &audit("start"), &kinds(), true, None).expect("start");
-    assert_eq!(start.outcome, "APPLIED", "{start:?}");
-    let stop = switch_emission(&pool, &audit("stop"), &kinds(), false, None).expect("stop");
-    assert_eq!(stop.outcome, "APPLIED", "{stop:?}");
-    let after = count(
-        &mut connection,
-        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
-    );
-    assert_eq!(after, before, "no deadlock between switch, arm and writers");
 }
