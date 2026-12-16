@@ -1,8 +1,8 @@
+use crate::model::Uuid;
 use serde::Deserialize;
 use serde::Serialize;
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 #[cfg(feature = "backend")]
@@ -48,6 +48,24 @@ pub enum FileType {
     )]
     #[strum(serialize = "work_featured_video")]
     WorkFeaturedVideo,
+}
+
+#[cfg_attr(
+    feature = "backend",
+    derive(diesel_derive_enum::DbEnum, juniper::GraphQLEnum),
+    graphql(description = "Algorithm used to create file checksum"),
+    ExistingTypePath = "crate::schema::sql_types::ChecksumAlgorithm"
+)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, EnumString, Display)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChecksumAlgorithm {
+    #[cfg_attr(feature = "backend", db_rename = "MD5")]
+    Md5,
+    #[cfg_attr(feature = "backend", db_rename = "SHA256")]
+    Sha256,
+    #[cfg_attr(feature = "backend", db_rename = "SHA1")]
+    Sha1,
 }
 
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]
@@ -148,14 +166,16 @@ pub struct NewPublicationFileUpload {
 
 #[cfg(feature = "backend")]
 #[derive(juniper::GraphQLInputObject)]
-#[graphql(description = "Input for starting a front cover upload for a work.")]
+#[graphql(
+    description = "Input for starting a front cover upload for a work. Front covers must be JPEG images: the declared MIME type must be 'image/jpeg' and the declared extension must be 'jpg' or 'jpeg'. The hosted cover is always stored under a canonical '.jpg' key."
+)]
 pub struct NewFrontcoverFileUpload {
     #[graphql(description = "Thoth ID of the work this front cover belongs to.")]
     pub work_id: Uuid,
-    #[graphql(description = "MIME type declared by the client (e.g. 'image/jpeg').")]
+    #[graphql(description = "MIME type declared by the client; must be 'image/jpeg'.")]
     pub declared_mime_type: String,
     #[graphql(
-        description = "File extension to use in the final canonical key, e.g. 'jpg', 'png', 'webp'."
+        description = "File extension of the original file; must be 'jpg' or 'jpeg' (case-insensitive). The hosted object always uses the canonical '.jpg' extension."
     )]
     pub declared_extension: String,
     #[graphql(description = "SHA-256 checksum of the file, hex-encoded.")]

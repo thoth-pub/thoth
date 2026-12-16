@@ -2,11 +2,11 @@ use super::{
     Location, LocationField, LocationHistory, LocationOrderBy, LocationPlatform, NewLocation,
     NewLocationHistory, PatchLocation,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry};
 use crate::schema::{location, location_history};
 use diesel::{Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 impl Crud for Location {
     type NewEntity = NewLocation;
@@ -63,6 +63,12 @@ impl Crud for Location {
             }
             LocationField::Canonical => {
                 apply_directional_order!(query, order.direction, order, canonical)
+            }
+            LocationField::Checksum => {
+                apply_directional_order!(query, order.direction, order, checksum)
+            }
+            LocationField::ChecksumAlgorithm => {
+                apply_directional_order!(query, order.direction, order, checksum_algorithm)
             }
             LocationField::CreatedAt => {
                 apply_directional_order!(query, order.direction, order, created_at)

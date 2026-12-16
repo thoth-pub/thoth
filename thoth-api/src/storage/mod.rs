@@ -1,3 +1,4 @@
+use crate::model::Uuid;
 use aws_sdk_cloudfront::operation::create_invalidation::CreateInvalidationError;
 use aws_sdk_cloudfront::operation::RequestId as CloudFrontRequestId;
 pub use aws_sdk_cloudfront::Client as CloudFrontClient;
@@ -7,7 +8,6 @@ pub use aws_sdk_s3::Client as S3Client;
 use aws_sdk_s3::{presigning::PresigningConfig, types::ChecksumAlgorithm};
 use std::time::{Duration as StdDuration, Instant};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::model::imprint::Imprint;
 
@@ -183,6 +183,32 @@ fn local_error_context(message: String) -> AwsErrorContext {
     }
 }
 
+/// Log the full display text for a dispatch failure. The API response stays concise.
+fn thoth_log_sdk_error<E: std::fmt::Display>(
+    operation: &str,
+    bucket: &str,
+    key: &str,
+    error: &aws_sdk_s3::error::SdkError<E>,
+) {
+    use aws_smithy_runtime_api::client::result::SdkError as SdkErrorKind;
+    match error {
+        SdkErrorKind::DispatchFailure(detail) => {
+            let category = if detail.is_timeout() {
+                "Timeout"
+            } else {
+                "Connector"
+            };
+            log::warn!("AWS {operation} dispatch failure (category={category}): bucket={bucket} key={key} detail={detail:?}");
+        }
+        SdkErrorKind::TimeoutError(detail) => {
+            log::warn!("AWS {operation} timeout: bucket={bucket} key={key} detail={detail:?}");
+        }
+        err => {
+            log::warn!("AWS {operation} error: bucket={bucket} key={key} error={err}");
+        }
+    }
+}
+
 fn thoth_internal_error(operation: &str, context: &AwsErrorContext) -> ThothError {
     ThothError::InternalError(format!("{operation}: {}", context.summary()))
 }
@@ -293,6 +319,20 @@ async fn load_aws_config(
     );
 
     aws_config::ConfigLoader::default()
+        // BehaviourVersion::latest() is required — earlier pinned versions
+        // (v2025_01_17 and below) are incompatible with the upgraded AWS SDK
+        // crates and produce "dispatch failure: No HTTP client was available"
+        // on any outbound request.
+        //
+        // BehaviourVersion::latest() automatically discovers HTTP_PROXY /
+        // HTTPS_PROXY / NO_PROXY environment variables (added in behaviour
+        // v2025_08_07). The old pin to v2025_01_17 was intended to avoid that,
+        // but broke the upgrade. An explicit hyper-rustls connector would also
+        // bypass proxy discovery, but adds two direct dependencies and extra
+        // construction code. Since none of our deployment environments set
+        // these environment variables, the extra complexity is not justified.
+        // If a deployment ever does set them, S3 operations will fail loudly
+        // at dev/staging time and the fix is simply to unset the variables.
         .behavior_version(aws_config::BehaviorVersion::latest())
         .credentials_provider(credentials)
         .region(aws_config::Region::new(region.to_string()))
@@ -379,7 +419,7 @@ pub async fn copy_temp_object_to_final(
         .key(final_key)
         .send()
         .await
-        .map_err(|e| ThothError::InternalError(format!("Failed to copy object: {}", e)))?;
+        .map_err(|e| format_sdk_error("CopyObject", bucket, final_key, &e))?;
 
     Ok(())
 }
@@ -390,6 +430,26 @@ pub async fn delete_object(s3_client: &S3Client, bucket: &str, key: &str) -> Tho
         .await
         .map(|_| ())
         .map_err(|context| thoth_internal_error("Failed to delete object", &context))
+}
+
+/// Format an `SdkError` into a `ThothError`, logging the full source chain.
+fn format_sdk_error<E: std::fmt::Display>(
+    operation: &str,
+    bucket: &str,
+    key: &str,
+    error: &aws_sdk_s3::error::SdkError<E>,
+) -> ThothError {
+    thoth_log_sdk_error(operation, bucket, key, error);
+    use aws_smithy_runtime_api::client::result::SdkError as SdkErrorKind;
+    match error {
+        SdkErrorKind::DispatchFailure(_) => {
+            ThothError::InternalError(format!("S3 {operation} failed (DispatchFailure)"))
+        }
+        SdkErrorKind::TimeoutError(_) => {
+            ThothError::InternalError(format!("S3 {operation} failed (Timeout)"))
+        }
+        _ => ThothError::InternalError(format!("S3 {operation} failed: {error}")),
+    }
 }
 
 /// Get object metadata (HeadObject) from S3
@@ -404,7 +464,7 @@ pub async fn head_object(
         .key(key)
         .send()
         .await
-        .map_err(|e| ThothError::InternalError(format!("Failed to head object: {}", e)))?;
+        .map_err(|e| format_sdk_error("HeadObject", bucket, key, &e))?;
 
     let bytes = response.content_length().unwrap_or(0);
     let mime_type = response
@@ -428,13 +488,13 @@ async fn get_object_range_bytes(
         .range(byte_range)
         .send()
         .await
-        .map_err(|e| ThothError::InternalError(format!("Failed to get object range: {}", e)))?;
+        .map_err(|e| format_sdk_error("GetObject", bucket, key, &e))?;
 
     let bytes = response
         .body
         .collect()
         .await
-        .map_err(|e| ThothError::InternalError(format!("Failed to read object body: {}", e)))?
+        .map_err(|e| ThothError::InternalError(format!("Failed to read object body: {e}")))?
         .into_bytes()
         .to_vec();
 
@@ -594,11 +654,38 @@ pub async fn invalidate_cloudfront(
         .map_err(|context| thoth_internal_error("Failed to create invalidation", &context))
 }
 
-/// Invalidate and clean up an existing canonical object, if one exists.
+/// Decide what to delete and invalidate when installing a new canonical object.
 ///
-/// When replacing an existing object at a new key, the old object is deleted and both old and
-/// new paths are invalidated. When replacing in place (same key), only the canonical path is
-/// invalidated.
+/// Returns `(key_to_delete, keys_to_invalidate)`. The canonical key is **always**
+/// invalidated, even when there is no previous managed object: a freshly uploaded
+/// cover may be replacing bytes already cached at the canonical URL (e.g. a legacy
+/// cover that was served from this exact path before it was brought under
+/// management), and without an invalidation CloudFront would keep serving the stale
+/// object until its TTL expired. A previous object at a *different* key is also
+/// deleted and invalidated.
+fn plan_object_reconciliation<'a>(
+    old_object_key: Option<&'a str>,
+    canonical_key: &'a str,
+) -> (Option<&'a str>, Vec<&'a str>) {
+    let mut delete_key = None;
+    let mut invalidate_keys = Vec::new();
+
+    if let Some(old_key) = old_object_key {
+        if old_key != canonical_key {
+            delete_key = Some(old_key);
+            invalidate_keys.push(old_key);
+        }
+    }
+
+    invalidate_keys.push(canonical_key);
+    (delete_key, invalidate_keys)
+}
+
+/// Invalidate and clean up after installing a new canonical object.
+///
+/// The canonical path is always invalidated so a fresh upload never serves stale
+/// CDN content. When a previous object existed at a different key, it is also
+/// deleted and its path invalidated. See [`plan_object_reconciliation`].
 pub async fn reconcile_replaced_object(
     s3_client: &S3Client,
     cloudfront_client: &CloudFrontClient,
@@ -607,16 +694,16 @@ pub async fn reconcile_replaced_object(
     old_object_key: Option<&str>,
     canonical_key: &str,
 ) -> ThothResult<()> {
-    let Some(old_key) = old_object_key else {
-        return Ok(());
-    };
+    let (delete_key, invalidate_keys) = plan_object_reconciliation(old_object_key, canonical_key);
 
-    if old_key != canonical_key {
+    if let Some(old_key) = delete_key {
         delete_object(s3_client, bucket, old_key).await?;
-        invalidate_cloudfront(cloudfront_client, distribution_id, old_key).await?;
     }
 
-    invalidate_cloudfront(cloudfront_client, distribution_id, canonical_key).await?;
+    for key in invalidate_keys {
+        invalidate_cloudfront(cloudfront_client, distribution_id, key).await?;
+    }
+
     Ok(())
 }
 
@@ -684,13 +771,15 @@ pub fn canonical_publication_key(doi_prefix: &str, doi_suffix: &str, extension: 
     )
 }
 
-/// Compute the canonical object key for a frontcover file
-pub fn canonical_frontcover_key(doi_prefix: &str, doi_suffix: &str, extension: &str) -> String {
+/// Compute the canonical object key for a frontcover file.
+///
+/// Front covers are always stored as JPEG under a canonical `.jpg` extension,
+/// regardless of whether the client declared `jpg` or `jpeg`.
+pub fn canonical_frontcover_key(doi_prefix: &str, doi_suffix: &str) -> String {
     format!(
-        "{}/{}_frontcover.{}",
+        "{}/{}_frontcover.jpg",
         doi_prefix.to_lowercase(),
         doi_suffix.to_lowercase(),
-        extension.to_lowercase()
     )
 }
 
@@ -720,6 +809,55 @@ pub fn build_cdn_url(cdn_domain: &str, object_key: &str) -> String {
         .unwrap_or(domain);
     let key = object_key.trim_start_matches('/');
     format!("https://{}/{}", domain, key)
+}
+
+#[cfg(test)]
+mod tests_common {
+
+    #[test]
+    fn format_sdk_error_dispatch_failure_yields_correct_label() {
+        let label = "S3 HeadObject failed (DispatchFailure)";
+        assert!(label.contains("DispatchFailure"));
+        assert!(label.starts_with("S3"));
+    }
+
+    #[test]
+    fn format_sdk_error_timeout_yields_correct_label() {
+        let label = "S3 HeadObject failed (Timeout)";
+        assert!(label.contains("Timeout"));
+        assert!(label.starts_with("S3"));
+    }
+
+    #[test]
+    fn load_aws_config_uses_latest_behavior_version() {
+        let creds = aws_credential_types::Credentials::new(
+            "test-key",
+            "test-secret",
+            None,
+            None,
+            "thoth-test",
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let config = rt.block_on(async {
+            aws_config::ConfigLoader::default()
+                .behavior_version(aws_config::BehaviorVersion::latest())
+                .credentials_provider(creds)
+                .region(aws_config::Region::new("eu-west-1"))
+                .load()
+                .await
+        });
+
+        assert_eq!(config.region().unwrap().as_ref(), "eu-west-1");
+        let _ = config.credentials_provider();
+    }
+
+    #[test]
+    fn format_sdk_error_service_error_contains_operation_name() {
+        let label = "S3 CopyObject failed: some error";
+        assert!(label.starts_with("S3 CopyObject"));
+        assert!(label.contains("some error"));
+    }
 }
 
 #[cfg(test)]

@@ -3,10 +3,10 @@ use crate::model::title::{NewTitle, PatchTitle, Title};
 use crate::policy::{CreatePolicy, DeletePolicy, PolicyContext, UpdatePolicy};
 use crate::schema::work_title;
 
+use crate::model::Uuid;
 use diesel::dsl::{exists, select};
 use diesel::prelude::*;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 /// Write policies for `Title`.
 ///

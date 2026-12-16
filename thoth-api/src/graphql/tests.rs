@@ -5,6 +5,7 @@ use super::*;
 use crate::graphql::types::inputs::{Convert, LengthUnit, WeightUnit};
 use crate::markup::MarkupFormat;
 use crate::model::tests::db as test_db;
+use crate::model::Uuid;
 use crate::model::{
     additional_resource::{AdditionalResource, NewAdditionalResource, ResourceType},
     affiliation::{Affiliation, NewAffiliation, PatchAffiliation},
@@ -23,7 +24,10 @@ use crate::model::{
     locale::LocaleCode,
     location::{Location, LocationPlatform, NewLocation, PatchLocation},
     price::{CurrencyCode, NewPrice, PatchPrice, Price},
-    publication::{NewPublication, PatchPublication, Publication, PublicationType},
+    publication::{
+        AccessibilityException, AccessibilityStandard, NewPublication, PatchPublication,
+        Publication, PublicationType,
+    },
     publisher::{NewPublisher, PatchPublisher, Publisher},
     r#abstract::{Abstract, AbstractType, NewAbstract, PatchAbstract},
     reference::{NewReference, PatchReference, Reference},
@@ -39,7 +43,28 @@ use chrono::NaiveDate;
 use juniper::{DefaultScalarValue, ToInputValue, Variables};
 use serde_json::Value as JsonValue;
 use std::str::FromStr;
-use uuid::Uuid;
+
+/// Drive Juniper's **async** execution path from a synchronous `#[test]`.
+///
+/// Async execution is the supported general GraphQL test execution shape
+/// (`ADR-0007` section 4.1); this bridge exists so the existing synchronous
+/// test callers migrate without individual rewrites. It must not be called
+/// from inside an already-running Tokio runtime: nesting `block_on` would
+/// panic deep inside Tokio or deadlock, so misuse fails explicitly here with
+/// an actionable message instead. Async tests should `.await`
+/// `juniper::execute` directly.
+fn block_on_graphql<F: std::future::Future>(future: F) -> F::Output {
+    assert!(
+        tokio::runtime::Handle::try_current().is_err(),
+        "block_on_graphql must not be called from inside a running Tokio runtime; \
+         await juniper::execute directly in async tests"
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build GraphQL test runtime")
+        .block_on(future)
+}
 
 fn execute_graphql(
     schema: &Schema,
@@ -48,12 +73,33 @@ fn execute_graphql(
     variables: Option<Variables>,
 ) -> JsonValue {
     let vars = variables.unwrap_or_default();
-    let (value, errors) = juniper::execute_sync(query, None, schema, &vars, context)
+    let (value, errors) = block_on_graphql(juniper::execute(query, None, schema, &vars, context))
         .expect("GraphQL execution failed");
     if !errors.is_empty() {
         panic!("GraphQL errors: {errors:?}");
     }
     serde_json::to_value(value).expect("Failed to serialize GraphQL response")
+}
+
+#[test]
+fn block_on_graphql_runs_juniper_async_execution_from_a_sync_test() {
+    let value = block_on_graphql(async { 41 + 1 });
+    assert_eq!(value, 42);
+}
+
+#[tokio::test]
+async fn block_on_graphql_fails_explicitly_inside_a_running_runtime() {
+    let outcome = std::panic::catch_unwind(|| block_on_graphql(async {}));
+    let panic = outcome.expect_err("nested-runtime misuse must fail explicitly");
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
+        .unwrap_or_default();
+    assert!(
+        message.contains("must not be called from inside a running Tokio runtime"),
+        "expected the explicit misuse message, got: {message}"
+    );
 }
 
 fn insert_var<T>(vars: &mut Variables, name: &str, value: T)
@@ -239,7 +285,7 @@ fn make_new_book_work(imprint_id: Uuid, doi: Doi) -> NewWork {
         edition: Some(1),
         imprint_id,
         doi: Some(doi),
-        publication_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap().into()),
         withdrawn_date: None,
         place: Some("Test Place".to_string()),
         page_count: Some(123),
@@ -278,7 +324,7 @@ fn make_new_work(imprint_id: Uuid, work_type: WorkType, doi: Doi) -> NewWork {
         edition,
         imprint_id,
         doi: Some(doi),
-        publication_date: Some(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap().into()),
         withdrawn_date: None,
         place: None,
         page_count: None,
@@ -470,6 +516,8 @@ fn make_new_location(publication_id: Uuid, canonical: bool) -> NewLocation {
         full_text_url: Some("https://example.com/full".to_string()),
         location_platform: LocationPlatform::Other,
         canonical,
+        checksum: None,
+        checksum_algorithm: None,
     }
 }
 
@@ -525,7 +573,7 @@ fn make_new_reference(work_id: Uuid, reference_ordinal: i32) -> NewReference {
         standards_body_name: None,
         standards_body_acronym: None,
         url: Some("https://example.com/ref".to_string()),
-        publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+        publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap().into()),
         retrieval_date: None,
     }
 }
@@ -1078,6 +1126,8 @@ fn patch_institution(institution: &Institution) -> PatchInstitution {
         institution_doi: institution.institution_doi.clone(),
         ror: institution.ror.clone(),
         country_code: institution.country_code,
+        ror_status: None,
+        ror_successor: juniper::Nullable::ImplicitNull,
     }
 }
 
@@ -1104,6 +1154,8 @@ fn patch_location(location: &Location) -> PatchLocation {
         full_text_url: location.full_text_url.clone(),
         location_platform: location.location_platform,
         canonical: location.canonical,
+        checksum: location.checksum.clone(),
+        checksum_algorithm: location.checksum_algorithm,
     }
 }
 
@@ -1169,8 +1221,8 @@ fn patch_reference(reference: &Reference) -> PatchReference {
         standards_body_name: reference.standards_body_name.clone(),
         standards_body_acronym: reference.standards_body_acronym.clone(),
         url: reference.url.clone(),
-        publication_date: reference.publication_date,
-        retrieval_date: reference.retrieval_date,
+        publication_date: reference.publication_date.map(Into::into),
+        retrieval_date: reference.retrieval_date.map(Into::into),
     }
 }
 
@@ -1246,8 +1298,11 @@ fn assert_work_resolvers(
     assert_eq!(work.edition(), work.edition.as_ref());
     assert_eq!(work.imprint_id(), work.imprint_id);
     assert_eq!(work.doi(), work.doi.as_ref());
-    assert_eq!(work.publication_date(), work.publication_date);
-    assert_eq!(work.withdrawn_date(), work.withdrawn_date);
+    assert_eq!(
+        work.publication_date(),
+        work.publication_date.map(Into::into)
+    );
+    assert_eq!(work.withdrawn_date(), work.withdrawn_date.map(Into::into));
     assert_eq!(work.place(), work.place.as_ref());
     assert_eq!(work.page_count(), work.page_count.as_ref());
     assert_eq!(work.page_breakdown(), work.page_breakdown.as_ref());
@@ -1509,8 +1564,11 @@ fn assert_series_resolvers(series: &Series, context: &Context) {
     assert_eq!(series.issn_digital(), series.issn_digital.as_ref());
     assert_eq!(series.series_url(), series.series_url.as_ref());
     assert_eq!(
-        series.series_description(),
-        series.series_description.as_ref()
+        series
+            .series_description(Some(MarkupFormat::JatsXml))
+            .unwrap()
+            .as_ref(),
+        series.series_description.as_ref(),
     );
     assert_eq!(series.series_cfp_url(), series.series_cfp_url.as_ref());
     assert_eq!(series.imprint_id(), series.imprint_id);
@@ -1600,6 +1658,11 @@ fn assert_institution_resolvers(institution: &Institution, context: &Context) {
         institution.country_code.as_ref()
     );
     assert_eq!(institution.ror(), institution.ror.as_ref());
+    assert_eq!(institution.ror_status(), institution.ror_status);
+    assert_eq!(
+        institution.ror_successor(),
+        institution.ror_successor.as_ref()
+    );
     assert_eq!(institution.created_at(), institution.created_at);
     assert_eq!(institution.updated_at(), institution.updated_at);
     assert!(!institution
@@ -1709,8 +1772,14 @@ fn assert_reference_resolvers(reference: &Reference, context: &Context) {
         reference.standards_body_acronym.as_ref()
     );
     assert_eq!(reference.url(), reference.url.as_ref());
-    assert_eq!(reference.publication_date(), reference.publication_date);
-    assert_eq!(reference.retrieval_date(), reference.retrieval_date);
+    assert_eq!(
+        reference.publication_date(),
+        reference.publication_date.map(Into::into)
+    );
+    assert_eq!(
+        reference.retrieval_date(),
+        reference.retrieval_date.map(Into::into)
+    );
     assert_eq!(reference.created_at(), reference.created_at);
     assert_eq!(reference.updated_at(), reference.updated_at);
     let work = reference.work(context).unwrap();
@@ -2170,13 +2239,13 @@ fn graphql_books_order_respects_field_and_direction() {
     by_id.sort_by_key(|work| work.work_id);
 
     let mut newer_patch: PatchWork = by_id[0].clone().into();
-    newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1);
+    newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into);
     by_id[0]
         .update(&context, &newer_patch)
         .expect("Failed to update newer book");
 
     let mut older_patch: PatchWork = by_id[1].clone().into();
-    older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
+    older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
     by_id[1]
         .update(&context, &older_patch)
         .expect("Failed to update older book");
@@ -2370,6 +2439,80 @@ fn graphql_award_supports_role_prize_statement_and_new_fields() {
 }
 
 #[test]
+fn graphql_series_description_supports_markup_roundtrip() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-series-markup");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+
+    let series = create_with_data_and_markup(
+        &schema,
+        &context,
+        "createSeries",
+        "NewSeries",
+        "seriesId seriesDescription(markupFormat: PLAIN_TEXT)",
+        NewSeries {
+            series_type: SeriesType::Journal,
+            series_name: unique("Series"),
+            issn_print: None,
+            issn_digital: None,
+            series_url: Some("https://example.com/series".to_string()),
+            series_description: Some("**Initial** description".to_string()),
+            series_cfp_url: Some("https://example.com/cfp".to_string()),
+            imprint_id: seed.imprint_id,
+        },
+        MarkupFormat::Markdown,
+    );
+
+    assert_eq!(
+        series["seriesDescription"].as_str(),
+        Some("Initial description")
+    );
+
+    let series_id = json_uuid(&series["seriesId"]);
+    let stored = Series::from_id(pool.as_ref(), &series_id).expect("Failed to fetch series");
+    assert!(stored
+        .series_description
+        .as_deref()
+        .unwrap_or_default()
+        .contains("<bold>"));
+
+    let updated = update_with_data_and_markup(
+        &schema,
+        &context,
+        "updateSeries",
+        "PatchSeries",
+        "seriesId seriesDescription(markupFormat: PLAIN_TEXT)",
+        PatchSeries {
+            series_id,
+            series_type: stored.series_type,
+            series_name: stored.series_name.clone(),
+            issn_print: stored.issn_print.clone(),
+            issn_digital: stored.issn_digital.clone(),
+            series_url: stored.series_url.clone(),
+            series_description: Some("_Updated_ description".to_string()),
+            series_cfp_url: stored.series_cfp_url.clone(),
+            imprint_id: stored.imprint_id,
+        },
+        MarkupFormat::Markdown,
+    );
+
+    assert_eq!(
+        updated["seriesDescription"].as_str(),
+        Some("Updated description")
+    );
+
+    let updated_stored =
+        Series::from_id(pool.as_ref(), &series_id).expect("Failed to fetch series");
+    assert!(updated_stored
+        .series_description
+        .as_deref()
+        .unwrap_or_default()
+        .contains("<italic>"));
+}
+
+#[test]
 fn graphql_additional_resource_exposes_date() {
     let (_guard, pool) = test_db::setup_test_db();
     let schema = create_schema();
@@ -2393,7 +2536,7 @@ fn graphql_additional_resource_exposes_date() {
             doi: None,
             handle: None,
             url: Some("https://example.com/resource".to_string()),
-            date: Some(resource_date),
+            date: Some(resource_date.into()),
             resource_ordinal: 1,
         },
         MarkupFormat::Markdown,
@@ -2441,7 +2584,7 @@ fn graphql_book_review_supports_reviewer_fields_and_title_markup() {
             reviewer_institution_id: Some(institution.institution_id),
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
+            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap().into()),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -2506,7 +2649,7 @@ fn graphql_endorsement_supports_author_identity_fields() {
         "endorsementId authorRole(markupFormat: PLAIN_TEXT) authorOrcid authorInstitutionId authorInstitution { institutionId ror } text(markupFormat: PLAIN_TEXT)",
         NewEndorsement {
             work_id: seed.book_work_id,
-            author_name: Some("Author".to_string()),
+            author_name: "Author".to_string(),
             author_role: Some("*Visiting Scholar*".to_string()),
             author_orcid: Some(Orcid::from_str("https://orcid.org/0000-0001-2345-6789").unwrap()),
             author_institution_id: Some(institution.institution_id),
@@ -2563,7 +2706,7 @@ fn graphql_update_endorsement_supports_author_role_markup() {
         "endorsementId authorRole(markupFormat: PLAIN_TEXT)",
         NewEndorsement {
             work_id: seed.book_work_id,
-            author_name: Some("Author".to_string()),
+            author_name: "Author".to_string(),
             author_role: Some("Scholar".to_string()),
             author_orcid: None,
             author_institution_id: None,
@@ -2584,7 +2727,7 @@ fn graphql_update_endorsement_supports_author_role_markup() {
         PatchEndorsement {
             endorsement_id,
             work_id: seed.book_work_id,
-            author_name: Some("Author".to_string()),
+            author_name: "Author".to_string(),
             author_role: Some("*Lead Editor*".to_string()),
             author_orcid: None,
             author_institution_id: None,
@@ -2634,7 +2777,7 @@ fn graphql_review_and_endorsement_relations_null_after_institution_delete() {
             reviewer_institution_id: Some(institution.institution_id),
             url: Some("https://example.com/review".to_string()),
             doi: None,
-            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
+            review_date: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap().into()),
             journal_name: Some("Journal".to_string()),
             journal_volume: Some("12".to_string()),
             journal_number: Some("3".to_string()),
@@ -2650,7 +2793,7 @@ fn graphql_review_and_endorsement_relations_null_after_institution_delete() {
         pool.as_ref(),
         &NewEndorsement {
             work_id: seed.book_work_id,
-            author_name: Some("Author".to_string()),
+            author_name: "Author".to_string(),
             author_role: Some("Scholar".to_string()),
             author_orcid: Some(Orcid::from_str("https://orcid.org/0000-0001-2345-6789").unwrap()),
             author_institution_id: Some(institution.institution_id),
@@ -2758,9 +2901,14 @@ fn graphql_markup_mutations_accept_valid_jatsxml_but_reject_breaks_and_markup_li
         },
     );
     insert_var(&mut abstract_vars, "markup", MarkupFormat::PlainText);
-    let (_, abstract_errors) =
-        juniper::execute_sync(abstract_query, None, &schema, &abstract_vars, &context)
-            .expect("GraphQL execution should succeed with validation errors");
+    let (_, abstract_errors) = block_on_graphql(juniper::execute(
+        abstract_query,
+        None,
+        &schema,
+        &abstract_vars,
+        &context,
+    ))
+    .expect("GraphQL execution should succeed with validation errors");
     assert!(
         !abstract_errors.is_empty(),
         "Expected abstract validation error"
@@ -2787,9 +2935,14 @@ fn graphql_markup_mutations_accept_valid_jatsxml_but_reject_breaks_and_markup_li
         },
     );
     insert_var(&mut biography_vars, "markup", MarkupFormat::JatsXml);
-    let (_, biography_errors) =
-        juniper::execute_sync(biography_query, None, &schema, &biography_vars, &context)
-            .expect("GraphQL execution should succeed with validation errors");
+    let (_, biography_errors) = block_on_graphql(juniper::execute(
+        biography_query,
+        None,
+        &schema,
+        &biography_vars,
+        &context,
+    ))
+    .expect("GraphQL execution should succeed with validation errors");
     assert!(
         !biography_errors.is_empty(),
         "Expected biography validation error"
@@ -2828,7 +2981,7 @@ fn graphql_update_title_rejects_break_elements_for_jats_xml() {
     );
     insert_var(&mut vars, "markup", MarkupFormat::JatsXml);
 
-    let (_, errors) = juniper::execute_sync(query, None, &schema, &vars, &context)
+    let (_, errors) = block_on_graphql(juniper::execute(query, None, &schema, &vars, &context))
         .expect("GraphQL execution should succeed with validation errors");
     assert!(!errors.is_empty(), "Expected GraphQL validation error");
     assert!(!errors[0].error().message().is_empty());
@@ -3035,7 +3188,7 @@ fn graphql_create_publication_rejects_invalid_isbn_before_db_constraint() {
         },
     );
 
-    let (value, errors) = juniper::execute_sync(query, None, &schema, &vars, &context)
+    let (value, errors) = block_on_graphql(juniper::execute(query, None, &schema, &vars, &context))
         .expect("GraphQL execution should succeed with validation errors");
     assert!(!errors.is_empty(), "Expected GraphQL validation error");
     let message = errors[0].error().message();
@@ -3062,6 +3215,340 @@ fn graphql_create_publication_rejects_invalid_isbn_before_db_constraint() {
         publications.is_empty(),
         "Invalid ISBN should not create publication rows"
     );
+}
+
+const PRIMARY_ACCESSIBILITY_STANDARDS: [AccessibilityStandard; 4] = [
+    AccessibilityStandard::Wcag21aa,
+    AccessibilityStandard::Wcag21aaa,
+    AccessibilityStandard::Wcag22aa,
+    AccessibilityStandard::Wcag22aaa,
+];
+const ADDITIONAL_ACCESSIBILITY_STANDARDS: [AccessibilityStandard; 6] = [
+    AccessibilityStandard::EpubA11y10aa,
+    AccessibilityStandard::EpubA11y10aaa,
+    AccessibilityStandard::EpubA11y11aa,
+    AccessibilityStandard::EpubA11y11aaa,
+    AccessibilityStandard::PdfUa1,
+    AccessibilityStandard::PdfUa2,
+];
+
+fn make_new_accessible_publication(
+    work_id: Uuid,
+    publication_type: PublicationType,
+    standard: Option<AccessibilityStandard>,
+    additional: Option<AccessibilityStandard>,
+    exception: Option<AccessibilityException>,
+) -> NewPublication {
+    NewPublication {
+        publication_type,
+        work_id,
+        isbn: None,
+        width_mm: None,
+        width_in: None,
+        height_mm: None,
+        height_in: None,
+        depth_mm: None,
+        depth_in: None,
+        weight_g: None,
+        weight_oz: None,
+        accessibility_standard: standard,
+        accessibility_additional_standard: additional,
+        accessibility_exception: exception,
+        accessibility_report_url: None,
+    }
+}
+
+/// A new Monograph Work of the seeded imprint, to hold the Publications of one test.
+fn create_accessibility_test_work(schema: &Schema, context: &Context, seed: &SeedData) -> Uuid {
+    let doi = Doi::from_str(&format!(
+        "https://doi.org/10.1234/{}",
+        unique("publication-accessibility-slots")
+    ))
+    .expect("Failed to build DOI");
+    let work = create_with_data(
+        schema,
+        context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_work(seed.imprint_id, WorkType::Monograph, doi),
+    );
+    json_uuid(&work["workId"])
+}
+
+/// Run a publication write the API must refuse, and return the message it refuses it with.
+fn refused_publication_write<T>(
+    schema: &Schema,
+    context: &Context,
+    mutation: &str,
+    input_type: &str,
+    data: T,
+) -> String
+where
+    T: ToInputValue<DefaultScalarValue>,
+{
+    let query =
+        format!("mutation($data: {input_type}!) {{ {mutation}(data: $data) {{ publicationId }} }}");
+    let mut vars = Variables::new();
+    insert_var(&mut vars, "data", data);
+    let (value, errors) = block_on_graphql(juniper::execute(&query, None, schema, &vars, context))
+        .expect("GraphQL execution should succeed with field errors");
+    let payload = serde_json::to_value(value).expect("Failed to serialize GraphQL response");
+    assert!(
+        !errors.is_empty(),
+        "Expected {mutation} to be refused, got: {payload:?}"
+    );
+    assert!(
+        payload.get(mutation).is_none() || payload[mutation].is_null(),
+        "Expected no {mutation} payload when refused, got: {payload:?}"
+    );
+    errors[0].error().message().to_string()
+}
+
+#[test]
+fn graphql_publication_writes_reject_every_wrong_slot_accessibility_standard() {
+    use crate::schema::publication::dsl as publication_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-publication-accessibility-slot-rejection");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+    let work_id = create_accessibility_test_work(&schema, &context, &seed);
+    // An EPUB with no accessibility state, for every refused update to target.
+    let existing = create_with_data(
+        &schema,
+        &context,
+        "createPublication",
+        "NewPublication",
+        "publicationId",
+        make_new_accessible_publication(work_id, PublicationType::Epub, None, None, None),
+    );
+    let existing = Publication::from_id(pool.as_ref(), &json_uuid(&existing["publicationId"]))
+        .expect("Failed to fetch publication");
+
+    let primary_error = thoth_errors::ThothError::AccessibilityStandardSlotError.to_string();
+    let additional_error =
+        thoth_errors::ThothError::AccessibilityAdditionalStandardSlotError.to_string();
+    let wrong_slot_writes = ADDITIONAL_ACCESSIBILITY_STANDARDS
+        .into_iter()
+        .map(|standard| (Some(standard), None, &primary_error))
+        .chain(
+            PRIMARY_ACCESSIBILITY_STANDARDS
+                .into_iter()
+                .map(|additional| (None, Some(additional), &additional_error)),
+        );
+
+    for (standard, additional, expected) in wrong_slot_writes {
+        // Created as a PDF, which the work does not hold yet, so nothing but the slot can refuse it.
+        let create = refused_publication_write(
+            &schema,
+            &context,
+            "createPublication",
+            "NewPublication",
+            make_new_accessible_publication(
+                work_id,
+                PublicationType::Pdf,
+                standard,
+                additional,
+                None,
+            ),
+        );
+        assert_eq!(
+            &create, expected,
+            "createPublication {standard:?} {additional:?}"
+        );
+
+        let mut patch = patch_publication(&existing);
+        patch.accessibility_standard = standard;
+        patch.accessibility_additional_standard = additional;
+        let update = refused_publication_write(
+            &schema,
+            &context,
+            "updatePublication",
+            "PatchPublication",
+            patch,
+        );
+        assert_eq!(
+            &update, expected,
+            "updatePublication {standard:?} {additional:?}"
+        );
+    }
+
+    // Nothing was persisted: the work holds the one EPUB, still without accessibility state.
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    let publications = publication_dsl::publication
+        .filter(publication_dsl::work_id.eq(work_id))
+        .load::<Publication>(&mut connection)
+        .expect("Failed to query publications for work");
+    assert_eq!(publications.len(), 1);
+    assert_eq!(publications[0].accessibility_standard, None);
+    assert_eq!(publications[0].accessibility_additional_standard, None);
+}
+
+#[test]
+fn graphql_publication_writes_persist_every_accessibility_value_in_its_own_slot() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-publication-accessibility-slot-acceptance");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+    let work_id = create_accessibility_test_work(&schema, &context, &seed);
+
+    // Each additional standard on the one e-publication type the database lets carry it, and
+    // every WCAG standard beside it: every enum member reaches its own slot through the API.
+    let additional_types = [
+        (AccessibilityStandard::EpubA11y10aa, PublicationType::Epub),
+        (AccessibilityStandard::EpubA11y10aaa, PublicationType::Epub),
+        (AccessibilityStandard::EpubA11y11aa, PublicationType::Epub),
+        (AccessibilityStandard::EpubA11y11aaa, PublicationType::Epub),
+        (AccessibilityStandard::PdfUa1, PublicationType::Pdf),
+        (AccessibilityStandard::PdfUa2, PublicationType::Pdf),
+    ];
+    for (index, (additional, publication_type)) in additional_types.into_iter().enumerate() {
+        let standard =
+            PRIMARY_ACCESSIBILITY_STANDARDS[index % PRIMARY_ACCESSIBILITY_STANDARDS.len()];
+
+        // Created with both slots filled.
+        let created = create_with_data(
+            &schema,
+            &context,
+            "createPublication",
+            "NewPublication",
+            "publicationId",
+            make_new_accessible_publication(
+                work_id,
+                publication_type,
+                Some(standard),
+                Some(additional),
+                None,
+            ),
+        );
+        let created = Publication::from_id(pool.as_ref(), &json_uuid(&created["publicationId"]))
+            .expect("Failed to fetch publication");
+        assert_eq!(created.accessibility_standard, Some(standard));
+        assert_eq!(created.accessibility_additional_standard, Some(additional));
+
+        // Updated through every WCAG standard, alone and beside the additional standard.
+        for primary in PRIMARY_ACCESSIBILITY_STANDARDS {
+            for with_additional in [None, Some(additional)] {
+                let mut patch = patch_publication(&created);
+                patch.accessibility_standard = Some(primary);
+                patch.accessibility_additional_standard = with_additional;
+                update_with_data(
+                    &schema,
+                    &context,
+                    "updatePublication",
+                    "PatchPublication",
+                    "publicationId",
+                    patch,
+                );
+                let stored = Publication::from_id(pool.as_ref(), &created.publication_id)
+                    .expect("Failed to fetch publication");
+                assert_eq!(stored.accessibility_standard, Some(primary));
+                assert_eq!(stored.accessibility_additional_standard, with_additional);
+            }
+        }
+
+        // Free the work's one publication of this type for the next case.
+        let stored = Publication::from_id(pool.as_ref(), &created.publication_id)
+            .expect("Failed to fetch publication");
+        stored
+            .delete(pool.as_ref())
+            .expect("Failed to delete publication");
+    }
+
+    // Each EAA exception persists, and the slot invariant introduces no exclusivity of its own.
+    for exception in [
+        AccessibilityException::MicroEnterprises,
+        AccessibilityException::DisproportionateBurden,
+        AccessibilityException::FundamentalAlteration,
+    ] {
+        let created = create_with_data(
+            &schema,
+            &context,
+            "createPublication",
+            "NewPublication",
+            "publicationId",
+            make_new_accessible_publication(
+                work_id,
+                PublicationType::Epub,
+                None,
+                None,
+                Some(exception),
+            ),
+        );
+        let created = Publication::from_id(pool.as_ref(), &json_uuid(&created["publicationId"]))
+            .expect("Failed to fetch publication");
+        assert_eq!(created.accessibility_exception, Some(exception));
+        created
+            .delete(pool.as_ref())
+            .expect("Failed to delete publication");
+    }
+}
+
+#[test]
+fn graphql_slot_valid_accessibility_states_the_database_forbids_are_still_refused_by_it() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-publication-accessibility-db-rules");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+    let work_id = create_accessibility_test_work(&schema, &context, &seed);
+    let slot_errors = [
+        thoth_errors::ThothError::AccessibilityStandardSlotError.to_string(),
+        thoth_errors::ThothError::AccessibilityAdditionalStandardSlotError.to_string(),
+    ];
+
+    // Correctly slotted, but outside the pre-existing database rules this task leaves unchanged:
+    // a standard beside an exception, an additional standard without a primary one, and a
+    // standard on a print Publication.
+    for (publication_type, standard, additional, exception, constraint) in [
+        (
+            PublicationType::Epub,
+            Some(AccessibilityStandard::Wcag21aa),
+            Some(AccessibilityStandard::EpubA11y11aa),
+            Some(AccessibilityException::MicroEnterprises),
+            "check_standard_or_exception",
+        ),
+        (
+            PublicationType::Epub,
+            None,
+            Some(AccessibilityStandard::EpubA11y11aa),
+            None,
+            "check_standard_or_exception",
+        ),
+        (
+            PublicationType::Paperback,
+            Some(AccessibilityStandard::Wcag21aa),
+            None,
+            None,
+            "check_accessibility_standard_rules",
+        ),
+    ] {
+        let message = refused_publication_write(
+            &schema,
+            &context,
+            "createPublication",
+            "NewPublication",
+            make_new_accessible_publication(
+                work_id,
+                publication_type,
+                standard,
+                additional,
+                exception,
+            ),
+        );
+        assert!(
+            !slot_errors.contains(&message),
+            "The slot invariant must not refuse a correctly slotted state, got: {message}"
+        );
+        assert!(
+            message.contains(constraint),
+            "Expected the database's {constraint} to refuse it, got: {message}"
+        );
+    }
 }
 
 #[test]
@@ -3663,4 +4150,1210 @@ fn graphql_mutations_cover_all() {
         seed.publisher_id,
         "publisherId",
     );
+}
+
+// BE-01: the publisher package foundation must expose no public GraphQL
+// surface. See docs/engineering/ai-delivery/tasks/BE-01.md section 6.6.
+//
+// BE-03 deliberately makes `ThothPackage` and `PublisherCapability`
+// SDL-reachable for the first time, and only through the protected
+// `PublisherServiceConfiguration` type (BE-03 section 14.2). A blanket
+// "these strings must not appear anywhere in the SDL" assertion is therefore
+// intentionally false from BE-03 onwards. The security intent it encoded — that
+// no package or capability value is readable on the public `Publisher` type or
+// by an anonymous caller — is preserved below, and strengthened from a
+// whole-document string search into per-type assertions plus a reachability
+// assertion, because type reachability in the SDL is not value exposure.
+
+// The extraction these guards depend on is brace-balanced and string-aware, so
+// each guard inspects the **whole** declaration. See
+// `crate::graphql::sdl_support::sdl_block` for why a `split_once('}')`
+// extraction silently truncated the public `Publisher` type at `imprints`.
+use crate::graphql::sdl_support::sdl_block;
+
+#[test]
+fn the_public_publisher_type_exposes_no_package_capability_or_configuration_field() {
+    let schema = create_schema();
+    let sdl = schema.as_sdl();
+    let publisher_type = sdl_block(&sdl, "type Publisher {");
+
+    // Coverage precondition. `imprints` carries a nested object default, which
+    // the previous extraction treated as the end of the type; these two fields
+    // are declared after it. Asserting them here means the prohibitions below
+    // are known to have been applied to the whole declaration rather than to a
+    // truncated prefix of it.
+    for post_imprints_sentinel in ["contacts(", "distributionPlatforms:"] {
+        assert!(
+            publisher_type.contains(post_imprints_sentinel),
+            "guard coverage is incomplete: `{post_imprints_sentinel}` is declared after \
+             `imprints` but was not extracted: {publisher_type}"
+        );
+    }
+
+    for forbidden in [
+        "subscriptionPackage",
+        "ThothPackage",
+        "effectiveCapabilities",
+        "capabilities",
+        "PublisherCapability",
+        // No configuration-version field of any spelling.
+        "serviceConfiguration",
+        "configurationVersion",
+        "expectedUpdatedAt",
+        "serviceConfigurationUpdatedAt",
+    ] {
+        assert!(
+            !publisher_type.contains(forbidden),
+            "the public Publisher type must not expose `{forbidden}`: {publisher_type}"
+        );
+    }
+
+    // The publisher input types stay package-free too.
+    for input in ["input NewPublisher {", "input PatchPublisher {"] {
+        let block = sdl_block(&sdl, input);
+        assert!(!block.contains("subscriptionPackage"));
+        assert!(!block.contains("apabilit"));
+    }
+}
+
+#[test]
+fn metrics_dashboard_url_is_public_on_publisher_and_writable_only_through_its_own_mutation() {
+    let schema = create_schema();
+    let sdl = schema.as_sdl();
+
+    let publisher_type = sdl_block(&sdl, "type Publisher {");
+    assert!(publisher_type.contains("metricsDashboardUrl: String"));
+    assert!(!publisher_type.contains("metricsDashboardUrl: String!"));
+
+    // The existing publisher inputs cannot carry it, so `updatePublisher` can
+    // neither set nor clear it.
+    for input in ["input NewPublisher {", "input PatchPublisher {"] {
+        assert!(!sdl_block(&sdl, input).contains("metricsDashboardUrl"));
+    }
+
+    let mutation_type = sdl_block(&sdl, "type MutationRoot {");
+    assert!(mutation_type.contains("setPublisherMetricsDashboardUrl("));
+}
+
+#[test]
+fn cms_url_is_public_on_publisher_and_writable_only_through_its_own_mutation() {
+    let schema = create_schema();
+    let sdl = schema.as_sdl();
+
+    let publisher_type = sdl_block(&sdl, "type Publisher {");
+    assert!(publisher_type.contains("cmsUrl: String"));
+    assert!(!publisher_type.contains("cmsUrl: String!"));
+
+    for input in ["input NewPublisher {", "input PatchPublisher {"] {
+        assert!(!sdl_block(&sdl, input).contains("cmsUrl"));
+    }
+
+    let mutation_type = sdl_block(&sdl, "type MutationRoot {");
+    assert!(mutation_type.contains("setPublisherCmsUrl("));
+}
+
+#[test]
+fn package_and_capability_enums_are_sdl_reachable_only_through_protected_configuration() {
+    let schema = create_schema();
+    let sdl = schema.as_sdl();
+
+    // Both enums are reachable, exactly as BE-03 section 14.2 requires.
+    assert_eq!(sdl.matches("enum ThothPackage {").count(), 1);
+    assert_eq!(sdl.matches("enum PublisherCapability {").count(), 1);
+
+    // `PublisherCapability` is returned by exactly one field in the whole
+    // schema, and that field is on the protected configuration type.
+    let capability_fields: Vec<&str> = sdl
+        .lines()
+        .filter(|line| {
+            line.contains("PublisherCapability!]!") || line.contains(": PublisherCapability")
+        })
+        .collect();
+    assert_eq!(
+        capability_fields.len(),
+        1,
+        "exactly one field may return PublisherCapability, got: {capability_fields:?}"
+    );
+    assert!(capability_fields[0].contains("effectiveCapabilities: [PublisherCapability!]!"));
+    assert!(sdl_block(&sdl, "type PublisherServiceConfiguration {")
+        .contains("effectiveCapabilities: [PublisherCapability!]!"));
+
+    // Every `ThothPackage` reference is on the protected configuration type, in
+    // the superuser-only mutation input, or in a superuser-only report
+    // argument. Nothing else in the schema mentions the package.
+    assert!(sdl_block(&sdl, "type PublisherServiceConfiguration {")
+        .contains("subscriptionPackage: ThothPackage!"));
+    assert!(
+        sdl_block(&sdl, "input ReplacePublisherServiceConfigurationInput {")
+            .contains("subscriptionPackage: ThothPackage!")
+    );
+    for line in sdl.lines().filter(|line| line.contains("ThothPackage")) {
+        let is_enum_declaration = line.contains("enum ThothPackage {");
+        let is_protected_field = line.trim() == "subscriptionPackage: ThothPackage!";
+        let is_protected_argument = line.contains("publisherServiceConfigurations(")
+            || line.contains("publisherServiceConfigurationCount(");
+        assert!(
+            is_enum_declaration || is_protected_field || is_protected_argument,
+            "unexpected ThothPackage reference in the SDL: {line}"
+        );
+    }
+    assert_eq!(
+        sdl.matches("subscriptionPackage: ThothPackage!").count(),
+        2,
+        "exactly the protected type field and the superuser input field"
+    );
+}
+
+#[test]
+fn publisher_queries_reject_package_selection_for_all_callers() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+
+    let queries = [
+        "{ publishers(limit: 10) { publisherId subscriptionPackage } }",
+        "{ publishers(limit: 10) { publisherId capabilities } }",
+        "{ publisherCount(subscriptionPackage: \"OASIS\") }",
+    ];
+
+    let anonymous = test_db::test_context_anonymous(pool.clone());
+    let authenticated = test_db::test_context(pool.clone(), "ordinary-user");
+    let superuser = test_db::test_context_with_user(pool.clone(), test_db::test_superuser("su-1"));
+
+    for context in [&anonymous, &authenticated, &superuser] {
+        for query in queries {
+            let result = block_on_graphql(juniper::execute(
+                query,
+                None,
+                &schema,
+                &Variables::new(),
+                context,
+            ));
+            assert!(
+                result.is_err(),
+                "Query unexpectedly passed validation: {query}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ordinary_publisher_inputs_reject_subscription_package() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+
+    let create = r#"mutation {
+      createPublisher(data: { publisherName: "Package Press", subscriptionPackage: "OASIS" }) { publisherId }
+    }"#;
+    let patch = r#"mutation {
+      updatePublisher(data: {
+        publisherId: "00000000-0000-0000-0000-000000000001",
+        publisherName: "Package Press",
+        subscriptionPackage: "SPHINX"
+      }) { publisherId }
+    }"#;
+
+    // Schema validation must reject the unknown input field for every caller,
+    // superusers included: no ordinary publisher mutation can set a package.
+    let ordinary = test_db::test_context(pool.clone(), "ordinary-user");
+    let superuser = test_db::test_context_with_user(pool.clone(), test_db::test_superuser("su-2"));
+    for context in [&ordinary, &superuser] {
+        for mutation in [create, patch] {
+            let result = block_on_graphql(juniper::execute(
+                mutation,
+                None,
+                &schema,
+                &Variables::new(),
+                context,
+            ));
+            assert!(
+                result.is_err(),
+                "Mutation unexpectedly passed validation: {mutation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ordinary_publisher_mutations_leave_package_unchanged() {
+    use crate::model::publisher::ThothPackage;
+    use diesel::prelude::*;
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let context = test_db::test_context_with_user(pool.clone(), test_db::test_superuser("su-3"));
+
+    let publisher_org = format!("org-{}", Uuid::new_v4());
+    let created = create_with_data(
+        &schema,
+        &context,
+        "createPublisher",
+        "NewPublisher",
+        "publisherId",
+        make_new_publisher(&publisher_org),
+    );
+    let publisher_id = json_uuid(&created["publisherId"]);
+
+    // Ordinary create carries no package field; the database default applies.
+    let created_model = Publisher::from_id(pool.as_ref(), &publisher_id).unwrap();
+    assert_eq!(created_model.subscription_package, ThothPackage::Oasis);
+
+    // Simulate a package assigned outside BE-01's surface, then prove the
+    // ordinary patch mutation cannot change or reset it.
+    {
+        let mut connection = pool.get().expect("Failed to get DB connection");
+        diesel::sql_query(format!(
+            "UPDATE publisher SET subscription_package = 'OBELISK' \
+             WHERE publisher_id = '{publisher_id}'"
+        ))
+        .execute(&mut connection)
+        .expect("Failed to set package fixture");
+    }
+
+    let publisher = Publisher::from_id(pool.as_ref(), &publisher_id).unwrap();
+    update_with_data(
+        &schema,
+        &context,
+        "updatePublisher",
+        "PatchPublisher",
+        "publisherId",
+        patch_publisher(&publisher),
+    );
+
+    let updated = Publisher::from_id(pool.as_ref(), &publisher_id).unwrap();
+    assert!(updated.publisher_name.ends_with("Updated"));
+    assert_eq!(updated.subscription_package, ThothPackage::Obelisk);
+}
+
+// THOTH-CHAPTER-01 / #803 Phase B — the single-parent rule surfaces a deterministic,
+// safe client error through the GraphQL mutation boundary, and it is an integrity
+// rule independent of authorization.
+#[test]
+fn create_work_relation_rejects_second_book_chapter_parent_through_graphql() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-803-graphql");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+
+    let publisher_org = format!("org-{}", Uuid::new_v4());
+    let publisher = create_with_data(
+        &schema,
+        &context,
+        "createPublisher",
+        "NewPublisher",
+        "publisherId",
+        make_new_publisher(&publisher_org),
+    );
+    let publisher_id = json_uuid(&publisher["publisherId"]);
+    let imprint = create_with_data(
+        &schema,
+        &context,
+        "createImprint",
+        "NewImprint",
+        "imprintId",
+        make_new_imprint(publisher_id),
+    );
+    let imprint_id = json_uuid(&imprint["imprintId"]);
+
+    let book_a = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_book_work(imprint_id, Doi::from_str("10.1234/803-book-a").unwrap()),
+    );
+    let book_a_id = json_uuid(&book_a["workId"]);
+    let book_b = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_book_work(imprint_id, Doi::from_str("10.1234/803-book-b").unwrap()),
+    );
+    let book_b_id = json_uuid(&book_b["workId"]);
+    let chapter = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_work(
+            imprint_id,
+            WorkType::BookChapter,
+            Doi::from_str("10.1234/803-chapter").unwrap(),
+        ),
+    );
+    let chapter_id = json_uuid(&chapter["workId"]);
+
+    let has_child = |relator: Uuid, related: Uuid| NewWorkRelation {
+        relator_work_id: relator,
+        related_work_id: related,
+        relation_type: RelationType::HasChild,
+        relation_ordinal: 1,
+    };
+    let mutation =
+        "mutation($data: NewWorkRelation!) { createWorkRelation(data: $data) { workRelationId } }";
+
+    // First parent, authorized caller: succeeds through the mutation.
+    let first = create_with_data(
+        &schema,
+        &context,
+        "createWorkRelation",
+        "NewWorkRelation",
+        "workRelationId",
+        has_child(book_a_id, chapter_id),
+    );
+    assert!(
+        first.get("workRelationId").is_some(),
+        "first parent should succeed"
+    );
+
+    // Second distinct parent, STILL an authorized caller: rejected by the integrity
+    // rule, surfaced as a deterministic, safe client message.
+    let mut vars = Variables::new();
+    insert_var(&mut vars, "data", has_child(book_b_id, chapter_id));
+    let (_value, errors) =
+        block_on_graphql(juniper::execute(mutation, None, &schema, &vars, &context))
+            .expect("GraphQL execution should succeed with a field error");
+    assert!(
+        !errors.is_empty(),
+        "a second distinct parent must return an error"
+    );
+    assert!(
+        errors[0]
+            .error()
+            .message()
+            .contains("A book chapter may belong to only one parent work"),
+        "unexpected client error message: {}",
+        errors[0].error().message()
+    );
+
+    // Unauthorized caller: rejected by authorization, NOT by the integrity rule, and
+    // gains no ability from the new rule.
+    let anon = test_db::test_context_anonymous(pool.clone());
+    let chapter_two = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_work(
+            imprint_id,
+            WorkType::BookChapter,
+            Doi::from_str("10.1234/803-chapter-two").unwrap(),
+        ),
+    );
+    let chapter_two_id = json_uuid(&chapter_two["workId"]);
+    let mut anon_vars = Variables::new();
+    insert_var(&mut anon_vars, "data", has_child(book_a_id, chapter_two_id));
+    let (_anon_value, anon_errors) =
+        block_on_graphql(juniper::execute(mutation, None, &schema, &anon_vars, &anon))
+            .expect("GraphQL execution should succeed with a field error");
+    assert!(
+        !anon_errors.is_empty(),
+        "an unauthorized caller must be rejected"
+    );
+    let anon_message = anon_errors[0].error().message().to_string();
+    assert!(
+        !anon_message.contains("A book chapter may belong to only one parent work"),
+        "unauthorized rejection must come from authorization, not the integrity rule; got: {anon_message}"
+    );
+}
+
+/// `API-IMPORT-ORCID-BATCH-01`: exact batch contributor lookup by ORCID.
+///
+/// The field exists to remove the ORCID N+1 pattern in bulk import. It is an
+/// exact identity lookup and must never inherit the substring semantics of
+/// `contributors(filter:)`.
+mod contributors_by_orcids {
+    use super::*;
+
+    const QUERY: &str = r#"
+        query ContributorsByOrcids($orcids: [Orcid!]!) {
+            contributorsByOrcids(orcids: $orcids) {
+                contributorId
+                orcid
+                fullName
+            }
+        }
+    "#;
+
+    fn raw_orcid(value: &str) -> Orcid {
+        serde_json::from_str(&format!("\"{value}\""))
+            .expect("Failed to deserialize raw ORCID scalar")
+    }
+
+    fn seed_contributor(pool: &crate::db::PgPool, orcid: &str) -> Contributor {
+        let suffix = unique("BatchOrcid");
+        Contributor::create(
+            pool,
+            &NewContributor {
+                first_name: Some("Batch".to_string()),
+                last_name: suffix.clone(),
+                full_name: format!("Batch {suffix}"),
+                orcid: Some(raw_orcid(orcid)),
+                website: None,
+            },
+        )
+        .expect("Failed to create contributor")
+    }
+
+    fn returned_ids(payload: &JsonValue) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = payload["contributorsByOrcids"]
+            .as_array()
+            .expect("expected a contributor list")
+            .iter()
+            .map(|entry| json_uuid(&entry["contributorId"]))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Multiple known ORCIDs resolve in one request; unknown values are omitted
+    /// rather than erroring. Executed anonymously, because this read must keep
+    /// exactly the public exposure of the existing contributor reads.
+    #[test]
+    fn resolves_multiple_known_values_anonymously_and_omits_unknown() {
+        let (_guard, pool) = test_db::setup_test_db();
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(pool.clone());
+
+        let first = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0002-1825-0097");
+        let second = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0001-2345-6789");
+        let unrelated = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0003-1111-2222");
+
+        let mut vars = Variables::new();
+        insert_var(
+            &mut vars,
+            "orcids",
+            vec![
+                raw_orcid("https://orcid.org/0000-0002-1825-0097"),
+                raw_orcid("https://orcid.org/0000-0001-2345-6789"),
+                raw_orcid("https://orcid.org/0000-0009-9999-9999"),
+            ],
+        );
+
+        let payload = execute_graphql(&schema, &context, QUERY, Some(vars));
+        let ids = returned_ids(&payload);
+
+        let mut expected = vec![first.contributor_id, second.contributor_id];
+        expected.sort();
+        assert_eq!(ids, expected);
+        assert!(!ids.contains(&unrelated.contributor_id));
+    }
+
+    /// Duplicate inputs are accepted, but each matching contributor comes back
+    /// at most once.
+    #[test]
+    fn returns_each_match_at_most_once_for_duplicate_input() {
+        let (_guard, pool) = test_db::setup_test_db();
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(pool.clone());
+
+        let contributor = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0002-1825-0097");
+
+        let mut vars = Variables::new();
+        insert_var(
+            &mut vars,
+            "orcids",
+            vec![
+                raw_orcid("https://orcid.org/0000-0002-1825-0097"),
+                raw_orcid("https://orcid.org/0000-0002-1825-0097"),
+                raw_orcid("https://orcid.org/0000-0002-1825-0097"),
+            ],
+        );
+
+        let payload = execute_graphql(&schema, &context, QUERY, Some(vars));
+        assert_eq!(returned_ids(&payload), vec![contributor.contributor_id]);
+    }
+
+    /// Empty input returns `[]` and never reaches the contributor table. The
+    /// deliberately unusable pool is the proof: any database access would
+    /// surface as a connection error instead of an empty list.
+    #[test]
+    fn returns_empty_for_empty_input_without_querying_the_database() {
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(std::sync::Arc::new(test_db::failing_pool()));
+
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "orcids", Vec::<Orcid>::new());
+
+        let payload = execute_graphql(&schema, &context, QUERY, Some(vars));
+        assert_eq!(
+            payload["contributorsByOrcids"]
+                .as_array()
+                .expect("expected a contributor list")
+                .len(),
+            0
+        );
+    }
+
+    /// Over the bound the field errors clearly, does not truncate, and performs
+    /// no database lookup - again proven by the unusable pool.
+    #[test]
+    fn rejects_more_than_one_thousand_values_without_querying_the_database() {
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(std::sync::Arc::new(test_db::failing_pool()));
+
+        let oversized: Vec<Orcid> = (0..1001)
+            .map(|index| {
+                raw_orcid(&format!(
+                    "https://orcid.org/0000-0002-{:04}-{:04}",
+                    index / 10000,
+                    index % 10000
+                ))
+            })
+            .collect();
+        assert_eq!(oversized.len(), 1001);
+
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "orcids", oversized);
+
+        let (value, errors) =
+            block_on_graphql(juniper::execute(QUERY, None, &schema, &vars, &context))
+                .expect("GraphQL execution should succeed with a field error");
+
+        assert!(!errors.is_empty(), "over-limit input must return an error");
+        let message = errors[0].error().message().to_string();
+        assert!(
+            message.contains("1000") && message.contains("1001"),
+            "expected a clear bound error naming the limit and the supplied count, got: {message}"
+        );
+        assert!(
+            !message.contains("Database error"),
+            "the bound must be enforced before any database access, got: {message}"
+        );
+
+        let payload = serde_json::to_value(value).expect("Failed to serialize GraphQL response");
+        assert!(
+            payload.get("contributorsByOrcids").is_none()
+                || payload["contributorsByOrcids"].is_null(),
+            "no truncated result may be returned, got: {payload:?}"
+        );
+    }
+
+    /// Exactly 1000 values is accepted - the bound is inclusive.
+    #[test]
+    fn accepts_exactly_one_thousand_values() {
+        let (_guard, pool) = test_db::setup_test_db();
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(pool.clone());
+
+        let known = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0002-1825-0097");
+
+        let mut orcids: Vec<Orcid> = (0..999)
+            .map(|index| {
+                raw_orcid(&format!(
+                    "https://orcid.org/0000-0004-{:04}-{:04}",
+                    index / 10000,
+                    index % 10000
+                ))
+            })
+            .collect();
+        orcids.push(raw_orcid("https://orcid.org/0000-0002-1825-0097"));
+        assert_eq!(orcids.len(), 1000);
+
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "orcids", orcids);
+
+        let payload = execute_graphql(&schema, &context, QUERY, Some(vars));
+        assert_eq!(returned_ids(&payload), vec![known.contributor_id]);
+    }
+
+    /// Partial identifiers never match: this field is exact equality, not the
+    /// `ILIKE '%..%'` behaviour of `contributors(filter:)`.
+    #[test]
+    fn never_matches_partial_identifiers() {
+        let (_guard, pool) = test_db::setup_test_db();
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(pool.clone());
+
+        seed_contributor(pool.as_ref(), "https://orcid.org/0000-0002-1825-0097");
+
+        for partial in [
+            "0000-0002-1825-0097",
+            "https://orcid.org/0000-0002-1825-009",
+            "https://orcid.org/0000-0002-1825",
+            "orcid.org/0000-0002-1825-0097",
+        ] {
+            let mut vars = Variables::new();
+            insert_var(&mut vars, "orcids", vec![raw_orcid(partial)]);
+            let payload = execute_graphql(&schema, &context, QUERY, Some(vars));
+            assert!(
+                returned_ids(&payload).is_empty(),
+                "partial ORCID {partial:?} must never match"
+            );
+        }
+    }
+
+    /// Structural performance proof for `API-IMPORT-ORCID-BATCH-01` - no
+    /// wall-clock threshold is asserted.
+    ///
+    /// One resolver invocation carrying 500 ORCIDs issues **exactly one**
+    /// contributor statement, and that statement is set-based (`= ANY`). A
+    /// per-ORCID lookup loop would show up here as 500 statements.
+    #[test]
+    fn a_five_hundred_value_request_issues_exactly_one_set_based_contributor_statement() {
+        let (_guard, pool) = test_db::setup_test_db();
+        let schema = create_schema();
+        let known = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0002-1825-0097");
+
+        // A measured pool with Diesel instrumentation installed, as used by the
+        // existing set-based loader evidence.
+        let probe = crate::graphql::dataloader::fixture::SqlProbe::install(&test_db::test_db_url());
+        let context = test_db::test_context_anonymous(std::sync::Arc::clone(&probe.pool));
+
+        let mut orcids: Vec<Orcid> = (0..499)
+            .map(|index| raw_orcid(&format!("https://orcid.org/0000-0004-0000-{index:04}")))
+            .collect();
+        orcids.push(raw_orcid("https://orcid.org/0000-0002-1825-0097"));
+        assert_eq!(orcids.len(), 500);
+
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "orcids", orcids);
+
+        probe.start();
+        let payload = execute_graphql(&schema, &context, QUERY, Some(vars));
+        let statements: Vec<String> = probe
+            .captured_statements()
+            .into_iter()
+            .filter(|sql| sql.contains("\"contributor\""))
+            .collect();
+
+        assert_eq!(returned_ids(&payload), vec![known.contributor_id]);
+        assert_eq!(
+            statements.len(),
+            1,
+            "expected exactly one contributor statement, got: {statements:?}"
+        );
+        assert!(
+            statements[0].contains("= ANY"),
+            "expected a set-based predicate, got: {}",
+            statements[0]
+        );
+    }
+
+    /// The pre-existing substring search is untouched: the same partial value
+    /// that the new exact field rejects still matches through
+    /// `contributors(filter:)`.
+    #[test]
+    fn existing_contributors_filter_semantics_are_unchanged() {
+        let (_guard, pool) = test_db::setup_test_db();
+        let schema = create_schema();
+        let context = test_db::test_context_anonymous(pool.clone());
+
+        let contributor = seed_contributor(pool.as_ref(), "https://orcid.org/0000-0002-1825-0097");
+
+        let filter_query = r#"
+            query FilteredContributors($filter: String!) {
+                contributors(limit: 10, filter: $filter) { contributorId }
+            }
+        "#;
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "filter", "0000-0002-1825-0097".to_string());
+        let payload = execute_graphql(&schema, &context, filter_query, Some(vars));
+
+        let ids: Vec<Uuid> = payload["contributors"]
+            .as_array()
+            .expect("expected a contributor list")
+            .iter()
+            .map(|entry| json_uuid(&entry["contributorId"]))
+            .collect();
+        assert_eq!(ids, vec![contributor.contributor_id]);
+    }
+}
+
+/// `MET-WP11-B-LEGACY-FK-ERRORS` (#990): every Metrics foreign key to a legacy
+/// parent is `NO ACTION`, so a referenced publisher, imprint, work, publication
+/// or institution cannot be deleted. These tests prove the refusal reaches the
+/// GraphQL client as the static parent-group message, that nothing is deleted
+/// (including through the legacy `ON DELETE CASCADE` chain), and that
+/// authorization is still decided before the database is reached.
+///
+/// No seed creates a file, pending upload, additional-resource or
+/// featured-video file row, and no seed imprint has hosting columns, so the
+/// cleanup plan of a refused `deleteWork` or `deletePublication` is empty and
+/// no external storage call can follow even a wrongly successful delete.
+mod metrics_legacy_parent_deletes {
+    use super::*;
+    use crate::model::metric_platform::tests::{scalar_i64, setup_registry_db};
+    use crate::model::metric_record::tests::{insert_record_fixture, RecordFixture};
+    use diesel::sql_types::{Nullable, Text, Uuid as SqlUuid};
+    use diesel::{sql_query, RunQueryDsl};
+
+    const PUBLISHER_MESSAGE: &str = "Metrics data can only refer to an existing publisher, and a publisher that Metrics data refers to cannot be deleted.";
+    const WORK_OR_PUBLICATION_MESSAGE: &str = "Metrics data can only refer to an existing work or publication, and a work or publication that Metrics data refers to cannot be deleted, directly or by deleting its work, imprint or publisher.";
+    const INSTITUTION_MESSAGE: &str = "Metrics data can only refer to an existing institution, and an institution that Metrics data refers to cannot be deleted.";
+
+    /// One legacy `publisher -> imprint -> work -> publication -> location`
+    /// chain. The imprint has no hosting columns.
+    struct Chain {
+        publisher_id: Uuid,
+        imprint_id: Uuid,
+        work_id: Uuid,
+        publication_id: Uuid,
+        location_id: Uuid,
+    }
+
+    fn chain(pool: &crate::db::PgPool) -> Chain {
+        let publisher = test_db::create_publisher(pool);
+        let imprint = test_db::create_imprint(pool, &publisher);
+        let work = test_db::create_work(pool, &imprint);
+        let publication = test_db::create_publication(pool, &work);
+        let location = Location::create(pool, &make_new_location(publication.publication_id, true))
+            .expect("Failed to create location");
+        Chain {
+            publisher_id: publisher.publisher_id,
+            imprint_id: imprint.imprint_id,
+            work_id: work.work_id,
+            publication_id: publication.publication_id,
+            location_id: location.location_id,
+        }
+    }
+
+    /// Insert one canonical Metrics record that references exactly the given
+    /// legacy rows, and return its id.
+    fn insert_metric_record(
+        pool: &crate::db::PgPool,
+        fixture: &RecordFixture,
+        work_id: Uuid,
+        publication_id: Option<Uuid>,
+        institution_id: Option<Uuid>,
+    ) -> Uuid {
+        let record_id = Uuid::new_v4();
+        let mut connection = pool.get().expect("Failed to get DB connection");
+        sql_query(
+            "INSERT INTO metric_record \
+                 (record_id, identity_hash, work_id, publication_id, institution_id, platform_id, \
+                  measure_id, period_start, period_end, reporting_grain, winning_source_account_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, DATE '2026-07-01', DATE '2026-08-01', 'MONTH', $8)",
+        )
+        .bind::<SqlUuid, _>(record_id)
+        .bind::<Text, _>(format!("h4-{record_id}"))
+        .bind::<SqlUuid, _>(work_id)
+        .bind::<Nullable<SqlUuid>, _>(publication_id)
+        .bind::<Nullable<SqlUuid>, _>(institution_id)
+        .bind::<SqlUuid, _>(fixture.platform_id)
+        .bind::<SqlUuid, _>(fixture.measure_id)
+        .bind::<SqlUuid, _>(fixture.source_account_id)
+        .execute(&mut connection)
+        .expect("Failed to insert metric_record seed");
+        record_id
+    }
+
+    /// Insert one publisher-level Metrics row (a platform approval).
+    fn insert_publisher_approval(
+        pool: &crate::db::PgPool,
+        fixture: &RecordFixture,
+        publisher_id: Uuid,
+    ) {
+        let mut connection = pool.get().expect("Failed to get DB connection");
+        sql_query(
+            "INSERT INTO metric_publisher_platform_approval \
+                 (publisher_id, platform_id, usage_submission_enabled, sales_submission_enabled, \
+                  approval_status) \
+             VALUES ($1, $2, FALSE, FALSE, 'PENDING')",
+        )
+        .bind::<SqlUuid, _>(publisher_id)
+        .bind::<SqlUuid, _>(fixture.platform_id)
+        .execute(&mut connection)
+        .expect("Failed to insert metric_publisher_platform_approval seed");
+    }
+
+    fn count(pool: &crate::db::PgPool, table: &str, column: &str, id: Uuid) -> i64 {
+        scalar_i64(
+            pool,
+            &format!("(SELECT COUNT(*) FROM {table} WHERE {column} = '{id}')"),
+        )
+    }
+
+    fn assert_chain_intact(pool: &crate::db::PgPool, chain: &Chain, label: &str) {
+        for (table, column, id) in [
+            ("publisher", "publisher_id", chain.publisher_id),
+            ("imprint", "imprint_id", chain.imprint_id),
+            ("work", "work_id", chain.work_id),
+            ("publication", "publication_id", chain.publication_id),
+            ("location", "location_id", chain.location_id),
+        ] {
+            assert_eq!(
+                count(pool, table, column, id),
+                1,
+                "{label}: {table} was deleted"
+            );
+        }
+    }
+
+    /// Run a delete the API must refuse, and return the refusal's message and
+    /// error type. Modelled on `refused_publication_write`: `delete_with_id`
+    /// panics on any GraphQL error.
+    fn refused_delete(
+        schema: &Schema,
+        context: &Context,
+        mutation: &str,
+        arg_name: &str,
+        id: Uuid,
+        return_field: &str,
+    ) -> (String, Option<String>) {
+        let query =
+            format!("mutation($id: Uuid!) {{ {mutation}({arg_name}: $id) {{ {return_field} }} }}");
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "id", id);
+        let (value, errors) =
+            block_on_graphql(juniper::execute(&query, None, schema, &vars, context))
+                .expect("GraphQL execution should succeed with field errors");
+        let payload = serde_json::to_value(value).expect("Failed to serialize GraphQL response");
+        assert!(
+            !errors.is_empty(),
+            "Expected {mutation} to be refused, got: {payload:?}"
+        );
+        assert!(
+            payload.get(mutation).is_none() || payload[mutation].is_null(),
+            "Expected no {mutation} payload when refused, got: {payload:?}"
+        );
+        let error = serde_json::to_value(&errors[0]).expect("Failed to serialize GraphQL error");
+        (
+            errors[0].error().message().to_string(),
+            error["extensions"]["type"].as_str().map(str::to_string),
+        )
+    }
+
+    #[test]
+    fn metrics_references_refuse_legacy_deletes_with_static_messages() {
+        let (_guard, pool) = setup_registry_db();
+        let db = pool.as_ref();
+        let schema = create_schema();
+        let context = test_db::test_context_with_user(
+            pool.clone(),
+            test_db::test_superuser("user-h4-metrics-fk"),
+        );
+        let fixture = insert_record_fixture(db);
+
+        // deleteWork, blocked directly by a record on the work alone.
+        let work_case = chain(db);
+        let work_record = insert_metric_record(db, &fixture, work_case.work_id, None, None);
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deleteWork",
+            "workId",
+            work_case.work_id,
+            "workId",
+        );
+        assert_eq!(message, WORK_OR_PUBLICATION_MESSAGE);
+        assert_chain_intact(db, &work_case, "deleteWork");
+        assert_eq!(count(db, "metric_record", "record_id", work_record), 1);
+
+        // deletePublication, blocked directly by a record on the publication;
+        // its work is not being deleted, so only the publication key fires.
+        let publication_case = chain(db);
+        let publication_record = insert_metric_record(
+            db,
+            &fixture,
+            publication_case.work_id,
+            Some(publication_case.publication_id),
+            None,
+        );
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deletePublication",
+            "publicationId",
+            publication_case.publication_id,
+            "publicationId",
+        );
+        assert_eq!(message, WORK_OR_PUBLICATION_MESSAGE);
+        assert_chain_intact(db, &publication_case, "deletePublication");
+        assert_eq!(
+            count(db, "metric_record", "record_id", publication_record),
+            1
+        );
+
+        // deleteInstitution, blocked by a record on an unrelated work.
+        let institution = test_db::create_institution(db);
+        let institution_record = insert_metric_record(
+            db,
+            &fixture,
+            fixture.work_id,
+            None,
+            Some(institution.institution_id),
+        );
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deleteInstitution",
+            "institutionId",
+            institution.institution_id,
+            "institutionId",
+        );
+        assert_eq!(message, INSTITUTION_MESSAGE);
+        assert_eq!(
+            count(
+                db,
+                "institution",
+                "institution_id",
+                institution.institution_id
+            ),
+            1
+        );
+        assert_eq!(
+            count(db, "metric_record", "record_id", institution_record),
+            1
+        );
+
+        // deletePublisher, blocked directly by a publisher-level row; the
+        // publisher has no imprint, so no other key can fire.
+        let publisher = test_db::create_publisher(db);
+        insert_publisher_approval(db, &fixture, publisher.publisher_id);
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deletePublisher",
+            "publisherId",
+            publisher.publisher_id,
+            "publisherId",
+        );
+        assert_eq!(message, PUBLISHER_MESSAGE);
+        assert_eq!(
+            count(db, "publisher", "publisher_id", publisher.publisher_id),
+            1
+        );
+        assert_eq!(
+            count(
+                db,
+                "metric_publisher_platform_approval",
+                "publisher_id",
+                publisher.publisher_id
+            ),
+            1
+        );
+
+        // deleteImprint, blocked through the cascade by a record on a work in
+        // its chain.
+        let imprint_case = chain(db);
+        let imprint_record = insert_metric_record(db, &fixture, imprint_case.work_id, None, None);
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deleteImprint",
+            "imprintId",
+            imprint_case.imprint_id,
+            "imprintId",
+        );
+        assert_eq!(message, WORK_OR_PUBLICATION_MESSAGE);
+        assert_chain_intact(db, &imprint_case, "deleteImprint");
+        assert_eq!(count(db, "metric_record", "record_id", imprint_record), 1);
+
+        // deletePublisher, blocked through the cascade by a record on a work in
+        // its chain, with no publisher-level row.
+        let publisher_case = chain(db);
+        let publisher_record =
+            insert_metric_record(db, &fixture, publisher_case.work_id, None, None);
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deletePublisher",
+            "publisherId",
+            publisher_case.publisher_id,
+            "publisherId",
+        );
+        assert_eq!(message, WORK_OR_PUBLICATION_MESSAGE);
+        assert_chain_intact(db, &publisher_case, "deletePublisher cascade");
+        assert_eq!(count(db, "metric_record", "record_id", publisher_record), 1);
+    }
+
+    #[test]
+    fn metrics_references_do_not_preempt_delete_authorization() {
+        let (_guard, pool) = setup_registry_db();
+        let db = pool.as_ref();
+        let schema = create_schema();
+        let outsider = test_db::test_context_with_user(
+            pool.clone(),
+            test_db::test_user_with_role(
+                "user-h4-other-org",
+                Role::PublisherAdmin,
+                &format!("org-{}", Uuid::new_v4()),
+            ),
+        );
+        let fixture = insert_record_fixture(db);
+        let protected = chain(db);
+        let record = insert_metric_record(db, &fixture, protected.work_id, None, None);
+
+        for (mutation, arg_name, id) in [
+            ("deletePublisher", "publisherId", protected.publisher_id),
+            ("deleteWork", "workId", protected.work_id),
+        ] {
+            let (message, kind) =
+                refused_delete(&schema, &outsider, mutation, arg_name, id, arg_name);
+            // The legacy delete resolvers return `FieldResult` and convert
+            // `ThothError::Unauthorised` with the conventional projection: its
+            // `Display` text and no extensions. `tests/support::assert_no_access`
+            // accepts this form alongside the explicit `Unauthorized` /
+            // `NO_ACCESS` one.
+            assert_eq!(
+                message,
+                thoth_errors::ThothError::Unauthorised.to_string(),
+                "{mutation}"
+            );
+            assert_eq!(message, "Invalid credentials.", "{mutation}");
+            assert_eq!(kind, None, "{mutation}");
+            assert_ne!(message, PUBLISHER_MESSAGE, "{mutation}");
+            assert_ne!(message, WORK_OR_PUBLICATION_MESSAGE, "{mutation}");
+            assert_chain_intact(db, &protected, mutation);
+            assert_eq!(count(db, "metric_record", "record_id", record), 1);
+        }
+    }
+}
+
+/// A query nested to exactly the document depth limit, through the real
+/// `work`, `imprint`, `publisher`, `imprints` and `works` resolvers.
+fn document_at_the_depth_limit() -> String {
+    // The field that opens each level and an identifier of the type it
+    // returns.
+    let cycle = [
+        ("imprint", "imprintId"),
+        ("publisher", "publisherId"),
+        ("imprints", "imprintId"),
+        ("works", "workId"),
+    ];
+    // Two levels are the operation's own braces and `work`'s.
+    let levels = document_limits::MAX_DOCUMENT_DEPTH - 2;
+    let mut query = String::from("query($id: Uuid!) { work(workId: $id) { ");
+    let mut leaf = "workId";
+    for level in 0..levels {
+        let (field, identifier) = cycle[level % cycle.len()];
+        query += &format!("{field} {{ ");
+        leaf = identifier;
+    }
+    query += leaf;
+    query += &" }".repeat(levels + 2);
+    query
+}
+
+#[test]
+fn a_document_at_the_depth_limit_runs_on_a_worker_sized_stack() {
+    // Documents the limits allow must not exhaust the stack of the thread
+    // that serves them: an overflow aborts the process. An actix worker has
+    // Rust's default thread stack of 2 MiB, so run validation and async
+    // execution on a thread of that size. Measured on 2026-12-03, this test
+    // needs between 256 and 512 KiB in a release build and between 1.25 and
+    // 1.5 MiB in a debug build.
+    let nested = document_at_the_depth_limit();
+    assert_eq!(document_limits::check_document(&nested), None);
+    assert!(
+        document_limits::check_document(&nested.replacen(" }", " { a } }", 1)).is_some(),
+        "the nested document must sit exactly at the limit"
+    );
+
+    // The longest chain of fragment spreads the depth limit allows.
+    let links = document_limits::MAX_DOCUMENT_DEPTH - 2;
+    let mut spreads = String::from("{ ...f0 }");
+    for link in 0..links {
+        spreads += &format!(" fragment f{link} on QueryRoot {{ ...f{} }}", link + 1);
+    }
+    spreads += &format!(" fragment f{links} on QueryRoot {{ __typename }}");
+    assert_eq!(document_limits::check_document(&spreads), None);
+
+    let worker = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (_guard, pool) = test_db::setup_test_db();
+            let schema = create_schema();
+            let superuser = test_db::test_superuser("user-document-limits");
+            let context = test_db::test_context_with_user(pool.clone(), superuser);
+
+            let publisher = create_with_data(
+                &schema,
+                &context,
+                "createPublisher",
+                "NewPublisher",
+                "publisherId",
+                make_new_publisher("org-document-limits"),
+            );
+            let imprint = create_with_data(
+                &schema,
+                &context,
+                "createImprint",
+                "NewImprint",
+                "imprintId",
+                make_new_imprint(json_uuid(&publisher["publisherId"])),
+            );
+            let work = create_with_data(
+                &schema,
+                &context,
+                "createWork",
+                "NewWork",
+                "workId",
+                make_new_book_work(
+                    json_uuid(&imprint["imprintId"]),
+                    Doi::from_str("10.1234/document-limits").unwrap(),
+                ),
+            );
+
+            let mut vars = Variables::new();
+            insert_var(&mut vars, "id", json_uuid(&work["workId"]));
+            let data = execute_graphql(&schema, &context, &nested, Some(vars));
+            // Every level resolved: the innermost identifier is in the answer.
+            let mut value = &data["work"];
+            let mut levels = 0;
+            while value.is_object() || value.is_array() {
+                value = match value {
+                    JsonValue::Array(items) => &items[0],
+                    other => other
+                        .as_object()
+                        .and_then(|object| object.values().next())
+                        .expect("an empty object in the answer"),
+                };
+                levels += 1;
+            }
+            assert!(value.is_string(), "expected an identifier, got {value:?}");
+            assert!(levels >= document_limits::MAX_DOCUMENT_DEPTH - 2);
+
+            let data = execute_graphql(&schema, &context, &spreads, None);
+            assert_eq!(data["__typename"], "QueryRoot");
+        })
+        .expect("failed to start the worker-sized thread");
+    worker
+        .join()
+        .expect("the worker-sized thread did not finish");
+}
+
+#[test]
+fn the_scalars_of_the_public_schema_keep_their_names() {
+    // Client documents declare variables by these names. Juniper names the
+    // scalars of `uuid::Uuid` and `chrono::NaiveDate` itself and has renamed
+    // them between releases, so Thoth defines `Uuid` and `Date` itself.
+    let sdl = create_schema().as_sdl();
+    let scalars: Vec<&str> = sdl
+        .lines()
+        .filter_map(|line| line.strip_prefix("scalar "))
+        .collect();
+    assert_eq!(
+        scalars,
+        [
+            "BigInt",
+            "Date",
+            "Doi",
+            "Isbn",
+            "Orcid",
+            "Ror",
+            "Timestamp",
+            "Uuid"
+        ]
+    );
+
+    // The SDL does not print `@specifiedBy`, so read it from the schema.
+    let schema = create_schema();
+    let specified_by = |name: &str| {
+        schema
+            .schema
+            .concrete_type_by_name(name)
+            .and_then(|meta| meta.specified_by_url())
+            .map(|url| url.to_string())
+    };
+    assert_eq!(
+        specified_by("Date").as_deref(),
+        Some("https://graphql-scalars.dev/docs/scalars/date")
+    );
+    assert_eq!(specified_by("Uuid"), None);
 }

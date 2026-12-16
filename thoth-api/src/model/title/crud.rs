@@ -2,13 +2,13 @@ use super::{
     LocaleCode, NewTitle, NewTitleHistory, PatchTitle, Title, TitleField, TitleHistory,
     TitleOrderBy,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, PublisherId};
 use crate::schema::{title_history, work_title};
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, PgTextExpressionMethods, QueryDsl, RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Title {
     pub(crate) fn canonical_from_work_id(

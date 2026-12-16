@@ -62,10 +62,42 @@ pub fn setup(arguments: &ArgMatches) -> ThothResult<()> {
         println!("\n✅ Created Zitadel project: {}", project_name);
 
         // Create project user roles
+        // Declaring a role here makes a newly bootstrapped project carry it. It
+        // grants nothing: creating the role in a real identity provider,
+        // granting it to any account and issuing or rotating its credentials are
+        // separately authorized operational actions, outside this repository.
+        //
+        // `WORK_LIFECYCLE` and `CDN_WRITE` are absent from this list, which is a
+        // pre-existing gap recorded for a separate task rather than repaired
+        // here.
+        //
+        // The two Metrics service roles (`MET-WP5-01`, #907) are declared here
+        // as inert repository configuration only. This bootstrap declaration
+        // adds no Metrics role grant, and `MET-WP5-01` wires no GraphQL
+        // operation to either role.
+        //
+        // `ROR_SYNC_SERVICE` (ROR-SYNC-01C, thoth#1024) is declared the same
+        // way: declaring it grants it to no account.
         let roles = [
             ("SUPERUSER", "Superuser", "Superusers"),
             ("PUBLISHER_ADMIN", "Publisher Admin", "Publisher admins"),
             ("PUBLISHER_USER", "Publisher User", "Publisher users"),
+            (
+                "DISSEMINATION_WORKER",
+                "Dissemination Worker",
+                "Dissemination workers",
+            ),
+            (
+                "METRICS_INGEST_SERVICE",
+                "Metrics Ingest Service",
+                "Metrics services",
+            ),
+            (
+                "METRICS_READ_SERVICE",
+                "Metrics Read Service",
+                "Metrics services",
+            ),
+            ("ROR_SYNC_SERVICE", "ROR Sync Service", "ROR services"),
         ];
         for (role_key, display_name, group) in roles {
             management_client

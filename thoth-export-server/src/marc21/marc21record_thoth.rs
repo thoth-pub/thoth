@@ -440,7 +440,7 @@ fn contributor_fields(contributions: &[WorkContributions]) -> ThothResult<Vec<Fi
         let mut key = c.full_name.clone();
         let mut name_indicator = "0\\".to_string();
         if let Some(first_name) = &c.first_name {
-            key = format!("{}, {}", &c.last_name, first_name);
+            key = format!("{}, {}", c.last_name, first_name);
             name_indicator = "1\\".to_string();
         }
         match contributions_by_name.iter_mut().find(|(k, _, _)| *k == key) {
@@ -571,7 +571,7 @@ fn toc_field(relations: &[WorkRelations]) -> ThothResult<FieldRepr> {
         ));
     }
     // WorkQuery should already have retrieved these sorted by ordinal, but sort again for safety
-    chapters.sort_by(|a, b| a.relation_ordinal.cmp(&b.relation_ordinal));
+    chapters.sort_by_key(|a| a.relation_ordinal);
     let mut chapter_list = chapters.iter().peekable();
     let mut toc_field: FieldRepr = FieldRepr::from((b"505", "00"));
     let mut separator = " --";

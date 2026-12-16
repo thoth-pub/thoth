@@ -20,21 +20,24 @@ pub struct DoiDepositCrossref {}
 
 const DEPOSIT_ERROR: &str = "doideposit::crossref";
 const CROSSREF_NS: &[(&str, &str)] = &[
-    ("version", "5.3.1"),
-    ("xmlns", "http://www.crossref.org/schema/5.3.1"),
+    ("version", "5.4.0"),
+    ("xmlns", "http://www.crossref.org/schema/5.4.0"),
     ("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance"),
     (
         "xsi:schemaLocation",
-        "http://www.crossref.org/schema/5.3.1 http://www.crossref.org/schemas/crossref5.3.1.xsd",
+        "http://www.crossref.org/schema/5.4.0 http://www.crossref.org/schemas/crossref5.4.0.xsd",
     ),
     ("xmlns:ai", "http://www.crossref.org/AccessIndicators.xsd"),
     ("xmlns:jats", "http://www.ncbi.nlm.nih.gov/JATS1"),
     ("xmlns:fr", "http://www.crossref.org/fundref.xsd"),
+    // Required by JATS abstract markup such as `<jats:ext-link xlink:href="...">`,
+    // which Crossref rejects if the `xlink` prefix is not bound.
+    ("xmlns:xlink", "http://www.w3.org/1999/xlink"),
 ];
 
-// Output format based on schema documentation at https://data.crossref.org/reports/help/schema_doc/5.3.1/index.html
+// Output format based on schema documentation at https://data.crossref.org/reports/help/schema_doc/5.4.0/index.html
 // (retrieved via https://www.crossref.org/documentation/schema-library/xsd-schema-quick-reference/).
-// Output validity tested using tool at https://www.crossref.org/02publishers/parser.html
+// Output validity previously tested for schema version 5.3.1 using tool at https://www.crossref.org/02publishers/parser.html
 // (retrieved via https://www.crossref.org/documentation/member-setup/direct-deposit-xml/testing-your-xml/).
 impl XmlSpecification for DoiDepositCrossref {
     fn handle_event<W: Write>(w: &mut EventWriter<W>, works: &[Work]) -> ThothResult<()> {
@@ -138,7 +141,7 @@ impl XmlElementBlock<DoiDepositCrossref> for Work {
 
                 let mut chapters = self.relations.clone();
                 // WorkQuery should already have retrieved these sorted by ordinal, but sort again for safety
-                chapters.sort_by(|a, b| a.relation_ordinal.cmp(&b.relation_ordinal));
+                chapters.sort_by_key(|a| a.relation_ordinal);
                 for chapter in chapters
                     .iter()
                     .filter(|r| r.relation_type == RelationType::HAS_CHILD)
@@ -325,16 +328,31 @@ fn write_jats_content<W: Write>(content: &str, w: &mut EventWriter<W>) -> ThothR
                 let mut event_builder = XmlEvent::start_element(&*name);
 
                 // Add attributes
-                let attrs: Vec<(String, String)> = e
+                let attrs: ThothResult<Vec<(String, String)>> = e
                     .attributes()
-                    .flatten()
                     .map(|attr| {
-                        (
+                        let attr = attr.map_err(|err| {
+                            ThothError::InternalError(format!(
+                                "Error parsing JATS content attributes: {}",
+                                err
+                            ))
+                        })?;
+                        let value = attr
+                            .decode_and_unescape_value(reader.decoder())
+                            .map_err(|err| {
+                                ThothError::InternalError(format!(
+                                    "Error decoding JATS content attributes: {}",
+                                    err
+                                ))
+                            })?
+                            .into_owned();
+                        Ok((
                             String::from_utf8_lossy(attr.key.as_ref()).to_string(),
-                            String::from_utf8_lossy(&attr.value).to_string(),
-                        )
+                            value,
+                        ))
                     })
                     .collect();
+                let attrs = attrs?;
 
                 for (key, value) in &attrs {
                     event_builder = event_builder.attr(key.as_str(), value.as_str());
@@ -357,16 +375,31 @@ fn write_jats_content<W: Write>(content: &str, w: &mut EventWriter<W>) -> ThothR
                 let mut event_builder = XmlEvent::start_element(&*name);
 
                 // Add attributes
-                let attrs: Vec<(String, String)> = e
+                let attrs: ThothResult<Vec<(String, String)>> = e
                     .attributes()
-                    .flatten()
                     .map(|attr| {
-                        (
+                        let attr = attr.map_err(|err| {
+                            ThothError::InternalError(format!(
+                                "Error parsing JATS content attributes: {}",
+                                err
+                            ))
+                        })?;
+                        let value = attr
+                            .decode_and_unescape_value(reader.decoder())
+                            .map_err(|err| {
+                                ThothError::InternalError(format!(
+                                    "Error decoding JATS content attributes: {}",
+                                    err
+                                ))
+                            })?
+                            .into_owned();
+                        Ok((
                             String::from_utf8_lossy(attr.key.as_ref()).to_string(),
-                            String::from_utf8_lossy(&attr.value).to_string(),
-                        )
+                            value,
+                        ))
                     })
                     .collect();
+                let attrs = attrs?;
 
                 for (key, value) in &attrs {
                     event_builder = event_builder.attr(key.as_str(), value.as_str());
@@ -416,6 +449,7 @@ fn write_abstract_content_with_locale_code<W: Write>(
     locale_code: &str,
     w: &mut EventWriter<W>,
 ) -> ThothResult<()> {
+    let xml_lang = locale_code.replace('_', "-");
     let normalised_content = normalise_crossref_abstract_jats(abstract_content).map_err(|err| {
         ThothError::IncompleteMetadataRecord(
             DEPOSIT_ERROR.to_string(),
@@ -426,7 +460,7 @@ fn write_abstract_content_with_locale_code<W: Write>(
         "jats:abstract",
         Some(vec![
             ("abstract-type", abstract_type),
-            ("xml:lang", locale_code),
+            ("xml:lang", xml_lang.as_str()),
         ]),
         w,
         |w| write_jats_content(&normalised_content, w),
@@ -495,32 +529,13 @@ fn write_publication_date_content<W: Write>(
 }
 
 fn write_work_publications<W: Write>(work: &Work, w: &mut EventWriter<W>) -> ThothResult<()> {
-    let mut publications: Vec<WorkPublications> = work
+    let publications: Vec<WorkPublications> = work
         .publications
         .clone()
         .into_iter()
         .filter(|p| p.isbn.is_some())
         .collect();
     if !publications.is_empty() {
-        // Workaround for CrossRef's limit of 6 on the number of ISBNs permissible within a deposit file.
-        // We raised this with CrossRef and they believe they should be able to increase the limit.
-        // Remove this workaround once this is done (see https://github.com/thoth-pub/thoth/issues/379).
-        // This was previously encountered with OBP works, which used to have 7 ISBNs as standard,
-        // but currently have 5 as of August 2024.
-        // So, the logic below should never be necessary with current publishers in Thoth.
-        // The least important ISBN is the HTML ISBN, so omit it.
-        if publications.len() > 6 {
-            if let Some(html_index) = publications
-                .iter()
-                .position(|p| p.publication_type == PublicationType::HTML)
-            {
-                publications.swap_remove(html_index);
-            }
-        }
-        // If there are still more than 6 ISBNs, assume they were added in decreasing order of importance.
-        while publications.len() > 6 {
-            publications.pop();
-        }
         for publication in &publications {
             XmlElementBlock::<DoiDepositCrossref>::xml_element(publication, w)?;
         }
@@ -1213,7 +1228,7 @@ impl XmlElementBlock<DoiDepositCrossref> for WorkFundings {
 
 impl XmlElementBlock<DoiDepositCrossref> for WorkReferences {
     fn xml_element<W: Write>(&self, w: &mut EventWriter<W>) -> ThothResult<()> {
-        let key = format!("ref{}", &self.reference_ordinal);
+        let key = format!("ref{}", self.reference_ordinal);
         write_full_element_block("citation", Some(vec![("key", key.as_ref())]), w, |w| {
             if let Some(doi) = &self.doi {
                 write_element_block("doi", w, |w| {
@@ -1375,6 +1390,14 @@ mod tests {
             assert!(wrapped_output.is_err());
             wrapped_output.unwrap_err().to_string()
         }
+    }
+
+    // Unlike `generate_test_output`, this produces the complete deposit document,
+    // including the `doi_batch` root element where the namespaces are declared.
+    fn generate_test_document(work: &Work) -> String {
+        DoiDepositCrossref {}
+            .generate(std::slice::from_ref(work), None)
+            .expect("Failed to generate Crossref deposit document")
     }
 
     #[test]
@@ -2506,7 +2529,7 @@ mod tests {
         // Should not contain any paragraph elements
         assert!(!output.contains(r#"<jats:p>"#));
 
-        // Nested paragraph wrappers should be flattened before writing.
+        // Nested paragraph wrappers are invalid JATS and should be rejected.
         let mut buffer = Vec::new();
         let mut writer = xml::writer::EmitterConfig::new()
             .perform_indent(true)
@@ -2519,13 +2542,9 @@ mod tests {
             &mut writer,
         );
 
-        assert!(result.is_ok());
-        let output = String::from_utf8(buffer).unwrap();
-        assert!(output.contains(r#"<jats:p>Nested paragraph.</jats:p>"#));
-        assert!(!output.contains(r#"<jats:p><jats:p>"#));
-        assert!(!output.contains(r#"<jats:p />"#));
+        assert!(result.is_err());
 
-        // Break elements should be converted into sibling paragraphs.
+        // Break elements are invalid JATS and should be rejected.
         let mut buffer = Vec::new();
         let mut writer = xml::writer::EmitterConfig::new()
             .perform_indent(true)
@@ -2538,11 +2557,25 @@ mod tests {
             &mut writer,
         );
 
+        assert!(result.is_err());
+
+        // Locale codes written to xml:lang should use BCP 47 hyphen separators.
+        let mut buffer = Vec::new();
+        let mut writer = xml::writer::EmitterConfig::new()
+            .perform_indent(true)
+            .create_writer(&mut buffer);
+
+        let result = write_abstract_content_with_locale_code(
+            "<p>Translated abstract.</p>",
+            "long",
+            "ZH_CN",
+            &mut writer,
+        );
+
         assert!(result.is_ok());
         let output = String::from_utf8(buffer).unwrap();
-        assert!(output.contains(r#"<jats:p>First line</jats:p>"#));
-        assert!(output.contains(r#"<jats:p>Second line</jats:p>"#));
-        assert!(!output.contains(r#"<jats:break"#));
+        assert!(output.contains(r#"<jats:abstract abstract-type="long" xml:lang="ZH-CN">"#));
+        assert!(!output.contains(r#"xml:lang="ZH_CN""#));
     }
 
     #[test]
@@ -2565,10 +2598,36 @@ mod tests {
     }
 
     #[test]
-    // Test that no more than 6 ISBNs are ever output.
-    // Remove/change this test once the CrossRef 6-ISBN limit is removed/increased -
-    // at this point, we need to remove the workaround and ensure that all ISBNs are included.
-    fn test_doideposit_crossref_isbns_workaround() {
+    fn test_write_abstract_content_with_locale_code_escapes_link_attributes_once() {
+        let mut buffer = Vec::new();
+        let mut writer = xml::writer::EmitterConfig::new()
+            .perform_indent(true)
+            .create_writer(&mut buffer);
+
+        let result = write_abstract_content_with_locale_code(
+            r#"<p><ext-link xlink:href="https://example.org?a=1&amp;b=2&amp;quote=&quot;hi&quot;&amp;apos=&apos;ok&apos;">link</ext-link></p>"#,
+            "long",
+            "EN",
+            &mut writer,
+        );
+
+        assert!(result.is_ok());
+        let output = String::from_utf8(buffer).unwrap();
+        assert!(
+            output.contains(
+                r#"<jats:ext-link xlink:href="https://example.org?a=1&amp;b=2&amp;quote=&quot;hi&quot;&amp;apos=&apos;ok&apos;">link</jats:ext-link>"#
+            )
+        );
+        assert!(!output.contains("&amp;amp;"));
+        assert!(!output.contains("&amp;quot;"));
+        assert!(!output.contains("&amp;apos;"));
+    }
+
+    #[test]
+    // Crossref previously limited the number of ISBNs that could be included in a deposit file to 6,
+    // but this has now been increased in schema version 5.4.0 to 100 (which will never become relevant).
+    // Ensure that our own limit on the number of ISBNs output has been removed accordingly.
+    fn test_doideposit_crossref_isbns_workaround_removed() {
         let mut test_work = Work {
             work_id: Uuid::from_str("00000000-0000-0000-AAAA-000000000001").unwrap(),
             updated_at_with_relations: thoth_api::model::Timestamp::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap(),
@@ -2797,7 +2856,7 @@ mod tests {
             references: vec![],
         };
 
-        // 7 ISBNs are present and one is HTML - confirm that it is omitted
+        // 7 ISBNs are present - confirm that all are included regardless of type
         let output = generate_test_output(true, &test_work);
         assert!(output.contains(r#"      <isbn media_type="print">978-1-78839-908-1</isbn>"#));
         assert!(output.contains(r#"      <isbn media_type="print">978-1-7343145-0-2</isbn>"#));
@@ -2805,11 +2864,11 @@ mod tests {
         assert!(output.contains(r#"      <isbn media_type="electronic">978-1-56619-909-4</isbn>"#));
         assert!(output.contains(r#"      <isbn media_type="electronic">978-92-95055-02-5</isbn>"#));
         assert!(output.contains(r#"      <isbn media_type="electronic">978-1-4028-9462-6</isbn>"#));
-        assert!(!output.contains(r#"      <isbn media_type="electronic">978-3-16-148410-0</isbn>"#));
+        assert!(output.contains(r#"      <isbn media_type="electronic">978-3-16-148410-0</isbn>"#));
 
         // Change the HTML publication to a different format
         test_work.publications[0].publication_type = PublicationType::MOBI;
-        // 7 ISBNs are present and none are HTML - confirm that the last one is omitted
+        // 7 ISBNs are present and none are HTML - confirm that all are included regardless of type
         let output = generate_test_output(true, &test_work);
         assert!(output.contains(r#"      <isbn media_type="electronic">978-3-16-148410-0</isbn>"#));
         assert!(output.contains(r#"      <isbn media_type="print">978-1-78839-908-1</isbn>"#));
@@ -2817,7 +2876,7 @@ mod tests {
         assert!(output.contains(r#"      <isbn media_type="electronic">978-0-07-063546-3</isbn>"#));
         assert!(output.contains(r#"      <isbn media_type="electronic">978-1-56619-909-4</isbn>"#));
         assert!(output.contains(r#"      <isbn media_type="electronic">978-92-95055-02-5</isbn>"#));
-        assert!(!output.contains(r#"      <isbn media_type="electronic">978-1-4028-9462-6</isbn>"#));
+        assert!(output.contains(r#"      <isbn media_type="electronic">978-1-4028-9462-6</isbn>"#));
     }
 
     #[test]
@@ -2901,5 +2960,128 @@ mod tests {
             output,
             "<jats:list><jats:list-item>Item 1</jats:list-item><jats:list-item>Item 2</jats:list-item></jats:list>"
         );
+    }
+
+    #[test]
+    // Crossref rejects deposits containing JATS links (`<jats:ext-link xlink:href="...">`)
+    // unless the `xlink` prefix is bound on the `doi_batch` root element:
+    // "The prefix "xlink" for attribute "xlink:href" ... is not bound."
+    fn test_doideposit_crossref_declares_xlink_namespace() {
+        let test_work = Work {
+            work_id: Uuid::from_str("00000000-0000-0000-AAAA-000000000001").unwrap(),
+            work_status: WorkStatus::ACTIVE,
+            updated_at_with_relations: thoth_api::model::Timestamp::parse_from_rfc3339(
+                "2024-01-01T00:00:00Z",
+            )
+            .unwrap(),
+            titles: vec![thoth_client::WorkTitles {
+                title_id: Uuid::from_str("00000000-0000-0000-CCCC-000000000001").unwrap(),
+                locale_code: thoth_client::LocaleCode::EN,
+                full_title: "Book Title".to_string(),
+                title: "Book Title".to_string(),
+                subtitle: None,
+                canonical: true,
+            }],
+            abstracts: vec![thoth_client::WorkAbstracts {
+                abstract_id: Uuid::from_str("00000000-0000-0000-AAAA-000000000002").unwrap(),
+                work_id: Uuid::from_str("00000000-0000-0000-AAAA-000000000001").unwrap(),
+                content:
+                    r#"<p>See <ext-link xlink:href="https://example.org">a link</ext-link>.</p>"#
+                        .to_string(),
+                locale_code: thoth_client::LocaleCode::EN,
+                abstract_type: thoth_client::AbstractType::LONG,
+                canonical: true,
+            }],
+            work_type: WorkType::MONOGRAPH,
+            reference: None,
+            edition: Some(1),
+            doi: Some(Doi::from_str("https://doi.org/10.00001/BOOK.0001").unwrap()),
+            publication_date: chrono::NaiveDate::from_ymd_opt(1999, 12, 31),
+            withdrawn_date: None,
+            license: None,
+            copyright_holder: None,
+            general_note: None,
+            bibliography_note: None,
+            place: None,
+            page_count: None,
+            page_breakdown: None,
+            first_page: None,
+            last_page: None,
+            page_interval: None,
+            image_count: None,
+            table_count: None,
+            audio_count: None,
+            video_count: None,
+            landing_page: Some("https://www.book.com".to_string()),
+            toc: None,
+            lccn: None,
+            oclc: None,
+            cover_url: None,
+            cover_caption: None,
+            imprint: WorkImprint {
+                imprint_name: "OA Editions Imprint".to_string(),
+                imprint_url: None,
+                crossmark_doi: None,
+                default_currency: None,
+                default_place: None,
+                default_locale: None,
+                publisher: WorkImprintPublisher {
+                    publisher_name: "OA Editions".to_string(),
+                    publisher_shortname: None,
+                    publisher_url: None,
+                    accessibility_statement: None,
+                    contacts: vec![],
+                },
+            },
+            issues: vec![],
+            contributions: vec![],
+            languages: vec![],
+            publications: vec![WorkPublications {
+                publication_id: Uuid::from_str("00000000-0000-0000-DDDD-000000000004").unwrap(),
+                publication_type: PublicationType::PDF,
+                isbn: Some(Isbn::from_str("978-3-16-148410-0").unwrap()),
+                width_mm: None,
+                width_cm: None,
+                width_in: None,
+                height_mm: None,
+                height_cm: None,
+                height_in: None,
+                depth_mm: None,
+                depth_cm: None,
+                depth_in: None,
+                weight_g: None,
+                weight_oz: None,
+                accessibility_standard: None,
+                accessibility_additional_standard: None,
+                accessibility_exception: None,
+                accessibility_report_url: None,
+                prices: vec![],
+                locations: vec![WorkPublicationsLocations {
+                    landing_page: Some("https://www.book.com/pdf_landing".to_string()),
+                    full_text_url: Some("https://www.book.com/pdf_fulltext".to_string()),
+                    location_platform: LocationPlatform::OTHER,
+                    canonical: true,
+                }],
+            }],
+            subjects: vec![],
+            fundings: vec![],
+            relations: vec![],
+            references: vec![],
+        };
+
+        let output = generate_test_document(&test_work);
+
+        // The root element must bind the `xlink` prefix used by JATS abstract markup.
+        assert!(output.contains(r#"xmlns:xlink="http://www.w3.org/1999/xlink""#));
+        // The JATS link is still emitted as markup (not escaped as text) and retains `xlink:href`.
+        assert!(output
+            .contains(r#"<jats:ext-link xlink:href="https://example.org">a link</jats:ext-link>"#));
+        assert!(!output.contains("&lt;jats:ext-link"));
+        // Pre-existing namespace declarations are preserved.
+        assert!(output.contains(r#"xmlns="http://www.crossref.org/schema/5.4.0""#));
+        assert!(output.contains(r#"xmlns:jats="http://www.ncbi.nlm.nih.gov/JATS1""#));
+        assert!(output.contains(r#"xmlns:ai="http://www.crossref.org/AccessIndicators.xsd""#));
+        assert!(output.contains(r#"xmlns:fr="http://www.crossref.org/fundref.xsd""#));
+        assert!(output.contains(r#"xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance""#));
     }
 }

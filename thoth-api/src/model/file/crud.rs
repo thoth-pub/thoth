@@ -1,9 +1,9 @@
-use super::FileType;
 use super::{
-    upload_request_headers, File, FileCleanupCandidate, FilePolicy, FileUpload, FileUploadResponse,
-    NewFile, NewFileUpload,
+    upload_request_headers, ChecksumAlgorithm, File, FileCleanupCandidate, FilePolicy, FileType,
+    FileUpload, FileUploadResponse, NewFile, NewFileUpload,
 };
 use crate::db::PgPool;
+use crate::model::Uuid;
 use crate::model::{
     additional_resource::{AdditionalResource, PatchAdditionalResource},
     location::{Location, LocationPlatform, NewLocation, PatchLocation},
@@ -23,7 +23,6 @@ use diesel::prelude::*;
 use diesel::OptionalExtension;
 use std::collections::HashSet;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 type FileUploadScope = (
     Work,
@@ -615,11 +614,9 @@ impl FileUpload {
                 doi_suffix,
                 &self.declared_extension,
             )),
-            FileType::Frontcover => Ok(canonical_frontcover_key(
-                doi_prefix,
-                doi_suffix,
-                &self.declared_extension,
-            )),
+            // Front covers always use the canonical `.jpg` extension, regardless of
+            // whether the client declared `jpg` or `jpeg`.
+            FileType::Frontcover => Ok(canonical_frontcover_key(doi_prefix, doi_suffix)),
             FileType::AdditionalResource => {
                 let additional_resource_id = self
                     .additional_resource_id
@@ -719,11 +716,51 @@ impl FileUpload {
         Ok((file, old_object_key))
     }
 
+    /// Validate, WITHOUT writing, everything `sync_related_metadata` will later
+    /// enforce, so a predictable validation failure aborts the upload before any
+    /// irreversible side effect (copying the temp object to its final canonical
+    /// key, inserting the file record). Without this, such a failure leaves an
+    /// orphaned file record and/or S3 object while reporting failure, because
+    /// `complete_file_upload` copies the object and persists the record before
+    /// `sync_related_metadata` runs, and the two are not in one transaction.
+    ///
+    /// Only publication uploads currently have a pre-commit check to mirror: the
+    /// canonical Thoth location that `sync_related_metadata` upserts must, for a
+    /// digital publication, carry both a landing page and a full-text URL. The
+    /// landing page comes from `work.landing_page` and the full-text URL is the
+    /// CDN URL, so both are known here.
+    pub(crate) fn precheck_related_metadata<C: PolicyContext>(
+        &self,
+        ctx: &C,
+        work: &Work,
+        cdn_url: &str,
+    ) -> ThothResult<()> {
+        if let FileType::Publication = self.file_type {
+            let publication_id = self
+                .publication_id
+                .ok_or(ThothError::PublicationFileUploadMissingPublicationId)?;
+            // The upserted Thoth location is always canonical; reuse its
+            // read-only completeness check with the exact URLs the upsert uses.
+            let probe = NewLocation {
+                publication_id,
+                landing_page: work.landing_page.clone(),
+                full_text_url: Some(cdn_url.to_string()),
+                location_platform: LocationPlatform::Thoth,
+                canonical: true,
+                checksum: None,
+                checksum_algorithm: None,
+            };
+            probe.canonical_record_complete(ctx.db())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn sync_related_metadata<C: PolicyContext>(
         &self,
         ctx: &C,
         work: &Work,
         cdn_url: &str,
+        cdn_sha256: &str,
         featured_video_dimensions: Option<(i32, i32)>,
     ) -> ThothResult<()> {
         match self.file_type {
@@ -741,6 +778,7 @@ impl FileUpload {
                     publication_id,
                     work.landing_page.clone(),
                     cdn_url,
+                    Some(cdn_sha256.to_string()),
                 )?;
             }
             FileType::AdditionalResource => {
@@ -759,7 +797,7 @@ impl FileUpload {
                     doi: additional_resource.doi.clone(),
                     handle: additional_resource.handle.clone(),
                     url: Some(cdn_url.to_string()),
-                    date: additional_resource.date,
+                    date: additional_resource.date.map(Into::into),
                     resource_ordinal: additional_resource.resource_ordinal,
                 };
                 additional_resource.update(ctx, &patch)?;
@@ -792,6 +830,7 @@ impl FileUpload {
         publication_id: Uuid,
         landing_page: Option<String>,
         full_text_url: &str,
+        sha256: Option<String>,
     ) -> ThothResult<()> {
         use crate::schema::location::dsl;
 
@@ -809,6 +848,8 @@ impl FileUpload {
             patch.full_text_url = Some(full_text_url.to_string());
             patch.landing_page = landing_page;
             patch.canonical = true;
+            patch.checksum = sha256;
+            patch.checksum_algorithm = Some(ChecksumAlgorithm::Sha256);
             if patch.canonical {
                 patch.canonical_record_complete(ctx.db())?;
             }
@@ -830,6 +871,8 @@ impl FileUpload {
                 full_text_url: Some(full_text_url.to_string()),
                 location_platform: LocationPlatform::Thoth,
                 canonical: false,
+                checksum: sha256,
+                checksum_algorithm: Some(ChecksumAlgorithm::Sha256),
             };
             let created_location = Location::create(ctx.db(), &new_location)?;
             let mut patch = PatchLocation::from(created_location.clone());
@@ -845,6 +888,8 @@ impl FileUpload {
                 full_text_url: Some(full_text_url.to_string()),
                 location_platform: LocationPlatform::Thoth,
                 canonical: true,
+                checksum: sha256,
+                checksum_algorithm: Some(ChecksumAlgorithm::Sha256),
             };
             new_location.canonical_record_complete(ctx.db())?;
             Location::create(ctx.db(), &new_location)?;

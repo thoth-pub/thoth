@@ -2,6 +2,7 @@ use super::{
     NewWorkFeaturedVideo, NewWorkFeaturedVideoHistory, PatchWorkFeaturedVideo, WorkFeaturedVideo,
     WorkFeaturedVideoField, WorkFeaturedVideoHistory, WorkFeaturedVideoOrderBy,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry};
 use crate::schema::{work_featured_video, work_featured_video_history};
 use diesel::{
@@ -9,7 +10,6 @@ use diesel::{
     RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for WorkFeaturedVideo {
     type NewEntity = NewWorkFeaturedVideo;
