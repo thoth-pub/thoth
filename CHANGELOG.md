@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [1144](https://github.com/thoth-pub/thoth/issues/1144) - `metricCitedWorks` lists a publisher's cited works with their citation counts, most cited first (served only while citations are served)
   - [1139](https://github.com/thoth-pub/thoth/issues/1139) - Superuser-only reads of who holds which publisher role in ZITADEL (off by default), the package-to-role matrix, and an optional rule (off by default) that counts `CDN_WRITE` only while the publisher's package allows it
 ### Changed
+  - [1161](https://github.com/thoth-pub/thoth/issues/1161) - ADR-0018 amended: the identity service account's key does not expire
   - [1142](https://github.com/thoth-pub/thoth/issues/1142) - The ZITADEL identity reads accept an empty listing that has no total, as the live service sends it
   - [1136](https://github.com/thoth-pub/thoth/issues/1136) - ADR-0018 amended with the results of the ZITADEL pre-implementation check
 
