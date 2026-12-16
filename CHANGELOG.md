@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [1116](https://github.com/thoth-pub/thoth/issues/1116) - Add a publisher's CMS URL: `Publisher.cmsUrl`, set or cleared only by superusers with `setPublisherCmsUrl`, independent of the subscription package
 ### Changed
   - [1111](https://github.com/thoth-pub/thoth/issues/1111) - Add [ADR-0018](docs/engineering/decisions/ADR-0018-thoth-managed-identity-administration.md), managing publisher user accounts through Thoth's API (documentation only; it authorizes no implementation)
+### Fixed
+  - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
 ### Removed
   - [1118](https://github.com/thoth-pub/thoth/issues/1118) - Drop the empty legacy distribution-job tables and their four enum types (the migration fails if any row is left); a local database holding legacy rows or a leftover `legacy_*` table must be rebuilt
 ### Security
