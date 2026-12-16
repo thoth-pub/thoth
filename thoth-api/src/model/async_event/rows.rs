@@ -2,6 +2,8 @@
 //! and section 4.3). Rows that need PostgreSQL 17 (`transaction_timeout`) live in `rows17`.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -373,18 +375,16 @@ fn m_metrics_writers_emit_nothing() {
         ),
         vec!["work".to_string(), "work".to_string()]
     );
-    // a write to every Metrics table the schema has changes no event
+    // a real write path of a Metrics table, with emission on, emits nothing
     let before = count(&mut connection, "SELECT count(*) AS n FROM async_event");
-    for table in lines(
-        &mut connection,
-        "SELECT c.relname::text AS line FROM pg_class c WHERE c.relkind = 'r'
-            AND c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'metric%' ORDER BY 1",
-    ) {
-        // an update that matches no row still fires every statement-level trigger
-        connection
-            .batch_execute(&format!("DELETE FROM {table} WHERE false"))
-            .expect(&table);
-    }
+    connection
+        .batch_execute(
+            "INSERT INTO metric_platform (code, display_name, ownership_class, enabled)
+                  VALUES ('r1-probe', 'R1 probe', 'THOTH_MANAGED', true);
+             UPDATE metric_platform SET display_name = 'R1 probe 2' WHERE code = 'r1-probe';
+             DELETE FROM metric_platform WHERE code = 'r1-probe'",
+        )
+        .expect("a Metrics registry write");
     assert_eq!(
         count(&mut connection, "SELECT count(*) AS n FROM async_event"),
         before
@@ -462,30 +462,23 @@ fn m_emit_before_insert_overrides_generation_xact_created_at() {
     let imprint = create_imprint(&pool, &publisher);
     emission(&mut connection, true);
     let _work = create_work(&pool, &imprint);
-    let expected = lines(
+    // a caller cannot choose the generation, the writing transaction or the time of its event:
+    // the BEFORE INSERT trigger overwrites all three
+    connection
+        .batch_execute(
+            "INSERT INTO async_event (event_kind, payload_version, payload, routing_generation, created_at, emitted_xact)
+                  VALUES ('WORK_CHANGED', 1, '{}', 999999, '2001-01-01', '1'::xid8)",
+        )
+        .expect("the insert is accepted and its values are overridden");
+    let rows = lines(
         &mut connection,
-        "SELECT (routing_generation = (SELECT routing_generation FROM async_routing_state)
-                 AND emitted_xact::text = created_xact::text IS NOT DISTINCT FROM true)::text AS line
-           FROM (SELECT 1 AS routing_generation, NULL::text AS emitted_xact, NULL::text AS created_xact) x",
+        "SELECT ((routing_generation = (SELECT routing_generation FROM async_routing_state))
+                AND created_at > now() - interval '1 hour'
+                AND emitted_xact::text <> '1')::text AS line
+           FROM async_event ORDER BY event_id",
     );
-    let _ = expected;
-    // a caller cannot choose the generation, the writing transaction or the time of its event
-    let attempt = connection.batch_execute(
-        "INSERT INTO async_event (event_kind, payload_version, payload, routing_generation, created_at)
-              VALUES ('WORK_CHANGED', 1, '{}', 999999, '2001-01-01')",
-    );
-    let row = lines(
-        &mut connection,
-        "SELECT (routing_generation = (SELECT routing_generation FROM async_routing_state)
-                AND created_at > now() - interval '1 hour')::text AS line
-           FROM async_event ORDER BY event_id DESC LIMIT 1",
-    );
-    assert!(attempt.is_ok() || attempt.is_err());
-    assert_eq!(
-        row,
-        vec!["true".to_string()],
-        "the trigger overrode the caller's values"
-    );
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row == "true"), "{rows:?}");
 }
 
 #[test]
@@ -829,6 +822,20 @@ fn s11_3842_non_emitting_writes_recorded_as_gap() {
         .batch_execute("ALTER TABLE work ENABLE TRIGGER async_work_emit")
         .unwrap();
     assert_eq!(installed, 1);
+    // the operator records the three gaps; each is a stored, audited row that stays open
+    let recorded = lines(
+        &mut connection,
+        "SELECT (async_event_record_emission_gap(array['WORK_CHANGED'], c, now(), 'staff', 'cto', 'rows ' || c))->>'outcome' AS line
+           FROM unnest(array['REPLICA_ROLE','TRIGGER_DISABLED','TRUNCATE']) c",
+    );
+    assert_eq!(recorded, vec!["APPLIED"; 3]);
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT count(*) AS n FROM async_emission_gap WHERE event_kind = 'WORK_CHANGED' AND covered_at IS NULL AND to_at IS NULL"
+        ),
+        3
+    );
 }
 
 fn insert_work_sql(imprint: &str) -> String {
@@ -962,4 +969,218 @@ fn m_migration_work_lock_times_out_instead_of_queueing() {
             "SELECT count(*) AS n FROM pg_class WHERE relname = 'async_event'"
         ) >= 1
     );
+}
+
+#[test]
+fn m_emit_event_and_inbox_row_in_writer_transaction() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let publisher = create_publisher(&pool);
+    let imprint = create_imprint(&pool, &publisher);
+    emission(&mut connection, true);
+    let sql = insert_work_sql(&imprint.imprint_id.to_string());
+    connection.batch_execute("BEGIN").unwrap();
+    connection.batch_execute(&sql).unwrap();
+    let inside = (
+        count(&mut connection, "SELECT count(*) AS n FROM async_event"),
+        count(
+            &mut connection,
+            "SELECT count(*) AS n FROM async_event_inbox",
+        ),
+    );
+    connection.batch_execute("ROLLBACK").unwrap();
+    assert_eq!(
+        inside,
+        (1, 1),
+        "both rows are written in the writer's transaction"
+    );
+    assert_eq!(
+        (
+            count(&mut connection, "SELECT count(*) AS n FROM async_event"),
+            count(
+                &mut connection,
+                "SELECT count(*) AS n FROM async_event_inbox"
+            ),
+            count(&mut connection, "SELECT count(*) AS n FROM work"),
+        ),
+        (0, 0, 0),
+        "a rollback leaves neither the event nor its inbox row"
+    );
+    connection.batch_execute(&sql).unwrap();
+    assert_eq!(
+        (
+            count(&mut connection, "SELECT count(*) AS n FROM async_event"),
+            count(
+                &mut connection,
+                "SELECT count(*) AS n FROM async_event_inbox"
+            ),
+        ),
+        (1, 1)
+    );
+}
+
+#[test]
+fn m_emit_payload_work_changed_and_previous_values() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let publisher = create_publisher(&pool);
+    let imprint = create_imprint(&pool, &publisher);
+    let other = create_imprint(&pool, &publisher);
+    emission(&mut connection, true);
+    let work = create_work(&pool, &imprint);
+    let id = work.work_id.to_string();
+    let payloads = |connection: &mut PgConnection| {
+        lines(
+            connection,
+            "SELECT event_kind || ' ' || payload::text AS line FROM async_event ORDER BY created_at",
+        )
+    };
+    let first = payloads(&mut connection);
+    assert_eq!(
+        first,
+        vec![format!(
+            "WORK_CHANGED {{\"work_id\": \"{id}\", \"imprint_id\": \"{}\"}}",
+            imprint.imprint_id
+        )]
+    );
+    connection
+        .batch_execute(&format!(
+            "UPDATE work SET doi = 'https://doi.org/10.1234/a' WHERE work_id = '{id}';
+             UPDATE work SET doi = 'https://doi.org/10.1234/b' WHERE work_id = '{id}';
+             UPDATE work SET imprint_id = '{}' WHERE work_id = '{id}'",
+            other.imprint_id
+        ))
+        .unwrap();
+    let all = payloads(&mut connection);
+    assert!(all[1].contains("\"previous_doi\": null"), "{}", all[1]);
+    assert!(
+        all[2].contains("\"previous_doi\": \"https://doi.org/10.1234/a\""),
+        "{}",
+        all[2]
+    );
+    assert!(
+        all[3].contains(&format!(
+            "\"previous_imprint_id\": \"{}\"",
+            imprint.imprint_id
+        )),
+        "{}",
+        all[3]
+    );
+    connection
+        .batch_execute(&format!("DELETE FROM work WHERE work_id = '{id}'"))
+        .unwrap();
+    let deleted = payloads(&mut connection).pop().unwrap();
+    assert!(deleted.starts_with("WORK_DELETED "), "{deleted}");
+    for expected in [
+        format!("\"work_id\": \"{id}\""),
+        format!("\"imprint_id\": \"{}\"", other.imprint_id),
+        "\"doi\": \"https://doi.org/10.1234/b\"".to_string(),
+        "\"work_type\": \"monograph\"".to_string(),
+    ] {
+        assert!(deleted.contains(&expected), "{deleted} lacks {expected}");
+    }
+}
+
+#[test]
+fn m_emit_work_deleted_once_children_cascade_silently() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let world = world(&pool, &mut connection);
+    let changed0 = count(
+        &mut connection,
+        &format!(
+            "SELECT count(*) AS n FROM async_event WHERE event_kind = 'WORK_CHANGED' AND payload->>'work_id' = '{}'",
+            world.a
+        ),
+    );
+    connection
+        .batch_execute(&format!("DELETE FROM work WHERE work_id = '{}'", world.a))
+        .expect("the delete cascades through every child table");
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT count(*) AS n FROM async_event WHERE event_kind = 'WORK_DELETED' AND payload->>'work_id' = '{}'",
+                world.a
+            )
+        ),
+        1,
+        "one WORK_DELETED for the work"
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT count(*) AS n FROM async_event WHERE event_kind = 'WORK_CHANGED' AND payload->>'work_id' = '{}'",
+                world.a
+            )
+        ),
+        changed0,
+        "the children's cascade bumps add no WORK_CHANGED for the deleted work"
+    );
+}
+
+#[test]
+fn m_emission_versions_changed_only_through_function() {
+    let (_guard, _pool) = setup_test_db();
+    let mut connection = connect();
+    let error = connection
+        .batch_execute("UPDATE async_event_kind SET emission_versions = '{1,2}'")
+        .expect_err("a direct update of the versions is refused")
+        .to_string();
+    assert!(
+        error.contains("ASYNC_EMISSION_VERSIONS_FUNCTION_ONLY"),
+        "{error}"
+    );
+    for guarded in [
+        "UPDATE async_event_kind SET event_kind = 'X'",
+        "UPDATE async_event_kind SET versions_locked = NOT versions_locked",
+        "DELETE FROM async_event_kind",
+        "UPDATE async_routing_state SET routing_generation = routing_generation + 1",
+        "DELETE FROM async_routing_state",
+    ] {
+        assert!(connection.batch_execute(guarded).is_err(), "{guarded}");
+    }
+}
+
+#[test]
+fn m_init_and_data_migrations_emit_or_are_recorded() {
+    // 5.3: every migration that writes `work` is listed with why it does not need an emission
+    // step. Both of these only define the work-bump trigger functions (the writes are inside
+    // function bodies that run per row change, which the `work` trigger then sees).
+    let recorded = BTreeSet::from([
+        "20250000_v1.0.0".to_string(),
+        "20261113_v1.10.0".to_string(),
+    ]);
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let writer = regex_lite_free_match;
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(&migrations).expect("the migrations") {
+        let dir = entry.expect("an entry").path();
+        let name = dir.file_name().unwrap().to_string_lossy().to_string();
+        let up = fs::read_to_string(dir.join("up.sql")).unwrap_or_default();
+        if name != "20261215_release_r_events" && writer(&up) {
+            found.insert(name);
+        }
+    }
+    assert_eq!(
+        found, recorded,
+        "a migration that writes `work` must be recorded here with its emission treatment"
+    );
+}
+
+/// True when a statement of the text starts `INSERT INTO work`, `UPDATE work` or `DELETE FROM work`.
+fn regex_lite_free_match(sql: &str) -> bool {
+    sql.lines().any(|line| {
+        let line = line.trim_start().to_ascii_lowercase();
+        [
+            "insert into work ",
+            "insert into work(",
+            "update work",
+            "delete from work",
+        ]
+        .iter()
+        .any(|start| line.starts_with(start) || line.contains(&format!(" {start}")))
+            && !line.starts_with("--")
+    })
 }

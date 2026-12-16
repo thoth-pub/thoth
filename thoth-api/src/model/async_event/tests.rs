@@ -182,6 +182,11 @@ fn m_inventory_every_trigger_table_is_in_the_inventory() {
 }
 
 #[test]
+fn r8_17_fail_closed_repeatable_read_and_serializable_emitter() {
+    m_work_writer_outside_read_committed_fails_closed_emission_on_and_off();
+}
+
+#[test]
 fn m_work_writer_outside_read_committed_fails_closed_emission_on_and_off() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();

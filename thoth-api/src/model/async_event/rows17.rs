@@ -285,3 +285,70 @@ fn m_key_holder_with_stalled_client_ended_within_bound() {
         None,
     );
 }
+
+#[test]
+fn m_switch_refused_busy_as_stored_retryable_outcome() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    // a holder with the exclusive key: the switch waits lock_timeout (2 s) and records ROUTE_BUSY
+    let mut holder = connect();
+    holder
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(1095981393, hashtext('WORK_CHANGED'))")
+        .expect("the holder");
+    let request = audit("busy");
+    let started = Instant::now();
+    let busy = switch_emission(&pool, &request, &kinds(), true, None).expect("an outcome");
+    assert!(started.elapsed() < Duration::from_secs(6), "bounded wait");
+    assert_eq!(busy.outcome, "REFUSED", "{busy:?}");
+    assert_eq!(busy.code.as_deref(), Some("ROUTE_BUSY"), "{busy:?}");
+    assert_eq!(busy.retryable, Some(true));
+    holder.batch_execute("ROLLBACK").unwrap();
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT count(*) AS n FROM async_event_kind WHERE emission_enabled"
+        ),
+        0,
+        "the refused switch changed nothing"
+    );
+    // the same request id returns the stored outcome without running again
+    let again = switch_emission(&pool, &request, &kinds(), true, None).expect("stored");
+    assert_eq!(again.code.as_deref(), Some("ROUTE_BUSY"), "{again:?}");
+}
+
+#[test]
+fn m_emission_versions_locked_for_work_kinds() {
+    let (_guard, _pool) = setup_test_db();
+    let mut connection = connect();
+    let answer = answer(
+        &mut connection,
+        "async_event_set_emission_versions('WORK_CHANGED', array[1,2]::smallint[], 'staff', 'cto', 'locked')",
+    );
+    assert!(answer.contains("EMISSION_VERSIONS_LOCKED"), "{answer}");
+    assert_eq!(
+        lines(
+            &mut connection,
+            "SELECT emission_versions::text AS line FROM async_event_kind WHERE event_kind = 'WORK_CHANGED'"
+        ),
+        vec!["{1}".to_string()]
+    );
+}
+
+#[test]
+fn m_deadlock_counter_does_not_move_during_key_contention() {
+    let (_guard, pool) = setup_test_db();
+    let mut connection = connect();
+    let before = count(
+        &mut connection,
+        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
+    );
+    let start = switch_emission(&pool, &audit("start"), &kinds(), true, None).expect("start");
+    assert_eq!(start.outcome, "APPLIED", "{start:?}");
+    let stop = switch_emission(&pool, &audit("stop"), &kinds(), false, None).expect("stop");
+    assert_eq!(stop.outcome, "APPLIED", "{stop:?}");
+    let after = count(
+        &mut connection,
+        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
+    );
+    assert_eq!(after, before, "no deadlock between switch, arm and writers");
+}

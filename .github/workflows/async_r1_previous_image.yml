@@ -91,7 +91,8 @@ jobs:
         working-directory: prev
         # Any failure fails the job: the allow-list of tests that revert or rebuild migrations is
         # empty because the previous suite passes in full on the R1 schema (checked at 1adc971e).
-        run: cargo test --workspace 2>&1 | tee /tmp/prev.log
+        shell: bash
+        run: set -o pipefail; cargo test --workspace 2>&1 | tee /tmp/prev.log
       - name: Emission was on and the previous code emitted
         if: matrix.emission == 'on'
         run: |
