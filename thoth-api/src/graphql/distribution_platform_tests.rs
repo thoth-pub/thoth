@@ -1396,6 +1396,37 @@ async fn oai_pmh_publishers_need_both_the_package_and_the_platform() {
 
     assert_eq!(oai_pmh_publisher_ids(pool.clone()).await, expected);
 
+    // The public per-platform listing and count apply the same rule to
+    // OAI_PMH, so comparing them with `oaiPmhPublishers` cannot show which
+    // publishers hold a package without the capability. Other platforms are
+    // listed whatever the package.
+    {
+        use crate::model::publisher::{Publisher, PublisherOrderBy};
+        let mut listed: Vec<String> = Publisher::all_by_distribution_platform(
+            &pool,
+            100,
+            0,
+            PublisherOrderBy::default(),
+            DistributionPlatform::OaiPmh,
+        )
+        .expect("list")
+        .into_iter()
+        .map(|publisher| publisher.publisher_id.to_string())
+        .collect();
+        listed.sort();
+        assert_eq!(listed, expected);
+        assert_eq!(
+            Publisher::count_by_distribution_platform(&pool, DistributionPlatform::OaiPmh)
+                .expect("count"),
+            3
+        );
+        assert_eq!(
+            Publisher::count_by_distribution_platform(&pool, DistributionPlatform::OclcKb)
+                .expect("count"),
+            4
+        );
+    }
+
     // Losing the package hides the publisher at once, with the platform
     // still enabled; regaining it shows the publisher again.
     let downgraded: Uuid = expected[0].parse().expect("uuid");

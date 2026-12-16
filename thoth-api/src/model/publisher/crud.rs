@@ -212,6 +212,15 @@ impl Publisher {
             .select(crate::schema::publisher::all_columns)
             .into_boxed();
 
+        // An OAI_PMH assignment counts only with a package that grants it:
+        // otherwise this public listing, read beside `oaiPmhPublishers`,
+        // would show which publishers hold a package without the capability.
+        if platform == DistributionPlatform::OaiPmh {
+            query = query.filter(
+                subscription_package.eq_any(ThothPackage::granting(PublisherCapability::OaiPmh)),
+            );
+        }
+
         query = match order.field {
             PublisherField::PublisherId => {
                 apply_directional_order!(query, order.direction, order, publisher_id, publisher_id)
@@ -286,10 +295,17 @@ impl Publisher {
         let mut connection = db.get()?;
 
         // See the `Crud::count` note on the i64 -> i32 conversion.
-        publisher
+        let mut query = publisher
             .inner_join(crate::schema::publisher_distribution_platform::table)
             .filter(assignment::platform.eq(platform))
             .filter(assignment::enabled.eq(true))
+            .into_boxed();
+        if platform == DistributionPlatform::OaiPmh {
+            query = query.filter(
+                subscription_package.eq_any(ThothPackage::granting(PublisherCapability::OaiPmh)),
+            );
+        }
+        query
             .count()
             .get_result::<i64>(&mut connection)
             .map(|t| t.to_string().parse::<i32>().unwrap())

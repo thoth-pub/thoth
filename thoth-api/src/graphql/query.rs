@@ -683,7 +683,7 @@ impl QueryRoot {
     }
 
     #[graphql(
-        description = "Query the list of publishers with an enabled assignment for a distribution platform"
+        description = "Query the list of publishers with an enabled assignment for a distribution platform. For OAI_PMH, only publishers whose package grants it are included"
     )]
     fn publishers_by_distribution_platform(
         context: &Context,
@@ -708,7 +708,7 @@ impl QueryRoot {
     }
 
     #[graphql(
-        description = "Get the total number of publishers with an enabled assignment for a distribution platform"
+        description = "Get the total number of publishers with an enabled assignment for a distribution platform. For OAI_PMH, only publishers whose package grants it are counted"
     )]
     fn publisher_count_by_distribution_platform(
         context: &Context,

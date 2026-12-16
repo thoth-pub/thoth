@@ -20,6 +20,10 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
+-- Taken before the check, so no assignment can be enabled between the check
+-- and the delete below.
+LOCK TABLE public.publisher_distribution_platform IN ACCESS EXCLUSIVE MODE;
+
 DO $$
 DECLARE
     enabled_rows integer;

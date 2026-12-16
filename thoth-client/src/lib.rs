@@ -356,6 +356,10 @@ impl ThothClient {
         &self,
         publishers: Vec<Uuid>,
     ) -> ThothResult<Option<Timestamp>> {
+        // The API reads an empty publisher list as every publisher.
+        if publishers.is_empty() {
+            return Ok(None);
+        }
         let request_body =
             OaiLatestWorksUpdatedQuery::build_query(oai_latest_works_updated_query::Variables {
                 publishers: Some(publishers),
@@ -378,6 +382,10 @@ impl ThothClient {
         &self,
         publishers: Vec<Uuid>,
     ) -> ThothResult<Option<Timestamp>> {
+        // The API reads an empty publisher list as every publisher.
+        if publishers.is_empty() {
+            return Ok(None);
+        }
         let request_body = OaiEarliestWorksUpdatedQuery::build_query(
             oai_earliest_works_updated_query::Variables {
                 publishers: Some(publishers),
