@@ -719,6 +719,13 @@ impl QueryRoot {
     }
 
     #[graphql(
+        description = "Query the publishers whose works Thoth's OAI-PMH repository exposes: those whose package grants OAI_PMH and that have the OAI_PMH distribution platform enabled, ordered by publisher ID. The list is complete, not paginated"
+    )]
+    fn oai_pmh_publishers(context: &Context) -> FieldResult<Vec<Publisher>> {
+        Publisher::all_oai_pmh_exposed(&context.db).map_err(Into::into)
+    }
+
+    #[graphql(
         description = "Query the protected desired service configuration of one publisher. Readable only by a superuser or by a PUBLISHER_USER of that publisher"
     )]
     fn publisher_service_configuration(

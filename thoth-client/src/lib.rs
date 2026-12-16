@@ -8,10 +8,11 @@ use crate::parameters::{WorkQueryVariables, WorksQueryVariables};
 pub use crate::queries::work_query::*;
 use crate::queries::{
     oai_book_count_query, oai_books_query, oai_earliest_works_updated_query,
-    oai_latest_works_updated_query, oai_work_count_query, oai_works_query, publishers_query,
-    work_count_query, work_last_updated_query, work_query, works_last_updated_query, works_query,
-    OaiBookCountQuery, OaiBooksQuery, OaiEarliestWorksUpdatedQuery, OaiLatestWorksUpdatedQuery,
-    OaiWorkCountQuery, OaiWorksQuery, PublishersQuery, WorkCountQuery, WorkLastUpdatedQuery,
+    oai_latest_works_updated_query, oai_pmh_publishers_query, oai_work_count_query,
+    oai_work_scope_query, oai_works_query, work_count_query, work_last_updated_query, work_query,
+    works_last_updated_query, works_query, OaiBookCountQuery, OaiBooksQuery,
+    OaiEarliestWorksUpdatedQuery, OaiLatestWorksUpdatedQuery, OaiPmhPublishersQuery,
+    OaiWorkCountQuery, OaiWorkScopeQuery, OaiWorksQuery, WorkCountQuery, WorkLastUpdatedQuery,
     WorkQuery, WorksLastUpdatedQuery, WorksQuery,
 };
 pub use chrono::NaiveDate;
@@ -31,6 +32,14 @@ use uuid::Uuid;
 pub struct Publisher {
     pub publisher_id: Uuid,
     pub publisher_name: String,
+}
+
+/// What the OAI-PMH repository needs to decide whether one work is exposed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OaiWorkScope {
+    pub publisher_id: Uuid,
+    pub is_active: bool,
+    pub updated_at_with_relations: Timestamp,
 }
 
 /// Maximum number of allowed request retries attempts.
@@ -341,53 +350,85 @@ impl ThothClient {
         }
     }
 
-    pub async fn get_oai_latest_works_updated(&self) -> ThothResult<Timestamp> {
+    /// The newest `updatedAtWithRelations` of the publishers' active works,
+    /// or `None` when they have none.
+    pub async fn get_oai_latest_works_updated(
+        &self,
+        publishers: Vec<Uuid>,
+    ) -> ThothResult<Option<Timestamp>> {
         let request_body =
-            OaiLatestWorksUpdatedQuery::build_query(oai_latest_works_updated_query::Variables {});
+            OaiLatestWorksUpdatedQuery::build_query(oai_latest_works_updated_query::Variables {
+                publishers: Some(publishers),
+            });
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_latest_works_updated_query::ResponseData> =
             self.parse_graphql_response(res).await?;
         match response_body.data {
-            Some(data) => data
+            Some(data) => Ok(data
                 .works
                 .first()
-                .map(|work| work.updated_at_with_relations)
-                .ok_or(ThothError::EntityNotFound),
+                .map(|work| work.updated_at_with_relations)),
             None => Err(ThothError::EntityNotFound),
         }
     }
 
-    pub async fn get_oai_earliest_works_updated(&self) -> ThothResult<Timestamp> {
+    /// The oldest `updatedAtWithRelations` of the publishers' active works,
+    /// or `None` when they have none.
+    pub async fn get_oai_earliest_works_updated(
+        &self,
+        publishers: Vec<Uuid>,
+    ) -> ThothResult<Option<Timestamp>> {
         let request_body = OaiEarliestWorksUpdatedQuery::build_query(
-            oai_earliest_works_updated_query::Variables {},
+            oai_earliest_works_updated_query::Variables {
+                publishers: Some(publishers),
+            },
         );
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_earliest_works_updated_query::ResponseData> =
             self.parse_graphql_response(res).await?;
         match response_body.data {
-            Some(data) => data
+            Some(data) => Ok(data
                 .works
                 .first()
-                .map(|work| work.updated_at_with_relations)
-                .ok_or(ThothError::EntityNotFound),
+                .map(|work| work.updated_at_with_relations)),
             None => Err(ThothError::EntityNotFound),
         }
     }
 
-    pub async fn get_publishers(&self) -> ThothResult<Vec<Publisher>> {
-        let request_body = PublishersQuery::build_query(publishers_query::Variables {});
+    /// The publishers whose works the OAI-PMH repository exposes (package
+    /// grants `OAI_PMH` and the `OAI_PMH` platform is enabled).
+    pub async fn get_oai_pmh_publishers(&self) -> ThothResult<Vec<Publisher>> {
+        let request_body =
+            OaiPmhPublishersQuery::build_query(oai_pmh_publishers_query::Variables {});
         let res = self.post_request(&request_body).await.await?;
-        let response_body: Response<publishers_query::ResponseData> =
+        let response_body: Response<oai_pmh_publishers_query::ResponseData> =
             self.parse_graphql_response(res).await?;
         match response_body.data {
             Some(data) => Ok(data
-                .publishers
+                .oai_pmh_publishers
                 .into_iter()
                 .map(|publisher| Publisher {
                     publisher_id: publisher.publisher_id,
                     publisher_name: publisher.publisher_name,
                 })
                 .collect()),
+            None => Err(ThothError::EntityNotFound),
+        }
+    }
+
+    /// The publisher, status and datestamp of one work.
+    pub async fn get_oai_work_scope(&self, work_id: Uuid) -> ThothResult<OaiWorkScope> {
+        let request_body =
+            OaiWorkScopeQuery::build_query(oai_work_scope_query::Variables { work_id });
+        let res = self.post_request(&request_body).await.await?;
+        let response_body: Response<oai_work_scope_query::ResponseData> =
+            self.parse_graphql_response(res).await?;
+        match response_body.data {
+            Some(data) => Ok(OaiWorkScope {
+                publisher_id: data.work.imprint.publisher.publisher_id,
+                is_active: data.work.work_status == oai_work_scope_query::WorkStatus::ACTIVE,
+                updated_at_with_relations: data.work.updated_at_with_relations,
+            }),
             None => Err(ThothError::EntityNotFound),
         }
     }

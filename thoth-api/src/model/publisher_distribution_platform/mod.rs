@@ -55,28 +55,10 @@ pub enum DistributionPlatform {
     Doab,
     #[cfg_attr(
         feature = "backend",
-        db_rename = "SCIENCE_OPEN",
-        graphql(description = "ScienceOpen")
-    )]
-    ScienceOpen,
-    #[cfg_attr(
-        feature = "backend",
-        db_rename = "CAMBRIDGE_UNIVERSITY_LIBRARY",
-        graphql(description = "Cambridge University Library")
-    )]
-    CambridgeUniversityLibrary,
-    #[cfg_attr(
-        feature = "backend",
         db_rename = "CROSSREF",
         graphql(description = "Crossref")
     )]
     Crossref,
-    #[cfg_attr(
-        feature = "backend",
-        db_rename = "FIGSHARE",
-        graphql(description = "Figshare")
-    )]
-    Figshare,
     #[cfg_attr(
         feature = "backend",
         db_rename = "ZENODO",
@@ -137,6 +119,14 @@ pub enum DistributionPlatform {
         graphql(description = "Jisc NBK; included but currently inactive and non-assignable")
     )]
     JiscNbk,
+    #[cfg_attr(
+        feature = "backend",
+        db_rename = "OAI_PMH",
+        graphql(
+            description = "Thoth's OAI-PMH repository, which harvesters pull from; a publisher's works are exposed only while this is enabled and its package grants OAI_PMH"
+        )
+    )]
+    OaiPmh,
 }
 
 /// A group of destinations whose assignment state is normalized together.
@@ -219,10 +209,7 @@ pub enum MechanismReadiness {
 pub enum DistributionAdapterProfile {
     IaApi,
     OapenDoabSword,
-    ScienceOpenFtp,
-    CulSword,
     CrossrefDoiDeposit,
-    FigshareApi,
     ZenodoApi,
     MuseFtp,
     JstorFtp,
@@ -232,6 +219,7 @@ pub enum DistributionAdapterProfile {
     BkciFtp,
     OclcKbartPublic,
     JiscNbkMarcS3,
+    OaiPmhRepository,
 }
 
 /// The single static descriptor for one [`DistributionPlatform`].
@@ -270,7 +258,7 @@ macro_rules! descriptor {
 }
 
 use AssignmentAvailability::{Assignable, NonAssignable};
-use BackCatalogueBehaviour::{AutomaticPush, Manual, PullFeed};
+use BackCatalogueBehaviour::{AutomaticPush, PullFeed};
 use DistributionAdapterProfile as Profile;
 use DistributionPlatform as Platform;
 use DistributionPlatformGroup::OapenDoab;
@@ -307,26 +295,6 @@ descriptor!(
     Profile::OapenDoabSword,
 );
 descriptor!(
-    SCIENCE_OPEN,
-    Platform::ScienceOpen,
-    "ScienceOpen",
-    None,
-    Manual,
-    Assignable,
-    Active,
-    Profile::ScienceOpenFtp,
-);
-descriptor!(
-    CAMBRIDGE_UNIVERSITY_LIBRARY,
-    Platform::CambridgeUniversityLibrary,
-    "Cambridge University Library",
-    None,
-    AutomaticPush,
-    Assignable,
-    Active,
-    Profile::CulSword,
-);
-descriptor!(
     CROSSREF,
     Platform::Crossref,
     "Crossref",
@@ -335,16 +303,6 @@ descriptor!(
     Assignable,
     Active,
     Profile::CrossrefDoiDeposit,
-);
-descriptor!(
-    FIGSHARE,
-    Platform::Figshare,
-    "Figshare",
-    None,
-    AutomaticPush,
-    Assignable,
-    Active,
-    Profile::FigshareApi,
 );
 descriptor!(
     ZENODO,
@@ -446,6 +404,16 @@ descriptor!(
     Inactive,
     Profile::JiscNbkMarcS3,
 );
+descriptor!(
+    OAI_PMH,
+    Platform::OaiPmh,
+    "OAI-PMH",
+    None,
+    PullFeed,
+    Assignable,
+    Active,
+    Profile::OaiPmhRepository,
+);
 
 impl DistributionPlatform {
     /// Every destination, in canonical declaration order.
@@ -453,14 +421,11 @@ impl DistributionPlatform {
     /// This order is binding: it is the PostgreSQL enum label order and the
     /// deterministic platform order of `Publisher.distributionPlatforms` and
     /// `distributionPlatformOptions`.
-    pub const ALL: [DistributionPlatform; 17] = [
+    pub const ALL: [DistributionPlatform; 15] = [
         Platform::InternetArchive,
         Platform::Oapen,
         Platform::Doab,
-        Platform::ScienceOpen,
-        Platform::CambridgeUniversityLibrary,
         Platform::Crossref,
-        Platform::Figshare,
         Platform::Zenodo,
         Platform::ProjectMuse,
         Platform::Jstor,
@@ -471,6 +436,7 @@ impl DistributionPlatform {
         Platform::OclcKb,
         Platform::ExLibrisKb,
         Platform::JiscNbk,
+        Platform::OaiPmh,
     ];
 
     /// The one static descriptor for this destination.
@@ -483,10 +449,7 @@ impl DistributionPlatform {
             Platform::InternetArchive => &INTERNET_ARCHIVE,
             Platform::Oapen => &OAPEN,
             Platform::Doab => &DOAB,
-            Platform::ScienceOpen => &SCIENCE_OPEN,
-            Platform::CambridgeUniversityLibrary => &CAMBRIDGE_UNIVERSITY_LIBRARY,
             Platform::Crossref => &CROSSREF,
-            Platform::Figshare => &FIGSHARE,
             Platform::Zenodo => &ZENODO,
             Platform::ProjectMuse => &PROJECT_MUSE,
             Platform::Jstor => &JSTOR,
@@ -497,6 +460,7 @@ impl DistributionPlatform {
             Platform::OclcKb => &OCLC_KB,
             Platform::ExLibrisKb => &EX_LIBRIS_KB,
             Platform::JiscNbk => &JISC_NBK,
+            Platform::OaiPmh => &OAI_PMH,
         }
     }
 

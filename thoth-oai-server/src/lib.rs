@@ -15,7 +15,9 @@ use oai_pmh::{
     transport::actix as oai_actix,
 };
 use quick_xml::escape::escape;
-use service::{OaiService, ADMIN_EMAIL, RECORD_PREFIX, REPOSITORY_NAME, SAMPLE_ID};
+use service::{
+    OaiService, ADMIN_EMAIL, EMPTY_REPOSITORY_DATESTAMP, RECORD_PREFIX, REPOSITORY_NAME, SAMPLE_ID,
+};
 use thoth_client::Work;
 use thoth_errors::ThothError;
 use uuid::Uuid;
@@ -70,7 +72,6 @@ fn is_transient_upstream_error(error: &ThothError) -> bool {
     let has_transient_status = [500, 502, 503, 504, 429].iter().any(|status| {
         message.contains(&format!("graphql {status}"))
             || message.contains(&format!("export {status}"))
-            || message.contains(&status.to_string())
     });
     let has_network_failure = [
         "timed out",
@@ -166,13 +167,20 @@ impl OaiProvider for OaiService {
     }
 
     async fn identify(&self) -> Result<IdentifyData, ProviderError<Self::Error>> {
-        let earliest = self.earliest().await.map_err(ProviderError::Internal)?;
-        let latest = self.latest().await.map_err(ProviderError::Internal)?;
+        // A repository that exposes no record yet still identifies itself.
+        let datestamp = |timestamp: Option<thoth_api::model::Timestamp>| {
+            timestamp.map_or_else(
+                || EMPTY_REPOSITORY_DATESTAMP.to_string(),
+                OaiService::timestamp_xml,
+            )
+        };
+        let earliest = datestamp(self.earliest().await.map_err(ProviderError::Internal)?);
+        let latest = datestamp(self.latest().await.map_err(ProviderError::Internal)?);
         Ok(IdentifyData {
             repository_name: REPOSITORY_NAME.to_string(),
             base_url: self.repository_url(),
             admin_email: ADMIN_EMAIL.to_string(),
-            earliest_datestamp: OaiService::timestamp_xml(earliest),
+            earliest_datestamp: earliest,
             deleted_record: "no".to_string(),
             granularity: "YYYY-MM-DDThh:mm:ssZ".to_string(),
             compressions: vec!["gzip".to_string()],
@@ -182,7 +190,7 @@ impl OaiProvider for OaiService {
             sample_identifier: format!("{RECORD_PREFIX}:{SAMPLE_ID}"),
             descriptions: vec![format!(
                 "<thoth:repository xmlns:thoth=\"https://thoth.pub/oai/\"><thoth:latestDatestamp>{}</thoth:latestDatestamp><thoth:rightsStatement>{}</thoth:rightsStatement><thoth:rightsUri>{}</thoth:rightsUri></thoth:repository>",
-                escape(OaiService::timestamp_xml(latest)),
+                escape(latest),
                 escape(METADATA_RIGHTS_STATEMENT),
                 escape(METADATA_RIGHTS_URI),
             )],
@@ -200,7 +208,8 @@ impl OaiProvider for OaiService {
         ];
         if let Some(identifier) = identifier {
             let work_id = parse_identifier_for_lookup_core(identifier)?;
-            self.get_record(work_id, MetadataPrefix::OaiDc)
+            let work = self
+                .get_record(work_id)
                 .await
                 .map_err(|error| map_get_record_provider_error(MetadataPrefix::OaiDc, error))?;
             prefixes.clear();
@@ -209,7 +218,10 @@ impl OaiProvider for OaiService {
                 MetadataPrefix::OaiOpenaire,
                 MetadataPrefix::MarcXml,
             ] {
-                match self.has_metadata_dissemination(work_id, prefix).await {
+                match self
+                    .has_metadata_dissemination(work_id, work.datestamp, prefix)
+                    .await
+                {
                     Ok(true) => prefixes.push(prefix),
                     Ok(false) => {}
                     Err(error) if is_transient_upstream_error(&error) => {
@@ -223,18 +235,25 @@ impl OaiProvider for OaiService {
     }
 
     async fn list_sets(&self) -> Result<Vec<SetRecord>, ProviderError<Self::Error>> {
-        OaiService::list_sets(self)
+        let sets = OaiService::list_sets(self)
             .await
-            .map_err(ProviderError::Internal)
-            .map(|sets| {
-                sets.into_iter()
-                    .map(|set| SetRecord {
-                        spec: set.spec,
-                        name: set.name,
-                        description_xml: None,
-                    })
-                    .collect()
+            .map_err(ProviderError::Internal)?;
+        // An empty `ListSets` element is not schema-valid; the protocol's
+        // answer for a repository with no set is `noSetHierarchy`.
+        if sets.is_empty() {
+            return Err(ProviderError::Protocol(CoreProtocolError {
+                code: "noSetHierarchy",
+                message: "This repository exposes no sets".to_string(),
+            }));
+        }
+        Ok(sets
+            .into_iter()
+            .map(|set| SetRecord {
+                spec: set.spec,
+                name: set.name,
+                description_xml: None,
             })
+            .collect())
     }
 
     async fn get_record_header(
@@ -244,10 +263,15 @@ impl OaiProvider for OaiService {
     ) -> Result<RecordHeader, ProviderError<Self::Error>> {
         let work_id = parse_identifier_for_lookup_core(identifier)?;
         let work = self
-            .get_record(work_id, metadata_prefix)
+            .get_record(work_id)
             .await
             .map_err(|error| map_get_record_provider_error(metadata_prefix, error))?;
-        Ok(header_from_work(&work))
+        Ok(RecordHeader {
+            identifier: OaiService::oai_identifier(work_id),
+            datestamp: OaiService::timestamp_xml(work.datestamp),
+            set_spec: work.set_spec,
+            about_xml: Vec::new(),
+        })
     }
 
     async fn get_record_metadata(
@@ -256,12 +280,12 @@ impl OaiProvider for OaiService {
         metadata_prefix: MetadataPrefix,
     ) -> Result<String, ProviderError<Self::Error>> {
         let work_id = parse_identifier_for_lookup_core(identifier)?;
-        let metadata = match metadata_prefix {
-            MetadataPrefix::OaiDc => self.get_oai_dc_record(work_id).await,
-            MetadataPrefix::OaiOpenaire => self.get_oai_openaire_record(work_id).await,
-            MetadataPrefix::MarcXml => self.get_marcxml_record(work_id).await,
-        };
-        metadata.map_err(|error| map_export_metadata_provider_error(metadata_prefix, error))
+        OaiService::get_record_metadata(self, work_id, metadata_prefix)
+            .await
+            .map_err(|error| match error {
+                ThothError::EntityNotFound => map_get_record_provider_error(metadata_prefix, error),
+                error => map_export_metadata_provider_error(metadata_prefix, error),
+            })
     }
 
     async fn list_source_count(
@@ -295,9 +319,13 @@ impl OaiProvider for OaiService {
         entry: &Self::ListEntry,
         metadata_prefix: MetadataPrefix,
     ) -> Result<bool, ProviderError<Self::Error>> {
-        self.has_metadata_dissemination(entry.work_id, metadata_prefix)
-            .await
-            .map_err(ProviderError::Internal)
+        self.has_metadata_dissemination(
+            entry.work_id,
+            entry.updated_at_with_relations,
+            metadata_prefix,
+        )
+        .await
+        .map_err(ProviderError::Internal)
     }
 
     fn include_complete_list_size(
@@ -415,9 +443,10 @@ mod tests {
     #[derive(Clone)]
     struct MockGraphqlState {
         works: Vec<Value>,
+        /// The publishers the API reports as exposed over OAI-PMH.
         publishers: Vec<Value>,
-        latest: String,
-        earliest: String,
+        /// Every publisher, exposed or not: resolves a work's publisher.
+        directory: Vec<Value>,
     }
 
     #[derive(Clone, Default)]
@@ -523,22 +552,51 @@ mod tests {
 
         let response = match operation_name.as_deref() {
             Some("OaiLatestWorksUpdatedQuery") => {
-                json!({ "data": { "works": [{ "updatedAtWithRelations": state.latest.clone() }] } })
+                let works = filter_works_by_publishers(&state, &variables);
+                let newest: Vec<Value> = works
+                    .first()
+                    .map(|work| json!({ "updatedAtWithRelations": work["updatedAtWithRelations"] }))
+                    .into_iter()
+                    .collect();
+                json!({ "data": { "works": newest } })
             }
             Some("OaiEarliestWorksUpdatedQuery") => {
-                json!({ "data": { "works": [{ "updatedAtWithRelations": state.earliest.clone() }] } })
+                let works = filter_works_by_publishers(&state, &variables);
+                let oldest: Vec<Value> = works
+                    .last()
+                    .map(|work| json!({ "updatedAtWithRelations": work["updatedAtWithRelations"] }))
+                    .into_iter()
+                    .collect();
+                json!({ "data": { "works": oldest } })
             }
-            Some("PublishersQuery") => {
-                json!({ "data": { "publishers": state.publishers.clone() } })
+            Some("OaiPmhPublishersQuery") => {
+                json!({ "data": { "oaiPmhPublishers": state.publishers.clone() } })
             }
-            Some("WorkQuery") => {
+            Some("OaiWorkScopeQuery") => {
                 let work_id = variables
                     .get("workId")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned);
                 match work_id.and_then(|work_id| find_work_by_id(&state, &work_id)) {
-                    Some(work) => json!({ "data": { "work": work } }),
-                    None => json!({ "errors": [{ "message": "work not found" }] }),
+                    Some(work) => {
+                        let publisher_name = work["imprint"]["publisher"]["publisherName"].clone();
+                        let publisher_id = state
+                            .directory
+                            .iter()
+                            .find(|publisher| publisher["publisherName"] == publisher_name)
+                            .map(|publisher| publisher["publisherId"].clone())
+                            .expect("work publisher in the mock directory");
+                        json!({ "data": { "work": {
+                            "workStatus": work["workStatus"],
+                            "updatedAtWithRelations": work["updatedAtWithRelations"],
+                            "imprint": { "publisher": { "publisherId": publisher_id } }
+                        } } })
+                    }
+                    // As Thoth's API answers a missing work.
+                    None => json!({
+                        "data": null,
+                        "errors": [{ "message": "No record was found for the given ID." }]
+                    }),
                 }
             }
             Some("OaiWorkCountQuery") => {
@@ -625,8 +683,8 @@ mod tests {
                 [
                     "OaiLatestWorksUpdatedQuery",
                     "OaiEarliestWorksUpdatedQuery",
-                    "PublishersQuery",
-                    "WorkQuery",
+                    "OaiPmhPublishersQuery",
+                    "OaiWorkScopeQuery",
                     "OaiWorkCountQuery",
                     "OaiBookCountQuery",
                     "OaiWorksQuery",
@@ -646,25 +704,30 @@ mod tests {
             .cloned()
     }
 
+    /// The active works of the listed publishers. As in Thoth's API, an
+    /// absent, null or empty publisher list selects every publisher, so a
+    /// request that forgets the gate leaks in these tests too.
     fn filter_works_by_publishers(state: &MockGraphqlState, variables: &Value) -> Vec<Value> {
-        let Some(publishers) = variables.get("publishers") else {
-            return state.works.clone();
-        };
-        if publishers.is_null() {
-            return state.works.clone();
-        }
-        let Some(ids) = publishers.as_array() else {
-            return state.works.clone();
-        };
+        let active = state
+            .works
+            .iter()
+            .filter(|work| work["workStatus"] == "ACTIVE")
+            .cloned()
+            .collect::<Vec<_>>();
+        let ids = variables
+            .get("publishers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         if ids.is_empty() {
-            return Vec::new();
+            return active;
         }
         let allowed_names = ids
             .iter()
             .filter_map(Value::as_str)
             .filter_map(|publisher_id| {
                 state
-                    .publishers
+                    .directory
                     .iter()
                     .find(|publisher| {
                         publisher.get("publisherId").and_then(Value::as_str) == Some(publisher_id)
@@ -673,9 +736,8 @@ mod tests {
                     .map(ToOwned::to_owned)
             })
             .collect::<HashSet<_>>();
-        state
-            .works
-            .iter()
+        active
+            .into_iter()
             .filter(|work| {
                 work.get("imprint")
                     .and_then(|imprint| imprint.get("publisher"))
@@ -683,7 +745,6 @@ mod tests {
                     .and_then(Value::as_str)
                     .is_some_and(|publisher_name| allowed_names.contains(publisher_name))
             })
-            .cloned()
             .collect()
     }
 
@@ -712,27 +773,14 @@ mod tests {
                 .unwrap_or_default();
             right.cmp(left)
         });
-        let latest = works
-            .first()
-            .and_then(|work| work.get("updatedAtWithRelations"))
-            .and_then(Value::as_str)
-            .unwrap_or("2024-12-31T00:00:00Z")
-            .to_string();
-        let earliest = works
-            .last()
-            .and_then(|work| work.get("updatedAtWithRelations"))
-            .and_then(Value::as_str)
-            .unwrap_or("2024-01-01T00:00:00Z")
-            .to_string();
-
+        let publishers = vec![json!({
+            "publisherId": PUBLISHER_ID,
+            "publisherName": PUBLISHER_NAME,
+        })];
         MockGraphqlState {
             works,
-            publishers: vec![json!({
-                "publisherId": PUBLISHER_ID,
-                "publisherName": PUBLISHER_NAME,
-            })],
-            latest,
-            earliest,
+            directory: publishers.clone(),
+            publishers,
         }
     }
 
@@ -2258,5 +2306,231 @@ mod tests {
 
         export_server.stop().await;
         graphql_server.stop().await;
+    }
+
+    // ----------------------------------------------------------------------
+    // Exposure gate: only publishers whose package grants OAI_PMH and that
+    // have the OAI_PMH platform enabled (as Thoth's API reports them) are
+    // served, on every verb.
+    // ----------------------------------------------------------------------
+
+    const HIDDEN_PUBLISHER_ID: &str = "00000000-0000-0000-1111-000000000002";
+    const HIDDEN_PUBLISHER_NAME: &str = "Hidden House";
+
+    fn exposed_work_id() -> Uuid {
+        Uuid::from_u128(0x1000)
+    }
+
+    fn hidden_work_id() -> Uuid {
+        Uuid::from_u128(0x2000)
+    }
+
+    fn inactive_work_id() -> Uuid {
+        Uuid::from_u128(0x3000)
+    }
+
+    /// One exposed publisher with one active and one forthcoming work, and
+    /// one publisher that is not exposed with one active, newer work.
+    fn gated_graphql_state(exposed: bool) -> MockGraphqlState {
+        let mut inactive = make_work(
+            inactive_work_id(),
+            "2024-03-01T00:00:00Z",
+            PUBLISHER_NAME,
+            true,
+            true,
+        );
+        inactive["workStatus"] = json!("FORTHCOMING");
+        let mut state = mock_graphql_state(vec![
+            make_work(
+                exposed_work_id(),
+                "2024-02-01T00:00:00Z",
+                PUBLISHER_NAME,
+                true,
+                true,
+            ),
+            make_work(
+                hidden_work_id(),
+                "2024-06-01T00:00:00Z",
+                HIDDEN_PUBLISHER_NAME,
+                true,
+                true,
+            ),
+            inactive,
+        ]);
+        state.directory.push(json!({
+            "publisherId": HIDDEN_PUBLISHER_ID,
+            "publisherName": HIDDEN_PUBLISHER_NAME,
+        }));
+        if !exposed {
+            state.publishers.clear();
+        }
+        state
+    }
+
+    /// Answer each OAI query string against one mocked Thoth.
+    async fn oai_bodies(state: MockGraphqlState, queries: &[&str]) -> Vec<String> {
+        let graphql_server = spawn_graphql_server(state).await;
+        let export_server = spawn_export_server(MockExportState::default()).await;
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(AppState {
+                    service: OaiService::new(
+                        "https://example.org".to_string(),
+                        format!("{}/graphql", graphql_server.base_url),
+                        export_server.base_url.clone(),
+                    ),
+                    retry_after_seconds: DEFAULT_RETRY_AFTER_SECONDS,
+                }))
+                .service(web::resource("/oai").route(web::get().to(oai_get))),
+        )
+        .await;
+
+        let mut bodies = Vec::new();
+        for query in queries {
+            let req = test::TestRequest::get()
+                .uri(&format!("/oai?{query}"))
+                .to_request();
+            let response = test::call_service(&app, req).await;
+            assert_eq!(
+                response.status(),
+                actix_web::http::StatusCode::OK,
+                "{query}"
+            );
+            bodies.push(
+                String::from_utf8(test::read_body(response).await.to_vec()).expect("body UTF-8"),
+            );
+        }
+
+        export_server.stop().await;
+        graphql_server.stop().await;
+        bodies
+    }
+
+    #[actix_web::test]
+    async fn lists_serve_only_exposed_publishers_active_works() {
+        let exposed = OaiService::oai_identifier(exposed_work_id());
+        let hidden = OaiService::oai_identifier(hidden_work_id());
+        let inactive = OaiService::oai_identifier(inactive_work_id());
+
+        for prefix in ["oai_dc", "oai_openaire", "marcxml"] {
+            let identifiers = format!("verb=ListIdentifiers&metadataPrefix={prefix}");
+            let records = format!("verb=ListRecords&metadataPrefix={prefix}");
+            let bodies = oai_bodies(gated_graphql_state(true), &[&identifiers, &records]).await;
+            for body in &bodies {
+                assert!(body.contains(&exposed), "{prefix}: {body}");
+                assert!(!body.contains(&hidden), "{prefix}: {body}");
+                assert!(!body.contains(&inactive), "{prefix}: {body}");
+                assert_eq!(count_occurrences(body, "<identifier>"), 1, "{prefix}");
+            }
+            // The list size counts the exposed records only.
+            if prefix != "marcxml" {
+                assert!(!bodies[0].contains("resumptionToken"), "{prefix}");
+            }
+        }
+    }
+
+    #[actix_web::test]
+    async fn sets_and_identify_cover_only_exposed_publishers() {
+        let hidden_set = format!(
+            "verb=ListIdentifiers&metadataPrefix=oai_dc&set={}",
+            OaiService::set_spec(HIDDEN_PUBLISHER_NAME)
+        );
+        let bodies = oai_bodies(
+            gated_graphql_state(true),
+            &["verb=ListSets", "verb=Identify", &hidden_set],
+        )
+        .await;
+
+        assert!(bodies[0].contains("<setSpec>open-access-press</setSpec>"));
+        assert!(!bodies[0].contains("hidden-house"));
+        assert!(!bodies[0].contains(HIDDEN_PUBLISHER_NAME));
+
+        // Both datestamps are the exposed publisher's one active work, not
+        // the newer work of the publisher that is not exposed.
+        assert!(bodies[1].contains("<earliestDatestamp>2024-02-01T00:00:00Z</earliestDatestamp>"));
+        assert!(bodies[1]
+            .contains("<thoth:latestDatestamp>2024-02-01T00:00:00Z</thoth:latestDatestamp>"));
+
+        assert!(bodies[2].contains("<error code=\"noRecordsMatch\">"));
+        assert!(!bodies[2].contains("<identifier>"));
+    }
+
+    #[actix_web::test]
+    async fn single_record_verbs_refuse_records_that_are_not_exposed() {
+        let unknown = OaiService::oai_identifier(Uuid::from_u128(0x9999));
+        for work_id in [
+            OaiService::oai_identifier(hidden_work_id()),
+            OaiService::oai_identifier(inactive_work_id()),
+            unknown,
+        ] {
+            let mut queries = vec![format!("verb=ListMetadataFormats&identifier={work_id}")];
+            for prefix in ["oai_dc", "oai_openaire", "marcxml"] {
+                queries.push(format!(
+                    "verb=GetRecord&metadataPrefix={prefix}&identifier={work_id}"
+                ));
+            }
+            let queries: Vec<&str> = queries.iter().map(String::as_str).collect();
+            for body in oai_bodies(gated_graphql_state(true), &queries).await {
+                assert!(
+                    body.contains("<error code=\"idDoesNotExist\">"),
+                    "{work_id}: {body}"
+                );
+                assert!(!body.contains("<metadata>"), "{work_id}: {body}");
+            }
+        }
+
+        // The exposed, active work is served.
+        let exposed = OaiService::oai_identifier(exposed_work_id());
+        let query = format!("verb=GetRecord&metadataPrefix=oai_dc&identifier={exposed}");
+        let bodies = oai_bodies(gated_graphql_state(true), &[&query]).await;
+        assert!(bodies[0].contains("<metadata>"), "{}", bodies[0]);
+        assert!(bodies[0].contains("<datestamp>2024-02-01T00:00:00Z</datestamp>"));
+        assert!(bodies[0].contains("<setSpec>open-access-press</setSpec>"));
+    }
+
+    #[actix_web::test]
+    async fn a_repository_with_no_exposed_publisher_serves_nothing() {
+        let exposed = OaiService::oai_identifier(exposed_work_id());
+        let get_record = format!("verb=GetRecord&metadataPrefix=oai_dc&identifier={exposed}");
+        let bodies = oai_bodies(
+            gated_graphql_state(false),
+            &[
+                "verb=ListIdentifiers&metadataPrefix=oai_dc",
+                "verb=ListRecords&metadataPrefix=oai_dc",
+                "verb=ListRecords&metadataPrefix=marcxml",
+                "verb=ListSets",
+                &get_record,
+                "verb=Identify",
+            ],
+        )
+        .await;
+
+        // Thoth's API reads an empty publisher list as every publisher, so
+        // these would list all three works if the gate sent one.
+        for body in &bodies[..3] {
+            assert!(body.contains("<error code=\"noRecordsMatch\">"), "{body}");
+            assert!(!body.contains("<identifier>"), "{body}");
+        }
+        assert!(bodies[3].contains("<error code=\"noSetHierarchy\">"));
+        assert!(bodies[4].contains("<error code=\"idDoesNotExist\">"));
+        assert!(bodies[5].contains(&format!(
+            "<earliestDatestamp>{EMPTY_REPOSITORY_DATESTAMP}</earliestDatestamp>"
+        )));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_status_code_inside_other_text_is_not_a_transient_failure() {
+        // A UUID or a count that happens to contain "503" is not a status.
+        let error = ThothError::RequestError(
+            "GraphQL errors: [{\"message\":\"bad id 00000000-0000-0000-0000-000000000503\"}]"
+                .to_string(),
+        );
+        assert!(!is_transient_upstream_error(&error));
+        assert!(is_transient_upstream_error(&ThothError::RequestError(
+            "GraphQL 503: unavailable".to_string()
+        )));
+        assert!(is_transient_upstream_error(&ThothError::RequestError(
+            "Export 502: bad gateway".to_string()
+        )));
     }
 }

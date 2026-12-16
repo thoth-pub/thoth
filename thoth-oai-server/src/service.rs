@@ -17,6 +17,8 @@ pub(crate) const ADMIN_EMAIL: &str = "support@thoth.pub";
 pub(crate) const SAMPLE_ID: &str = "5a08ff03-7d53-42a9-bfb5-7fc81c099c52";
 #[cfg(test)]
 pub(crate) const PAGE_LIMIT: i64 = 50;
+/// The `earliestDatestamp` of a repository that exposes no record yet.
+pub(crate) const EMPTY_REPOSITORY_DATESTAMP: &str = "1970-01-01T00:00:00Z";
 
 const OAI_DC_SPEC: &str = "dublin_core::thoth";
 const OAI_OPENAIRE_SPEC: &str = "openaire::thoth";
@@ -24,18 +26,42 @@ const MARCXML_SPEC: &str = "marc21xml::thoth";
 const DELEGATED_RECORD_CACHE_LIMIT: usize = 2048;
 type DelegatedRecordCacheKey = (Uuid, &'static str);
 
+/// One cached export, with the datestamp of the work it was rendered for.
+#[derive(Clone)]
+struct DelegatedRecord {
+    datestamp: Timestamp,
+    xml: String,
+}
+
+/// A bounded first-in-first-out cache of exported records.
+///
+/// An entry is served only for the datestamp it was rendered for, so a work
+/// that changed since is exported again instead of being served stale.
 #[derive(Default)]
 struct DelegatedRecordCache {
-    entries: HashMap<DelegatedRecordCacheKey, String>,
+    entries: HashMap<DelegatedRecordCacheKey, DelegatedRecord>,
     insertion_order: VecDeque<DelegatedRecordCacheKey>,
 }
 
 impl DelegatedRecordCache {
-    fn get(&self, key: &DelegatedRecordCacheKey) -> Option<String> {
-        self.entries.get(key).cloned()
+    fn get(&self, key: &DelegatedRecordCacheKey, datestamp: Timestamp) -> Option<String> {
+        self.entries
+            .get(key)
+            .filter(|record| record.datestamp == datestamp)
+            .map(|record| record.xml.clone())
     }
 
-    fn insert(&mut self, key: DelegatedRecordCacheKey, value: String) {
+    fn get_any(&self, key: &DelegatedRecordCacheKey) -> Option<String> {
+        self.entries.get(key).map(|record| record.xml.clone())
+    }
+
+    /// Drop every cached export of `work_id` rendered for another datestamp.
+    fn retain_current(&mut self, work_id: Uuid, datestamp: Timestamp) {
+        self.entries
+            .retain(|key, record| key.0 != work_id || record.datestamp == datestamp);
+    }
+
+    fn insert(&mut self, key: DelegatedRecordCacheKey, value: DelegatedRecord) {
         match self.entries.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 entry.insert(value);
@@ -68,9 +94,15 @@ pub(crate) struct OaiService {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SetRecord {
-    pub publisher_id: Uuid,
     pub spec: String,
     pub name: String,
+}
+
+/// One work the repository exposes, as `GetRecord` needs it.
+#[derive(Debug, Clone)]
+pub(crate) struct ExposedWork {
+    pub set_spec: String,
+    pub datestamp: Timestamp,
 }
 
 impl OaiService {
@@ -88,26 +120,121 @@ impl OaiService {
         self.public_url.trim_end_matches('/').to_string()
     }
 
-    pub(crate) async fn earliest(&self) -> ThothResult<Timestamp> {
-        self.thoth_client.get_oai_earliest_works_updated().await
+    /// The publishers whose works this repository exposes: those whose
+    /// package grants `OAI_PMH` and that have the `OAI_PMH` distribution
+    /// platform enabled. Thoth's API decides; this is read on every request,
+    /// so a publisher that stops qualifying disappears at once.
+    ///
+    /// Every read of works goes through this list. It is never replaced by
+    /// "no filter": Thoth's API reads an empty or absent publisher list as
+    /// every publisher.
+    async fn exposed_publishers(&self) -> ThothResult<Vec<Publisher>> {
+        self.thoth_client.get_oai_pmh_publishers().await
     }
 
-    pub(crate) async fn latest(&self) -> ThothResult<Timestamp> {
-        self.thoth_client.get_oai_latest_works_updated().await
-    }
-
-    pub(crate) async fn list_sets(&self) -> ThothResult<Vec<SetRecord>> {
-        let publishers = self.thoth_client.get_publishers().await?;
-        Ok(publishers.into_iter().map(Self::to_set_record).collect())
-    }
-
-    pub(crate) async fn get_record(
-        &self,
-        identifier: Uuid,
-        _metadata_prefix: MetadataPrefix,
-    ) -> ThothResult<Work> {
+    /// The earliest datestamp of an exposed record, or `None` while the
+    /// repository exposes nothing.
+    pub(crate) async fn earliest(&self) -> ThothResult<Option<Timestamp>> {
+        let publishers = self.exposed_publisher_ids(None).await?;
+        if publishers.is_empty() {
+            return Ok(None);
+        }
         self.thoth_client
-            .get_work(identifier, Self::query_parameters())
+            .get_oai_earliest_works_updated(publishers)
+            .await
+    }
+
+    /// The latest datestamp of an exposed record, or `None` while the
+    /// repository exposes nothing.
+    pub(crate) async fn latest(&self) -> ThothResult<Option<Timestamp>> {
+        let publishers = self.exposed_publisher_ids(None).await?;
+        if publishers.is_empty() {
+            return Ok(None);
+        }
+        self.thoth_client
+            .get_oai_latest_works_updated(publishers)
+            .await
+    }
+
+    /// One set per distinct set specification of the exposed publishers. Two
+    /// publishers whose names reduce to the same specification share one
+    /// set, which then selects the records of both.
+    pub(crate) async fn list_sets(&self) -> ThothResult<Vec<SetRecord>> {
+        let mut sets: Vec<SetRecord> = Vec::new();
+        for publisher in self.exposed_publishers().await? {
+            let spec = Self::set_spec(&publisher.publisher_name);
+            if sets.iter().any(|set| set.spec == spec) {
+                continue;
+            }
+            sets.push(SetRecord {
+                spec,
+                name: publisher.publisher_name,
+            });
+        }
+        Ok(sets)
+    }
+
+    /// The exposed work behind an identifier.
+    ///
+    /// Fails with [`ThothError::EntityNotFound`] when the work does not
+    /// exist, is not active, or belongs to a publisher that is not exposed:
+    /// the three are deliberately indistinguishable to a harvester.
+    pub(crate) async fn get_exposed_work(&self, work_id: Uuid) -> ThothResult<ExposedWork> {
+        let scope = self
+            .thoth_client
+            .get_oai_work_scope(work_id)
+            .await
+            .map_err(Self::missing_work_as_not_found)?;
+        if !scope.is_active {
+            return Err(ThothError::EntityNotFound);
+        }
+        let publisher = self
+            .exposed_publishers()
+            .await?
+            .into_iter()
+            .find(|publisher| publisher.publisher_id == scope.publisher_id)
+            .ok_or(ThothError::EntityNotFound)?;
+        Ok(ExposedWork {
+            set_spec: Self::set_spec(&publisher.publisher_name),
+            datestamp: scope.updated_at_with_relations,
+        })
+    }
+
+    /// The exposed work behind an identifier, for `GetRecord`'s header.
+    ///
+    /// Also drops any cached export of the work that was rendered before its
+    /// current datestamp, so the metadata read that follows is fresh.
+    pub(crate) async fn get_record(&self, work_id: Uuid) -> ThothResult<ExposedWork> {
+        let work = self.get_exposed_work(work_id).await?;
+        if let Ok(mut cache) = self.delegated_record_cache.lock() {
+            cache.retain_current(work_id, work.datestamp);
+        }
+        Ok(work)
+    }
+
+    /// The metadata of one record, for a caller that holds only its
+    /// identifier.
+    ///
+    /// A cached export is served as it is: it was stored by a gated read (a
+    /// list batch, or this method) and [`Self::get_record`] has dropped it if
+    /// it was stale. Without one, the work goes through the gate again
+    /// before anything is exported.
+    pub(crate) async fn get_record_metadata(
+        &self,
+        work_id: Uuid,
+        metadata_prefix: MetadataPrefix,
+    ) -> ThothResult<String> {
+        let cache_key = (work_id, metadata_prefix.as_str());
+        let cached = self
+            .delegated_record_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get_any(&cache_key));
+        if let Some(record) = cached {
+            return Ok(record);
+        }
+        let work = self.get_exposed_work(work_id).await?;
+        self.get_metadata(work_id, work.datestamp, metadata_prefix)
             .await
     }
 
@@ -116,7 +243,11 @@ impl OaiService {
         metadata_prefix: MetadataPrefix,
         set_spec: Option<&str>,
     ) -> ThothResult<i64> {
-        let publishers = self.publishers_for_set(set_spec).await?;
+        let publishers = self.exposed_publisher_ids(set_spec).await?;
+        if publishers.is_empty() {
+            return Ok(0);
+        }
+        let publishers = Some(publishers);
         if metadata_prefix == MetadataPrefix::MarcXml {
             self.thoth_client.get_oai_book_count(publishers).await
         } else {
@@ -131,7 +262,11 @@ impl OaiService {
         offset: i64,
         limit: i64,
     ) -> ThothResult<Vec<Work>> {
-        let publishers = self.publishers_for_set(set_spec).await?;
+        let publishers = self.exposed_publisher_ids(set_spec).await?;
+        if publishers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let publishers = Some(publishers);
         if metadata_prefix == MetadataPrefix::MarcXml {
             self.thoth_client
                 .get_oai_books(publishers, limit, offset, Self::query_parameters())
@@ -143,35 +278,29 @@ impl OaiService {
         }
     }
 
-    pub(crate) async fn get_marcxml_record(&self, work_id: Uuid) -> ThothResult<String> {
+    /// The metadata of one exposed work, rendered by the export API.
+    ///
+    /// `datestamp` is the work's current datestamp, as the caller just read
+    /// it from a gated source ([`Self::get_exposed_work`] or a list batch).
+    pub(crate) async fn get_metadata(
+        &self,
+        work_id: Uuid,
+        datestamp: Timestamp,
+        metadata_prefix: MetadataPrefix,
+    ) -> ThothResult<String> {
+        let (specification, element_local_name, format_name): (&str, &[u8], &str) =
+            match metadata_prefix {
+                MetadataPrefix::OaiDc => (OAI_DC_SPEC, b"dc", "Dublin Core"),
+                MetadataPrefix::OaiOpenaire => (OAI_OPENAIRE_SPEC, b"resource", "OpenAIRE"),
+                MetadataPrefix::MarcXml => (MARCXML_SPEC, b"record", "MARCXML"),
+            };
         self.get_delegated_record(
             work_id,
-            MetadataPrefix::MarcXml,
-            MARCXML_SPEC,
-            b"record",
-            "MARCXML",
-        )
-        .await
-    }
-
-    pub(crate) async fn get_oai_dc_record(&self, work_id: Uuid) -> ThothResult<String> {
-        self.get_delegated_record(
-            work_id,
-            MetadataPrefix::OaiDc,
-            OAI_DC_SPEC,
-            b"dc",
-            "Dublin Core",
-        )
-        .await
-    }
-
-    pub(crate) async fn get_oai_openaire_record(&self, work_id: Uuid) -> ThothResult<String> {
-        self.get_delegated_record(
-            work_id,
-            MetadataPrefix::OaiOpenaire,
-            OAI_OPENAIRE_SPEC,
-            b"resource",
-            "OpenAIRE",
+            datestamp,
+            metadata_prefix,
+            specification,
+            element_local_name,
+            format_name,
         )
         .await
     }
@@ -179,15 +308,10 @@ impl OaiService {
     pub(crate) async fn has_metadata_dissemination(
         &self,
         work_id: Uuid,
+        datestamp: Timestamp,
         metadata_prefix: MetadataPrefix,
     ) -> ThothResult<bool> {
-        let dissemination = match metadata_prefix {
-            MetadataPrefix::OaiDc => self.get_oai_dc_record(work_id).await,
-            MetadataPrefix::OaiOpenaire => self.get_oai_openaire_record(work_id).await,
-            MetadataPrefix::MarcXml => self.get_marcxml_record(work_id).await,
-        };
-
-        match dissemination {
+        match self.get_metadata(work_id, datestamp, metadata_prefix).await {
             Ok(_) => Ok(true),
             Err(error) if Self::is_transient_export_error(&error) => Err(error),
             Err(_) => Ok(false),
@@ -197,13 +321,14 @@ impl OaiService {
     async fn get_delegated_record(
         &self,
         work_id: Uuid,
+        datestamp: Timestamp,
         metadata_prefix: MetadataPrefix,
         specification: &str,
         element_local_name: &[u8],
         format_name: &str,
     ) -> ThothResult<String> {
         let cache_key = (work_id, metadata_prefix.as_str());
-        if let Some(record) = self.get_cached_delegated_record(&cache_key) {
+        if let Some(record) = self.get_cached_delegated_record(&cache_key, datestamp) {
             return Ok(record);
         }
 
@@ -233,18 +358,28 @@ impl OaiService {
         }
 
         let record = Self::extract_xml_element(&body, element_local_name, format_name)?;
-        self.cache_delegated_record(cache_key, record.clone());
+        self.cache_delegated_record(
+            cache_key,
+            DelegatedRecord {
+                datestamp,
+                xml: record.clone(),
+            },
+        );
         Ok(record)
     }
 
-    fn get_cached_delegated_record(&self, key: &DelegatedRecordCacheKey) -> Option<String> {
+    fn get_cached_delegated_record(
+        &self,
+        key: &DelegatedRecordCacheKey,
+        datestamp: Timestamp,
+    ) -> Option<String> {
         self.delegated_record_cache
             .lock()
             .ok()
-            .and_then(|cache| cache.get(key))
+            .and_then(|cache| cache.get(key, datestamp))
     }
 
-    fn cache_delegated_record(&self, key: DelegatedRecordCacheKey, value: String) {
+    fn cache_delegated_record(&self, key: DelegatedRecordCacheKey, value: DelegatedRecord) {
         if let Ok(mut cache) = self.delegated_record_cache.lock() {
             cache.insert(key, value);
         }
@@ -265,15 +400,33 @@ impl OaiService {
         timestamp.to_rfc3339().replace("+00:00", "Z")
     }
 
+    /// The set specification of a publisher: its name reduced to lower-case
+    /// ASCII letters, digits and `_`, with runs of spaces as single hyphens.
+    ///
+    /// The OAI-PMH schema allows only unreserved URI characters in a
+    /// `setSpec`, so other letters are dropped rather than kept. A name with
+    /// none of the allowed characters would give an empty, invalid
+    /// specification, so it gets `publisher-` and the hexadecimal UTF-8 bytes
+    /// of the start of its name instead. The specification depends on the
+    /// name alone, so a list header and `ListSets` always agree.
     pub(crate) fn set_spec(publisher_name: &str) -> String {
-        publisher_name
+        let spec = publisher_name
             .chars()
-            .filter(|ch| ch.is_alphanumeric() || ch.is_whitespace() || *ch == '_')
+            .filter(|ch| ch.is_ascii_alphanumeric() || ch.is_whitespace() || *ch == '_')
             .collect::<String>()
             .to_lowercase()
             .split_whitespace()
             .collect::<Vec<_>>()
-            .join("-")
+            .join("-");
+        if !spec.is_empty() {
+            return spec;
+        }
+        let hex: String = publisher_name
+            .bytes()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("publisher-{hex}")
     }
 
     pub(crate) fn query_parameters() -> QueryParameters {
@@ -289,28 +442,42 @@ impl OaiService {
             .with_references()
     }
 
-    async fn publishers_for_set(&self, set_spec: Option<&str>) -> ThothResult<Option<Vec<Uuid>>> {
-        let set = self.find_set(set_spec).await?;
-        Ok(set.map(|set_record| vec![set_record.publisher_id]))
-    }
-
-    async fn find_set(&self, set_spec: Option<&str>) -> ThothResult<Option<SetRecord>> {
+    /// The IDs of the exposed publishers a list request may read: all of
+    /// them, or those of one set.
+    ///
+    /// An unknown set fails with [`ThothError::EntityNotFound`], and so does
+    /// a known request that would read no publisher at all, so the answer is
+    /// never empty when a set is given. With no set it may be empty: the
+    /// caller must then read nothing, never "every publisher".
+    async fn exposed_publisher_ids(&self, set_spec: Option<&str>) -> ThothResult<Vec<Uuid>> {
+        let publishers = self.exposed_publishers().await?;
         let Some(set_spec) = set_spec else {
-            return Ok(None);
+            return Ok(publishers
+                .into_iter()
+                .map(|publisher| publisher.publisher_id)
+                .collect());
         };
-
-        let sets = self.list_sets().await?;
-        sets.into_iter()
-            .find(|set_record| set_record.spec == set_spec)
-            .map(Some)
-            .ok_or(ThothError::EntityNotFound)
+        let ids: Vec<Uuid> = publishers
+            .into_iter()
+            .filter(|publisher| Self::set_spec(&publisher.publisher_name) == set_spec)
+            .map(|publisher| publisher.publisher_id)
+            .collect();
+        if ids.is_empty() {
+            return Err(ThothError::EntityNotFound);
+        }
+        Ok(ids)
     }
 
-    fn to_set_record(publisher: Publisher) -> SetRecord {
-        SetRecord {
-            publisher_id: publisher.publisher_id,
-            spec: Self::set_spec(&publisher.publisher_name),
-            name: publisher.publisher_name,
+    /// Thoth's API answers a missing work with a GraphQL error, which the
+    /// client reports as a request error; read it as "not found".
+    fn missing_work_as_not_found(error: ThothError) -> ThothError {
+        match &error {
+            ThothError::RequestError(message)
+                if message.contains(&ThothError::EntityNotFound.to_string()) =>
+            {
+                ThothError::EntityNotFound
+            }
+            _ => error,
         }
     }
 
@@ -496,6 +663,67 @@ mod tests {
             OaiService::set_spec("Open Access_ Press"),
             "open-access_-press"
         );
+    }
+
+    #[test]
+    fn set_spec_is_always_a_valid_oai_set_spec() {
+        // Letters outside ASCII are not allowed in a setSpec, so they go.
+        assert_eq!(OaiService::set_spec("Éditions École"), "ditions-cole");
+        assert_eq!(OaiService::set_spec("Ca' Foscari"), "ca-foscari");
+        // A name with no allowed character still gets a non-empty spec.
+        let fallback = OaiService::set_spec("出版社");
+        assert_eq!(fallback, "publisher-e587bae78988e7a4be");
+        assert_eq!(OaiService::set_spec("!!!"), "publisher-212121");
+        for spec in [fallback, OaiService::set_spec("Open Access_ Press")] {
+            assert!(!spec.is_empty());
+            assert!(spec
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
+        }
+    }
+
+    #[test]
+    fn cached_export_is_served_only_for_the_datestamp_it_was_rendered_for() {
+        let work_id = Uuid::parse_str("5a08ff03-7d53-42a9-bfb5-7fc81c099c52").unwrap();
+        let other_id = Uuid::parse_str("5a08ff03-7d53-42a9-bfb5-7fc81c099c53").unwrap();
+        let old = Timestamp::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap();
+        let new = Timestamp::parse_from_rfc3339("2024-02-01T00:00:00Z").unwrap();
+        let record = |datestamp| DelegatedRecord {
+            datestamp,
+            xml: "<dc/>".to_string(),
+        };
+
+        let mut cache = DelegatedRecordCache::default();
+        cache.insert((work_id, "oai_dc"), record(old));
+        cache.insert((work_id, "marcxml"), record(new));
+        cache.insert((other_id, "oai_dc"), record(old));
+
+        assert!(cache.get(&(work_id, "oai_dc"), old).is_some());
+        // The work changed since: the cached export is not served for it.
+        assert!(cache.get(&(work_id, "oai_dc"), new).is_none());
+
+        // `GetRecord` drops the work's stale exports and keeps the rest.
+        cache.retain_current(work_id, new);
+        assert!(cache.get_any(&(work_id, "oai_dc")).is_none());
+        assert!(cache.get_any(&(work_id, "marcxml")).is_some());
+        assert!(cache.get_any(&(other_id, "oai_dc")).is_some());
+    }
+
+    #[test]
+    fn export_cache_stays_within_its_limit() {
+        let stamp = Timestamp::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap();
+        let mut cache = DelegatedRecordCache::default();
+        for index in 0..(DELEGATED_RECORD_CACHE_LIMIT as u128 + 10) {
+            cache.insert(
+                (Uuid::from_u128(index), "oai_dc"),
+                DelegatedRecord {
+                    datestamp: stamp,
+                    xml: String::new(),
+                },
+            );
+        }
+        assert_eq!(cache.entries.len(), DELEGATED_RECORD_CACHE_LIMIT);
+        assert!(cache.get_any(&(Uuid::from_u128(0), "oai_dc")).is_none());
     }
 
     #[test]

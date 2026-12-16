@@ -159,7 +159,16 @@ pub struct OaiEarliestWorksUpdatedQuery;
     response_derives = "Debug,Clone,Deserialize,Serialize,PartialEq",
     variables_derives = "Debug,PartialEq"
 )]
-pub struct PublishersQuery;
+pub struct OaiPmhPublishersQuery;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "assets/schema.graphql",
+    query_path = "assets/queries.graphql",
+    response_derives = "Debug,Clone,Deserialize,Serialize,PartialEq",
+    variables_derives = "Debug,PartialEq"
+)]
+pub struct OaiWorkScopeQuery;
 
 // Needed to set work_query::Work as the canonical struct for the shared fragment in the two queries
 // until https://github.com/graphql-rust/graphql-client/issues/312 gets fixed

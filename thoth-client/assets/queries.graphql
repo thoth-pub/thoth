@@ -403,8 +403,11 @@ query OaiBookCountQuery(
     bookCount(publishers: $publishers, workStatuses: [ACTIVE])
 }
 
-query OaiLatestWorksUpdatedQuery {
+query OaiLatestWorksUpdatedQuery(
+    $publishers: [Uuid!]
+) {
     works(
+        publishers: $publishers,
         workStatuses: [ACTIVE],
         limit: 1,
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: DESC}
@@ -413,8 +416,11 @@ query OaiLatestWorksUpdatedQuery {
     }
 }
 
-query OaiEarliestWorksUpdatedQuery {
+query OaiEarliestWorksUpdatedQuery(
+    $publishers: [Uuid!]
+) {
     works(
+        publishers: $publishers,
         workStatuses: [ACTIVE],
         limit: 1,
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
@@ -423,8 +429,22 @@ query OaiEarliestWorksUpdatedQuery {
     }
 }
 
-query PublishersQuery {
-    publishers(limit: 10000) {
+query OaiPmhPublishersQuery {
+    oaiPmhPublishers {
         ...PublisherFields
+    }
+}
+
+query OaiWorkScopeQuery(
+    $workId: Uuid!
+) {
+    work(workId: $workId) {
+        workStatus
+        updatedAtWithRelations
+        imprint {
+            publisher {
+                publisherId
+            }
+        }
     }
 }

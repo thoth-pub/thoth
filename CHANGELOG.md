@@ -6,8 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-  - Add OAI-PMH
+  - [742](https://github.com/thoth-pub/thoth/pull/742) - Add an OAI-PMH repository (`thoth start oai-api`) serving `oai_dc`, `oai_openaire` and `marcxml`, with the Dublin Core and OpenAIRE export specifications behind it
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Expose a publisher over OAI-PMH only while its package grants `OAI_PMH` and it has the new `OAI_PMH` distribution platform enabled; add the public `oaiPmhPublishers` query
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
+### Removed
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Remove the `SCIENCE_OPEN`, `CAMBRIDGE_UNIVERSITY_LIBRARY` and `FIGSHARE` distribution platforms; the migration refuses to run while a publisher still has one of them enabled
 
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
 ### Fixed
