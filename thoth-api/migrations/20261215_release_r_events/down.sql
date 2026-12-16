@@ -1,8 +1,7 @@
 SET LOCAL lock_timeout = '5s';
 DROP TRIGGER IF EXISTS async_work_emit ON work;
 DROP TRIGGER IF EXISTS async_work_truncate_guard ON work;
--- The emitters are gone and the lock above is released only at commit, so no emitter can add an
--- event between this check and the drop.
+/* The emitters are gone and the table lock is held until commit, so no emitter can add an event between this check and the drop. */
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM async_event) THEN
         RAISE EXCEPTION 'ASYNC_DOWN_REFUSED: async_event has rows';
