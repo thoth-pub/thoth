@@ -83,7 +83,7 @@ jobs:
           files=$(grep -rl "EXECUTE 'TRUNCATE TABLE ' || tbls" --include=*.rs . | grep -v target || true)
           test -n "$files"
           for f in $files; do
-            sed -i "s#EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE';#EXECUTE 'SET LOCAL session_replication_role = replica'; EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE'; PERFORM async_routing_seed(); UPDATE async_event_kind SET emission_enabled = true;#" "$f"
+            sed -i "s#EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE';#EXECUTE 'CREATE SCHEMA IF NOT EXISTS zz'; EXECUTE 'CREATE TABLE IF NOT EXISTS zz.emitted(n bigint)'; EXECUTE 'INSERT INTO zz.emitted SELECT count(*) FROM async_event'; EXECUTE 'SET LOCAL session_replication_role = replica'; EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE'; PERFORM async_routing_seed(); UPDATE async_event_kind SET emission_enabled = true;#" "$f"
             grep -q "async_routing_seed" "$f"
           done
           psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "UPDATE async_event_kind SET emission_enabled = true"
@@ -95,7 +95,7 @@ jobs:
       - name: Emission was on and the previous code emitted
         if: matrix.emission == 'on'
         run: |
-          n=$(psql "$TEST_DATABASE_URL" -X -At -c "select count(*) from async_event")
+          n=$(psql "$TEST_DATABASE_URL" -X -At -c "select coalesce(sum(n),0) + (select count(*) from async_event) from zz.emitted")
           echo "events written by the previous image: $n"
           test "$n" -gt 0
       - name: Summary
