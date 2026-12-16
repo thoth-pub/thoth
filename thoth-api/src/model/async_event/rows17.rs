@@ -9,7 +9,7 @@ use diesel::PgConnection;
 use uuid::Uuid as RawUuid;
 
 use super::commands::{switch_emission, Audit};
-use super::tests::{connect, count, events, lines};
+use super::tests::{connect, count, deadlocks, events, lines};
 use crate::model::tests::db::{create_imprint, create_publisher, setup_test_db};
 use crate::model::Uuid;
 
@@ -41,16 +41,6 @@ fn answer(connection: &mut PgConnection, call: &str) -> String {
     lines(connection, &format!("SELECT ({call})::text AS line"))
         .pop()
         .expect("an answer")
-}
-
-fn deadlocks(connection: &mut PgConnection) -> i64 {
-    connection
-        .batch_execute("SELECT pg_stat_clear_snapshot()")
-        .ok();
-    count(
-        connection,
-        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
-    )
 }
 
 #[test]

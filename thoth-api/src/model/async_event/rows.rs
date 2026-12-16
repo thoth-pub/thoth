@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use diesel::connection::SimpleConnection;
 use diesel::PgConnection;
 
-use super::tests::{connect, count, emission, events, lines};
+use super::tests::{connect, count, deadlocks, emission, events, lines};
 use crate::db::PgPool;
 use crate::model::tests::db::{
     create_imprint, create_publisher, create_work, reset_db, setup_test_db,
@@ -395,6 +395,7 @@ fn m_metrics_writers_emit_nothing() {
 fn m_emit_disabled_inserts_nothing_and_takes_no_key() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
+    let deadlocks_before = deadlocks(&mut connection);
     let publisher = create_publisher(&pool);
     let imprint = create_imprint(&pool, &publisher);
     // another session holds the exclusive routing key of WORK_CHANGED while emission is off
@@ -413,12 +414,15 @@ fn m_emit_disabled_inserts_nothing_and_takes_no_key() {
         count(&mut connection, "SELECT count(*) AS n FROM async_event"),
         0
     );
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(deadlocks(&mut connection), deadlocks_before, "no deadlock");
 }
 
 #[test]
 fn m_emit_shared_key_does_not_serialize_writers() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
+    let deadlocks_before = deadlocks(&mut connection);
     let publisher = create_publisher(&pool);
     let imprint = create_imprint(&pool, &publisher);
     emission(&mut connection, true);
@@ -452,6 +456,8 @@ fn m_emit_shared_key_does_not_serialize_writers() {
     first.batch_execute("COMMIT").unwrap();
     second.batch_execute("COMMIT").unwrap();
     assert_eq!(events(&mut connection, "WORK_CHANGED"), 4);
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(deadlocks(&mut connection), deadlocks_before, "no deadlock");
 }
 
 #[test]
@@ -852,6 +858,7 @@ const ADVISORY_WAITERS: &str =
 fn m_event_insert_skipped_when_disabled_after_grant() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
+    let deadlocks_before = deadlocks(&mut connection);
     let publisher = create_publisher(&pool);
     let imprint = create_imprint(&pool, &publisher);
     emission(&mut connection, true);
@@ -879,12 +886,15 @@ fn m_event_insert_skipped_when_disabled_after_grant() {
         0,
         "the writer read the flag after its grant and found it disabled"
     );
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(deadlocks(&mut connection), deadlocks_before, "no deadlock");
 }
 
 #[test]
 fn m_break_glass_disable_trigger_lock_and_effect() {
     let (_guard, pool) = setup_test_db();
     let mut connection = connect();
+    let deadlocks_before = deadlocks(&mut connection);
     let publisher = create_publisher(&pool);
     let imprint = create_imprint(&pool, &publisher);
     emission(&mut connection, true);
@@ -929,6 +939,8 @@ fn m_break_glass_disable_trigger_lock_and_effect() {
         2,
         "enabling restores emission"
     );
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(deadlocks(&mut connection), deadlocks_before, "no deadlock");
 }
 
 #[test]

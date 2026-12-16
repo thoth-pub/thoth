@@ -36,6 +36,16 @@ pub(super) fn count(connection: &mut PgConnection, sql: &str) -> i64 {
         .n
 }
 
+pub(super) fn deadlocks(connection: &mut PgConnection) -> i64 {
+    connection
+        .batch_execute("SELECT pg_stat_clear_snapshot()")
+        .ok();
+    count(
+        connection,
+        "SELECT deadlocks::bigint AS n FROM pg_stat_database WHERE datname = current_database()",
+    )
+}
+
 pub(super) fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
     diesel::sql_query(sql)
         .load::<Line>(connection)
