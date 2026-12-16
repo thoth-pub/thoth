@@ -29,10 +29,10 @@
 //! that `DRIVER` requires a nonblank `driver_key` and every other acquisition
 //! type requires `NULL`. A valid driver key is stored exactly as supplied.
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 /// How metric data arrives from a source.
 ///

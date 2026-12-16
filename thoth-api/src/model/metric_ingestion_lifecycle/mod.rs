@@ -195,12 +195,13 @@
 //! canonical commit may survive a later guard failure, and the retry replays
 //! the committed outcome without writing (#988).
 
+use crate::model::Date;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::NaiveDate;
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::r2d2::PoolError;
 use diesel::result::Error as DieselError;
@@ -211,7 +212,6 @@ use diesel::sql_types::{
 use diesel::{sql_query, Connection, ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use juniper::{FieldError, IntoFieldError};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::metric_coverage::MetricCoverageStatus;
@@ -462,11 +462,11 @@ pub struct BeginMetricImportInput {
     )]
     pub upstream_report_id: String,
     #[graphql(description = "First day of the collected unit")]
-    pub period_start: NaiveDate,
+    pub period_start: Date,
     #[graphql(
         description = "Exclusive end of the collected unit; exactly one day after periodStart"
     )]
-    pub period_end: NaiveDate,
+    pub period_end: Date,
     #[graphql(description = "Source format code. Non-blank, at most 128 UTF-8 bytes")]
     pub format_code: String,
     #[graphql(description = "Source format version. Non-blank, at most 128 UTF-8 bytes")]
@@ -505,9 +505,9 @@ pub struct NormalizedMetricObservationInput {
     #[graphql(description = "Type of the publication, if the observation is publication-level")]
     pub publication_type: Option<PublicationType>,
     #[graphql(description = "Start of the half-open observation period")]
-    pub period_start: NaiveDate,
+    pub period_start: Date,
     #[graphql(description = "Exclusive end of the observation period")]
-    pub period_end: NaiveDate,
+    pub period_end: Date,
     #[graphql(description = "Reporting grain of the observation")]
     pub reporting_grain: MetricReportingGrain,
     #[graphql(description = "Uppercase ISO 3166-1 alpha-2 country code, if country-level")]
@@ -534,9 +534,9 @@ pub struct NormalizedMetricCoverageAssertionInput {
     #[graphql(description = "Exact stable code of the measure")]
     pub measure_code: String,
     #[graphql(description = "Start of the half-open covered period")]
-    pub period_start: NaiveDate,
+    pub period_start: Date,
     #[graphql(description = "Exclusive end of the covered period")]
-    pub period_end: NaiveDate,
+    pub period_end: Date,
     #[graphql(description = "Whether the period is completely covered")]
     pub status: MetricCoverageStatus,
     #[graphql(description = "Whether the coverage includes the country dimension")]
@@ -713,7 +713,7 @@ pub(crate) fn expected_batch_keys(manifest: &JsonValue) -> Option<BTreeSet<Strin
 fn validate_begin(input: &BeginMetricImportInput) -> LifecycleResult<BTreeSet<String>> {
     let keys: BTreeSet<String> = input.expected_batch_keys.iter().cloned().collect();
     let valid = bounded_text(&input.upstream_report_id, MAX_UPSTREAM_REPORT_ID_BYTES)
-        && input.period_start.succ_opt() == Some(input.period_end)
+        && input.period_start.succ_opt() == Some(input.period_end.into())
         && bounded_text(&input.format_code, MAX_FORMAT_FIELD_BYTES)
         && bounded_text(&input.format_version, MAX_FORMAT_FIELD_BYTES)
         && bounded_text(&input.normalizer_version, MAX_FORMAT_FIELD_BYTES)
@@ -768,8 +768,8 @@ fn to_coordinator_batch(input: &IngestMetricBatchInput) -> LifecycleResult<Metri
                 work_doi: observation.work_doi.clone(),
                 publication_isbn: observation.publication_isbn.clone(),
                 publication_type: observation.publication_type,
-                period_start: observation.period_start,
-                period_end: observation.period_end,
+                period_start: observation.period_start.into(),
+                period_end: observation.period_end.into(),
                 reporting_grain: observation.reporting_grain,
                 country_code: observation.country_code.clone(),
                 institution_ror: observation.institution_ror.clone(),
@@ -786,8 +786,8 @@ fn to_coordinator_batch(input: &IngestMetricBatchInput) -> LifecycleResult<Metri
         .map(|assertion| NormalizedMetricCoverageAssertion {
             platform_code: assertion.platform_code.clone(),
             measure_code: assertion.measure_code.clone(),
-            period_start: assertion.period_start,
-            period_end: assertion.period_end,
+            period_start: assertion.period_start.into(),
+            period_end: assertion.period_end.into(),
             status: assertion.status,
             country_coverage: assertion.country_coverage,
             institution_coverage: assertion.institution_coverage,
@@ -1192,8 +1192,8 @@ pub fn begin_metric_import(
                 && existing.normalizer_version == input.normalizer_version
                 && existing.raw_object_key.is_none()
                 && existing.raw_sha256 == input.raw_sha256
-                && existing.period_start == Some(input.period_start)
-                && existing.period_end == Some(input.period_end)
+                && existing.period_start == Some(input.period_start.into())
+                && existing.period_end == Some(input.period_end.into())
                 && existing.manifest == manifest;
             return if compatible {
                 Ok(existing)

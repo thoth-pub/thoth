@@ -23,10 +23,11 @@
 //! deliberately non-cascading, and nothing here administers
 //! `metric_source_checkpoint`.
 
+use crate::model::Date;
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{json, Map, Value as JsonValue};
-use uuid::Uuid;
 
 use crate::model::metric_source::{MetricSource, MetricSourceAcquisitionType};
 
@@ -59,7 +60,7 @@ pub const CLOUDFRONT_DRIVER_KEY: &str = "cloudfront";
 /// `window_start`, `window_end` and `succession` (`MET-WP4-MONTH-01`) are the
 /// account's optional half-open coverage window `[window_start, window_end)`
 /// and its succession label. They are read-time coverage rules only: a window
-/// limits which days the account's coverage counts for, and accounts of one
+/// limits which days the account's coverage counts for (and a window that has not started is not required while another account of its publisher has, `MET-WP4-NOT-STARTED-01`), and accounts of one
 /// publisher and platform that share a label stand in for each other.
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -208,14 +209,14 @@ pub struct NewMetricSourceAccount {
             description = "First day on which the account's coverage counts, if bounded (MET-WP4-MONTH-01)"
         )
     )]
-    pub window_start: Option<NaiveDate>,
+    pub window_start: Option<Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "First day on which the account's coverage no longer counts, if bounded; it must be after windowStart"
         )
     )]
-    pub window_end: Option<NaiveDate>,
+    pub window_end: Option<Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(

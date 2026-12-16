@@ -19,10 +19,10 @@
 //! the rebuild never consults its own output as an oracle, and commits only
 //! when that independent verifier is exact.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::sql_types::{Text, Uuid as SqlUuid};
 use diesel::{Connection, RunQueryDsl};
-use uuid::Uuid;
 
 use super::verification::verify_source_account;
 use super::{

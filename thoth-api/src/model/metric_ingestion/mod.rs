@@ -116,12 +116,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use chrono::{Datelike, NaiveDate};
 use diesel::pg::PgConnection;
 use diesel::result::Error as DieselError;
 use diesel::{sql_query, Connection, ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use serde_json::json;
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::metric_coverage::MetricCoverageStatus;

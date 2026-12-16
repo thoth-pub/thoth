@@ -26,10 +26,10 @@
 //! value is added, removed or renamed, and the persisted provenance row itself
 //! is still exposed nowhere.
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

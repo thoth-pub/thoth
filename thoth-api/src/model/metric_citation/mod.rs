@@ -23,10 +23,10 @@
 
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

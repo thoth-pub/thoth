@@ -1,8 +1,8 @@
 use crate::markup::{convert_to_jats, ConversionLimit, MarkupFormat};
 use crate::model::locale::LocaleCode;
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 

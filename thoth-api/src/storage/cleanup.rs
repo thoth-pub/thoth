@@ -1,7 +1,7 @@
+use crate::model::Uuid;
 use log::{info, warn};
 use std::time::{Duration, Instant};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::{

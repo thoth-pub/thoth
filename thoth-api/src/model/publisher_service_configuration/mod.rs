@@ -18,10 +18,10 @@
 //! capability column, table, override or cache, so no package/capability
 //! inconsistency is representable (`ADR-0001` sections 4.1, 4.2 and 4.4).
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::publisher::{Publisher, ThothPackage};
 use crate::model::publisher_distribution_platform::DistributionPlatform;

@@ -115,6 +115,7 @@ use std::str::FromStr;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration as StdDuration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use diesel::pg::{Pg, PgConnection};
 use diesel::r2d2::{ConnectionManager, PooledConnection};
@@ -124,7 +125,6 @@ use diesel::sql_types::{
 use diesel::RunQueryDsl;
 use juniper::{graphql_value, FieldError, IntoFieldError};
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::graphql::scalars::BigInt;
@@ -148,11 +148,11 @@ pub const METRIC_DASHBOARD_EARLIEST_DATE: NaiveDate = match NaiveDate::from_ymd_
 /// [`METRIC_DASHBOARD_MAX_RANGE_DAYS`].
 pub const METRIC_DASHBOARD_MAX_FUTURE_DAYS: i64 = 366;
 /// The most unique measures one dashboard request may select or resolve.
-pub const METRIC_DASHBOARD_MAX_MEASURES: usize = 10;
+pub const METRIC_DASHBOARD_MAX_MEASURES: usize = 20;
 /// The most unique platforms one dashboard request may select or resolve.
-pub const METRIC_DASHBOARD_MAX_PLATFORMS: usize = 10;
+pub const METRIC_DASHBOARD_MAX_PLATFORMS: usize = 20;
 /// The most platform/measure combinations one request may serve.
-pub const METRIC_DASHBOARD_MAX_COMBINATIONS: usize = 100;
+pub const METRIC_DASHBOARD_MAX_COMBINATIONS: usize = 400;
 const _: () = assert!(
     METRIC_DASHBOARD_MAX_COMBINATIONS
         == METRIC_DASHBOARD_MAX_PLATFORMS * METRIC_DASHBOARD_MAX_MEASURES
@@ -368,25 +368,25 @@ pub struct MetricDashboardInput {
             description = "First calendar day of the range, inclusive. Omitted or null means all time: the range then starts on the day of the earliest Metrics evidence for the selected works, platforms and measures before endDate, which must not be before 2000-01-01, or on the first day of the month containing the day before endDate when there is none. An omitted startDate cannot be combined with a DAY timeline"
         )
     )]
-    pub start_date: Option<NaiveDate>,
+    pub start_date: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "Calendar day after the range, exclusive. It must be later than startDate. A DAY timeline may cover at most 366 days; MONTH, QUARTER and YEAR timelines have no maximum range. When startDate is omitted or the range is longer than 366 days, startDate must be on or after 2000-01-01, endDate must be later than 2000-01-01 and endDate may be at most 366 days after the current UTC date"
         )
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "Thoth IDs of the measures to serve, from at most 10 unique IDs. Omitted or empty means every measure represented for the selected works and range. Every served measure must be additive across time and works"
+            description = "Thoth IDs of the measures to serve, from at most 20 unique IDs. Omitted or empty means every measure represented for the selected works and range. Every served measure must be additive across time and works"
         )
     )]
     pub measures: Option<Vec<Uuid>>,
     #[cfg_attr(
         feature = "backend",
         graphql(
-            description = "Thoth IDs of the platforms to serve, from at most 10 unique IDs. Omitted or empty means every platform represented for the selected works and range"
+            description = "Thoth IDs of the platforms to serve, from at most 20 unique IDs. Omitted or empty means every platform represented for the selected works and range"
         )
     )]
     pub platforms: Option<Vec<Uuid>>,
@@ -476,7 +476,7 @@ pub struct MetricDashboard {
             description = "The earliest per-item dataThrough date, or null unless every served item has one"
         )
     )]
-    pub data_through: Option<NaiveDate>,
+    pub data_through: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -502,14 +502,14 @@ pub struct MetricDashboard {
             description = "The first day served. When startDate was omitted, the day of the earliest Metrics evidence for this scope, or the first day of the month containing the day before endDate when there is none"
         )
     )]
-    pub start_date: NaiveDate,
+    pub start_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
             description = "The day after the last day served, exclusive: the requested endDate"
         )
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -552,12 +552,12 @@ pub struct MetricTimeBucket {
         feature = "backend",
         graphql(description = "First day of the bucket, inclusive")
     )]
-    pub start_date: NaiveDate,
+    pub start_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(description = "Day after the bucket, exclusive")
     )]
-    pub end_date: NaiveDate,
+    pub end_date: crate::model::Date,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -671,7 +671,7 @@ pub struct MetricCoverageItem {
             description = "The last day of the unbroken run from the served startDate in which every day is completely covered and untouched by outstanding rollup work, or null when the first day is not. With startDate omitted on a server that serves monthly Metrics, each platform and measure is judged from its own first evidence, not from the served startDate"
         )
     )]
-    pub data_through: Option<NaiveDate>,
+    pub data_through: Option<crate::model::Date>,
     #[cfg_attr(
         feature = "backend",
         graphql(
@@ -896,13 +896,13 @@ pub(crate) const END_NOT_AFTER_FLOOR: &str =
 pub(crate) const EVIDENCE_BEFORE_FLOOR: &str = "Metrics in this scope are dated before 2000-01-01, which this dashboard cannot serve. Give a startDate on or after 2000-01-01.";
 pub(crate) const DUPLICATE_MEASURE: &str = "measures must not contain duplicate IDs.";
 pub(crate) const DUPLICATE_PLATFORM: &str = "platforms must not contain duplicate IDs.";
-pub(crate) const TOO_MANY_MEASURES: &str = "At most 10 measures may be served in one request.";
-pub(crate) const TOO_MANY_PLATFORMS: &str = "At most 10 platforms may be served in one request.";
+pub(crate) const TOO_MANY_MEASURES: &str = "At most 20 measures may be served in one request.";
+pub(crate) const TOO_MANY_PLATFORMS: &str = "At most 20 platforms may be served in one request.";
 pub(crate) const UNKNOWN_MEASURE: &str = "measures contains an unknown metric measure ID.";
 pub(crate) const UNKNOWN_PLATFORM: &str = "platforms contains an unknown metric platform ID.";
 pub(crate) const NON_ADDITIVE_MEASURE: &str = "A served metric measure is not additive across both time and works, so this dashboard cannot sum it.";
 pub(crate) const TOO_MANY_COMBINATIONS: &str =
-    "At most 100 platform and measure combinations may be served in one request.";
+    "At most 400 platform and measure combinations may be served in one request.";
 pub(crate) const TOO_MANY_CELLS: &str = "The request would return more than 5000 timeline cells. Narrow the range, use a coarser timelineGrain, or serve fewer combinations.";
 pub(crate) const AGGREGATE_OUT_OF_RANGE: &str =
     "An aggregate value exceeds the supported numeric range. Narrow the request.";
@@ -1233,8 +1233,8 @@ fn validate(
     Ok(ValidatedRequest {
         publisher_ids,
         selector,
-        start: input.start_date,
-        end,
+        start: input.start_date.map(Into::into),
+        end: end.into(),
         measures,
         platforms,
         grain,
@@ -4711,7 +4711,7 @@ fn bucket_count(start: NaiveDate, end: NaiveDate, grain: MetricTimelineGrain) ->
 
 /// Refuse a request that serves more than
 /// [`METRIC_DASHBOARD_MAX_COMBINATIONS`] platform/measure combinations. The
-/// ten-platform and ten-measure bounds already keep the cross product at or
+/// twenty-platform and twenty-measure bounds already keep the cross product at or
 /// below that count, so this is a second line of defence; it is a function so
 /// the bound itself is tested.
 fn check_combinations(count: usize) -> Result<(), MetricReadError> {
@@ -5501,17 +5501,32 @@ impl AccountWindow {
 /// `required(P, d)`, the sum over the represented publishers of 1 for one
 /// without an eligible account on `P`, and otherwise, over its slots on `P`
 /// (each succession, and each account without one), of the slot's members
-/// whose window contains `d`, at least 1. It is constant between the window
-/// boundaries.
+/// whose window contains `d`, at least 1. A slot none of whose members has
+/// started by `d` (every member has a start after `d`) requires nothing on
+/// `d` when its publisher has another slot that has started, so an account
+/// that has not started yet is not required (`MET-WP4-NOT-STARTED-01`); a
+/// publisher none of whose slots has started still requires 1, and a slot
+/// that has started and left a gap or ended still requires at least 1. It is
+/// constant between the window boundaries.
 #[derive(Debug, Default)]
 struct Requirement {
     /// The streams every day requires: publishers without an account, and
     /// slots none of whose members has a window.
     constant: usize,
-    /// The member windows of every other slot.
-    windowed: Vec<Vec<AccountWindow>>,
+    /// The slots of every publisher that has a windowed slot.
+    windowed: Vec<PublisherSlots>,
     /// The windowed slots' window boundaries, sorted and distinct.
     boundaries: Vec<NaiveDate>,
+}
+
+/// The windowed slots of one publisher on one platform.
+#[derive(Debug, Default)]
+struct PublisherSlots {
+    /// Whether the publisher also has a slot none of whose members has a
+    /// window, which has started on every day.
+    anchored: bool,
+    /// The member windows of each windowed slot.
+    slots: Vec<Vec<AccountWindow>>,
 }
 
 impl Requirement {
@@ -5520,15 +5535,38 @@ impl Requirement {
             + self
                 .windowed
                 .iter()
-                .map(|members| {
-                    members
+                .map(|publisher| {
+                    let own: usize = publisher
+                        .slots
                         .iter()
-                        .filter(|window| window.contains(day))
-                        .count()
-                        .max(1)
+                        .filter(|members| !slot_not_started(members, day))
+                        .map(|members| {
+                            members
+                                .iter()
+                                .filter(|window| window.contains(day))
+                                .count()
+                                .max(1)
+                        })
+                        .sum();
+                    // A publisher none of whose slots has started still
+                    // requires one stream, which never asserts.
+                    if own == 0 && !publisher.anchored {
+                        1
+                    } else {
+                        own
+                    }
                 })
                 .sum::<usize>()
     }
+}
+
+/// Whether a slot has not started on `day`: every member has a start, and
+/// every start is after `day`.
+fn slot_not_started(members: &[AccountWindow], day: NaiveDate) -> bool {
+    !members.is_empty()
+        && members
+            .iter()
+            .all(|window| window.start.is_some_and(|start| day < start))
 }
 
 /// Everything the interval engine evaluates for one read.
@@ -5561,7 +5599,8 @@ impl Evaluation<'_> {
     /// `P` stays `UNKNOWN`. With no window and no succession it is the number
     /// of distinct eligible accounts per publisher, or 1 for one with none,
     /// on every day; with no represented publisher it is 0 and nothing is
-    /// asserted.
+    /// asserted. A slot none of whose members has started on `d` requires
+    /// nothing when the publisher has another slot that has started.
     fn requirement(&self, platform_id: Uuid) -> Requirement {
         // A slot is keyed by publisher and either a succession label or the
         // one account without a label.
@@ -5592,9 +5631,11 @@ impl Evaluation<'_> {
                 requirement.constant += 1;
                 continue;
             }
+            let mut slots = PublisherSlots::default();
             for members in own {
                 if members.iter().all(AccountWindow::is_unbounded) {
                     requirement.constant += members.len().max(1);
+                    slots.anchored = true;
                 } else {
                     for window in members {
                         for boundary in [window.start, window.end].into_iter().flatten() {
@@ -5603,8 +5644,11 @@ impl Evaluation<'_> {
                             }
                         }
                     }
-                    requirement.windowed.push(members.clone());
+                    slots.slots.push(members.clone());
                 }
+            }
+            if !slots.slots.is_empty() {
+                requirement.windowed.push(slots);
             }
         }
         requirement.boundaries.sort_unstable();
@@ -5685,8 +5729,8 @@ fn assemble(
             timeline.push(MetricTimeBucket {
                 platform_id: *platform_id,
                 measure_id: *measure_id,
-                start_date: *bucket_start,
-                end_date: *bucket_end,
+                start_date: (*bucket_start).into(),
+                end_date: (*bucket_end).into(),
                 value: facts.value(window, &coverage, *bucket_start, *bucket_end)?,
             });
         }
@@ -5714,7 +5758,7 @@ fn assemble(
             platform_id: *platform_id,
             measure_id: *measure_id,
             status,
-            data_through,
+            data_through: data_through.map(Into::into),
             country_coverage: coverage.country_coverage,
             institution_coverage: coverage.institution_coverage,
         });
@@ -5735,7 +5779,7 @@ fn assemble(
     } else {
         items
             .iter()
-            .map(|item| item.data_through)
+            .map(|item| item.data_through.map(NaiveDate::from))
             .collect::<Option<Vec<NaiveDate>>>()
             .and_then(|dates| dates.into_iter().min())
     };
@@ -5805,12 +5849,12 @@ fn assemble(
             items,
         },
         as_of: frontier.as_of,
-        data_through,
+        data_through: data_through.map(Into::into),
         rollup_watermark: frontier.watermark_at,
         is_partial: !warnings.is_empty(),
         warnings,
-        start_date: window.start,
-        end_date: window.end,
+        start_date: window.start.into(),
+        end_date: window.end.into(),
         timeline_grain: window.grain,
     })
 }

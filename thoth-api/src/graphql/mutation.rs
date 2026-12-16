@@ -1,6 +1,6 @@
-use chrono::NaiveDate;
+use crate::model::Date;
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult};
-use uuid::Uuid;
 
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimField, AsyncJobClaimInput, AsyncJobClaimResult, AsyncJobCommandInput,
@@ -397,7 +397,7 @@ impl MutationRoot {
     }
 
     #[graphql(
-        description = "Replace a publisher's complete desired service configuration under optimistic concurrency control. Superuser only. Newly activating an AUTOMATIC_PUSH destination also creates that activation's durable distribution job and targets atomically in the same transaction, while automatic distribution job creation is enabled; while it is disabled such a replacement fails and rolls back in full rather than committing the activation without its job. No other change creates a job, and this mutation performs no dissemination."
+        description = "Replace a publisher's complete desired service configuration under optimistic concurrency control. Superuser only. Newly activating an AUTOMATIC_PUSH destination is rejected and rolls back in full, because automatic distribution is not available yet. No change creates a job, and this mutation performs no dissemination."
     )]
     fn replace_publisher_service_configuration(
         context: &Context,
@@ -962,8 +962,8 @@ impl MutationRoot {
                 || child.withdrawn_date != w.withdrawn_date
             {
                 let mut data: PatchWork = child.clone().into();
-                data.publication_date = w.publication_date;
-                data.withdrawn_date = w.withdrawn_date;
+                data.publication_date = w.publication_date.map(Into::into);
+                data.withdrawn_date = w.withdrawn_date.map(Into::into);
                 data.work_status = w.work_status;
                 child.update(context, &data)?;
             }
@@ -996,6 +996,22 @@ impl MutationRoot {
 
         publisher
             .set_metrics_dashboard_url(context, metrics_dashboard_url.as_deref())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Set or clear the URL of a publisher's CMS. Superuser only. Pass null to clear; leaving the argument out is the same as null. The URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters; it is stored exactly as given. Setting it does not depend on, or change, the subscription package."
+    )]
+    fn set_publisher_cms_url(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+        #[graphql(description = "The CMS URL, or null to clear it")] cms_url: Option<String>,
+    ) -> FieldResult<Publisher> {
+        PublisherPolicy::can_set_cms_url(context)?;
+        let publisher: Publisher = context.load_current(&publisher_id)?;
+
+        publisher
+            .set_cms_url(context, cms_url.as_deref())
             .map_err(IntoFieldError::into_field_error)
     }
 
@@ -2245,7 +2261,7 @@ impl MutationRoot {
     }
 
     #[graphql(
-        description = "Replace a metric source account's coverage window and succession, selected by its exact stable code. Superuser only. This is a complete replacement of windowStart, windowEnd and succession, where null clears one; the window runs from windowStart inclusive to windowEnd exclusive, and the account's coverage counts only inside it. A window alone never lowers what a day requires, and accounts stand in for each other only inside a succession: a label that groups accounts of one publisher and platform only, asserting that they collect one source of traffic, so that on each day the members whose window contains it must together assert it. A request that matches the stored values changes nothing and records no audit entry, and any real change records one before/after audit entry atomically. An account whose stored configuration is outside the supported representations is neither updated nor audited"
+        description = "Replace a metric source account's coverage window and succession, selected by its exact stable code. Superuser only. This is a complete replacement of windowStart, windowEnd and succession, where null clears one; the window runs from windowStart inclusive to windowEnd exclusive, and the account's coverage counts only inside it. A window alone never lowers what a day requires, except that an account whose window has not started yet, with no other account of its slot started, is not required while another account of its publisher has started (MET-WP4-NOT-STARTED-01), and accounts stand in for each other only inside a succession: a label that groups accounts of one publisher and platform only, asserting that they collect one source of traffic, so that on each day the members whose window contains it must together assert it. A request that matches the stored values changes nothing and records no audit entry, and any real change records one before/after audit entry atomically. An account whose stored configuration is outside the supported representations is neither updated nor audited"
     )]
     fn update_metric_source_account_window(
         context: &Context,
@@ -2253,11 +2269,11 @@ impl MutationRoot {
         #[graphql(
             description = "The first day the account's coverage counts, inclusive, or null for no start"
         )]
-        window_start: Option<NaiveDate>,
+        window_start: Option<Date>,
         #[graphql(
             description = "The day from which the account's coverage no longer counts, exclusive, or null for no end. It must be after windowStart"
         )]
-        window_end: Option<NaiveDate>,
+        window_end: Option<Date>,
         #[graphql(
             description = "The account's succession: 1 to 64 lowercase letters, digits and single hyphens, shared only by accounts of one publisher and platform that collect one source of traffic, or null for none"
         )]
@@ -2265,8 +2281,8 @@ impl MutationRoot {
     ) -> FieldResult<MetricSourceAccount> {
         let data = MetricSourceAccountWindow {
             code,
-            window_start,
-            window_end,
+            window_start: window_start.map(Into::into),
+            window_end: window_end.map(Into::into),
             succession,
         };
         authorize_metric_registry_admin(context)

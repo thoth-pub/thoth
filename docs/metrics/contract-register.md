@@ -259,7 +259,7 @@ type MetricNativeMonthRecomputeResult {
   unsupported is neither updated nor audited, as by `updateMetricSourceAccount`.
   `PatchMetricSourceAccount` is unchanged, so `updateMetricSourceAccount`
   never touches the three fields.
-- A window limits only which days the account's coverage counts for. It does not restrict claims or collection, and it never hides a value. A window alone never lowers what a day requires: an account replaces another only inside a succession, which asserts that its members collect one source of traffic. Operators set a succession only for accounts that collect the same site, checked as for enabling another account.
+- A window limits only which days the account's coverage counts for. It does not restrict claims or collection, and it never hides a value. A window alone never lowers what a day requires, except that an account whose window has not started yet, with no other account of its slot started, is not required while another account of its publisher has started (MET-WP4-NOT-STARTED-01). An account replaces another only inside a succession, which asserts that its members collect one source of traffic. Operators set a succession only for accounts that collect the same site, checked as for enabling another account.
 - `recomputeMetricNativeMonths` deletes and re-derives the native-month rows
   of every work now under the publisher's imprints (section 3.6). An unknown
   publisher fails as not found before any write. `works` is the number of
@@ -2660,8 +2660,8 @@ Contract properties consumers may rely on:
 - **Request bounds.** Half-open `[startDate, endDate)` with
   `startDate < endDate`; at most 366 days for a `DAY` timeline, and no
   maximum range for a `MONTH` or `YEAR` timeline inside the date domain of
-  section 4.3; at most 10 unique measures and 10 unique platforms, whether
-  explicit or resolved; at most 100 platform/measure combinations (the cross
+  section 4.3; at most 20 unique measures and 20 unique platforms, whether
+  explicit or resolved; at most 400 platform/measure combinations (the cross
   product of the served platforms and measures); at most 5,000 timeline cells
   (combinations x buckets). A bound is never met by truncation. Duplicate IDs
   are refused, and so is an explicit unknown measure or platform. Disabled
@@ -3793,6 +3793,18 @@ Scope boundaries a consumer must not infer:
   data are served, and the protected read service of sections 4.1 and 4.2 is
   unchanged.
 
+### 4.5 Public widget citations read (`WIDGET-CITATIONS-01`, proposed)
+
+Under [`ADR-0021`](../engineering/decisions/ADR-0021-public-widget-citations.md) and issue #1158 (spec R2), a second public read, `metricWidgetCitations`, sits beside `metricWidget`. It is implemented (stage T1) and refused while `THOTH_METRIC_WIDGET_CITATIONS` is `OFF`, its default.
+
+Input `MetricWidgetCitationsInput`: `doi: Doi!`, `chapterDois: [Doi!]` (omitted or empty means the work only; at most 500; refused for a chapter), `first: Int` (1 to 50, default 20) and `after: String` (the previous `pageInfo.endCursor`, valid only for the same `doi` and `chapterDois`). Result `MetricWidgetCitations`: `linkCount`, `lastRefreshedAt` and `byCitingYear` (first page only; on a later page `linkCount` is 0), `links` (newest citing work first; each with `linkId`, `citingTitle`, `citingDoi`, `citingType`, `citingPublicationYear`, `citingPublicationDate`, `citingVenue`, `citingAuthors` (at most 5 names and the total), `citingUrl` (https without credentials, else null) and `citedWork { doi fullTitle }`) and `pageInfo { hasNextPage endCursor }`. No source name, first-seen time or match counts are returned. Refusals reuse the `metricWidget` codes: `METRIC_WIDGET_UNAVAILABLE` (switch off, unknown work, unentitled publisher, more than one citing source holding data), `METRIC_WIDGET_BUSY` (its own single slot is taken or the 10 s deadline passed) and `METRIC_QUERY_INVALID` / `METRIC_QUERY_LIMIT_EXCEEDED` for input. It counts as the one widget field of a request, in both orders with `metricWidget`.
+
+| `THOTH_METRIC_WIDGET` | `THOTH_METRIC_WIDGET_CITATIONS` | `THOTH_METRIC_CITATIONS_SERVING` | `metricWidget` | `metricWidgetCitations` | `metricCitations`, `metricCitedWorks` (role required) |
+|---|---|---|---|---|---|
+| OFF | any | any | refused | refused | per its own switch |
+| ON | OFF | any | served | refused | per its own switch |
+| ON | ON | any | served | served | per its own switch |
+
 ## 5. Publisher import
 
 Flow: initialize private upload, direct browser upload, complete/queue, Sphinx claim/normalize, Thoth validate/commit, Sphinx complete, app reads result.
@@ -3984,3 +3996,18 @@ role, migration or table is added.
   no measures, so it never enters `metricDashboard`.
 
 New error code: `METRIC_CITATIONS_NOT_SERVED`.
+
+### `metricCitedWorks` (thoth#1144)
+
+A second query in the same module for the same role, with the same gates: the
+role, the serving switch, the request's shape, then one `READ ONLY, REPEATABLE
+READ` snapshot with entitlement re-checked on every page, the same read slots and
+deadline, and the same one-source rule. Its input has the same fields and limits
+as `metricCitations` (`publisherIds`, `workIds`, `citingFrom`, `citingTo`,
+`sourceCodes`, `first`, `after`). It returns `works` (each a `work`, the same
+`MetricCitedWork` as on a link, and `citationCount`) and `pageInfo`. Only works
+with at least one active link in scope are listed; `citationCount` counts the
+links `metricCitations` would list for that work and range. Order: `citationCount`
+DESC, then `workId` DESC. The cursor is opaque, at most 512 characters, bound to a
+hash of the request with a tag of its own, so a `metricCitations` cursor is
+refused here and the other way round. No new error code.

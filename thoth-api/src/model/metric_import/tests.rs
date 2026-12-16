@@ -17,13 +17,13 @@
 
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
 use serde_json::json;
-use uuid::Uuid;
 
 use super::{MetricImport, MetricImportStatus};
 use crate::db::{PgPool, MIGRATIONS};

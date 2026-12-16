@@ -1,8 +1,8 @@
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::Timestamp;
@@ -171,6 +171,74 @@ impl ThothPackage {
     }
 }
 
+/// A publisher-scoped role that Thoth's identity administration manages
+/// (ADR-0018 section 4.5 rule 2). No other role key is ever granted, changed
+/// or removed by it.
+#[cfg_attr(
+    feature = "backend",
+    derive(juniper::GraphQLEnum),
+    graphql(description = "A publisher-scoped role that Thoth's identity administration manages")
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ManagedRole {
+    PublisherUser,
+    PublisherAdmin,
+    WorkLifecycle,
+    CdnWrite,
+}
+
+impl ManagedRole {
+    /// Every managed role, in a fixed order.
+    pub const ALL: [ManagedRole; 4] = [
+        ManagedRole::PublisherUser,
+        ManagedRole::PublisherAdmin,
+        ManagedRole::WorkLifecycle,
+        ManagedRole::CdnWrite,
+    ];
+
+    /// The role key as ZITADEL holds it.
+    pub fn key(self) -> &'static str {
+        match self {
+            ManagedRole::PublisherUser => "PUBLISHER_USER",
+            ManagedRole::PublisherAdmin => "PUBLISHER_ADMIN",
+            ManagedRole::WorkLifecycle => "WORK_LIFECYCLE",
+            ManagedRole::CdnWrite => "CDN_WRITE",
+        }
+    }
+
+    /// The managed role for a ZITADEL role key, or `None` for any other key
+    /// (`SUPERUSER`, machine roles, anything future).
+    pub fn from_key(key: &str) -> Option<ManagedRole> {
+        ManagedRole::ALL.into_iter().find(|role| role.key() == key)
+    }
+
+    /// Whether the role depends on the publisher's package. Today that is
+    /// `CDN_WRITE` alone (ADR-0018 section 4.7 item 2).
+    pub fn is_package_dependent(self) -> bool {
+        matches!(self, ManagedRole::CdnWrite)
+    }
+}
+
+impl ThothPackage {
+    /// The package-to-role matrix of ADR-0018 section 4.7: whether the
+    /// package allows a managed role. Every package allows the three base
+    /// roles; `CDN_WRITE` is allowed on `OBELISK`, `SPHINX` and `PYRAMID`.
+    /// It is a second output of the package mapping beside
+    /// [`ThothPackage::capabilities`] and changes no capability code. A
+    /// change to it is a change to ADR-0018 that the CTO approves.
+    pub fn allows_managed_role(self, role: ManagedRole) -> bool {
+        match role {
+            ManagedRole::PublisherUser
+            | ManagedRole::PublisherAdmin
+            | ManagedRole::WorkLifecycle => true,
+            ManagedRole::CdnWrite => match self {
+                ThothPackage::Oasis => false,
+                ThothPackage::Obelisk | ThothPackage::Sphinx | ThothPackage::Pyramid => true,
+            },
+        }
+    }
+}
+
 /// The longest metrics dashboard URL a publisher may hold, in characters.
 pub const METRICS_DASHBOARD_URL_MAX_CHARS: usize = 2048;
 
@@ -187,19 +255,40 @@ pub const METRICS_DASHBOARD_URL_MAX_CHARS: usize = 2048;
 pub fn validate_metrics_dashboard_url(url: &str) -> Result<(), &'static str> {
     const INVALID: &str = "metrics dashboard URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters";
 
-    if url.chars().count() > METRICS_DASHBOARD_URL_MAX_CHARS
-        || url.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(INVALID);
+    if is_plain_https_url(url, METRICS_DASHBOARD_URL_MAX_CHARS) {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+/// The longest CMS URL a publisher may hold, in characters.
+pub const CMS_URL_MAX_CHARS: usize = 2048;
+
+/// Check a publisher's CMS URL (thoth#1116).
+///
+/// The rules are those of [`validate_metrics_dashboard_url`] and mirror the
+/// `publisher_cms_url_check` constraint, which stays the backstop. The
+/// value is stored exactly as given, and the error text never repeats it.
+pub fn validate_cms_url(url: &str) -> Result<(), &'static str> {
+    const INVALID: &str = "CMS URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters";
+
+    if is_plain_https_url(url, CMS_URL_MAX_CHARS) {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+fn is_plain_https_url(url: &str, max_chars: usize) -> bool {
+    if url.chars().count() > max_chars || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
     }
     let Some(rest) = url.strip_prefix("https://") else {
-        return Err(INVALID);
+        return false;
     };
     let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains(['@', '?', '#']) {
-        return Err(INVALID);
-    }
-    Ok(())
+    !(authority.is_empty() || authority.contains(['@', '?', '#']))
 }
 
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]
@@ -229,6 +318,12 @@ pub struct Publisher {
     // `PatchPublisher`.
     #[serde(default)]
     pub metrics_dashboard_url: Option<String>,
+    // Snapshots and API payloads serialized before thoth#1116 lack this field;
+    // deserialization must not require it. Written only by
+    // `setPublisherCmsUrl` (superuser), never by `NewPublisher` or
+    // `PatchPublisher`.
+    #[serde(default)]
+    pub cms_url: Option<String>,
 }
 
 #[cfg_attr(

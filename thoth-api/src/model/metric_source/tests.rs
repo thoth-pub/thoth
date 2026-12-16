@@ -15,11 +15,11 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::crud::{
     create_metric_source, metric_source_by_code, update_metric_source, DRIVER_KEY_INVARIANT_MESSAGE,

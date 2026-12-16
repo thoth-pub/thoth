@@ -1,12 +1,13 @@
 # Package Capability Matrix
 
 Status: APPROVED
-Normative owner: `ADR-0001`, except the `METRICS_WIDGET` row of section 2, whose normative owner is [`ADR-0014`](ADR-0014-public-widget-metrics.md)
+Normative owner: `ADR-0001`, except the `METRICS_WIDGET` row of section 2, whose normative owner is [`ADR-0014`](ADR-0014-public-widget-metrics.md), and the `OASIS` metrics-collection rules named below, whose normative owner is [`ADR-0017`](ADR-0017-metrics-collection-independent-of-package.md)
 Decision owner: CTO
 Approved by: Javi, CTO
 Approval date: 2026-07-28
 Approval PR: [#772](https://github.com/thoth-pub/thoth/pull/772)
 `METRICS_WIDGET` row of section 2: approved by Javi, CTO, on 2026-11-10 under `ADR-0014`; the 2026-07-28 approval and PR #772 do not cover that row's current text
+`OASIS` metrics-collection rules (the `OASIS` row of section 3, the `OASIS` paragraph of section 4, the last bullet of section 7, the matching test bullet of section 8 and the first checkbox of section 9): approved by Javi, CTO, on 2026-12-02 under `ADR-0017`; the 2026-07-28 approval and PR #772 do not cover their current text
 
 ## 1. Package order
 
@@ -40,26 +41,34 @@ Capability codes are stable API identifiers. Display labels are separate.
 
 | Package | OAI_PMH | METRICS_COLLECT | METRICS_IMPORT | METRICS_DASHBOARD | METRICS_WIDGET | METRICS_OPERAS_EXPORT |
 |---|---:|---:|---:|---:|---:|---:|
-| OASIS | No | No | No | No | No | No |
+| OASIS | No | Yes | No | No | No | No |
 | OBELISK | Yes | Yes | No | No | No | No |
 | SPHINX | Yes | Yes | Yes | Yes | Yes | Yes |
 | PYRAMID | Yes | Yes | Yes | Yes | Yes | Yes |
 
 ## 4. Rationale
 
-### OASIS entitlement and current operational context
+### OASIS collection (`ADR-0017`)
 
-OASIS has no `METRICS_COLLECT` capability as an independent package-entitlement
-decision. Under current operations Thoth has no managed OASIS usage-data source
-because it does not operationally distribute OASIS files. The system must not
-fabricate data or treat missing data as zero.
+`OASIS` holds `METRICS_COLLECT` and no other capability. Metrics collection is
+independent of package: Thoth may collect and retain canonical metrics for an
+`OASIS` publisher when a source account and platform/measure configuration are
+enabled, and the collected data stays private because `OASIS` has no serving,
+import or export capability. Retained history becomes readable only if a later
+package grants the serving capability (section 6).
 
-That operational context does not create a package-to-platform rule. ADR-0001
-does not disable or remove OASIS distribution-platform assignments, prevent a
-superuser from configuring platforms, define dissemination eligibility, create a
-distribution capability or change distribution-job behaviour. Any permanent
-rule that OASIS publishers cannot be distributed requires a separately approved
-Publisher Services decision through ADR-01 or another cross-programme ADR.
+The capability creates no source account, enables no platform and starts no
+schedule (section 5). Each `OASIS` account is provisioned and enabled
+explicitly, per publisher and platform, and not before the CTO's recorded go
+and the conditions of `ADR-0017` section 4.5.
+
+The absence of a managed `OASIS` distribution source does not create a
+package-to-platform rule. ADR-0001 does not disable or remove OASIS
+distribution-platform assignments, prevent a superuser from configuring
+platforms, define dissemination eligibility, create a distribution capability or
+change distribution-job behaviour. Any permanent rule that OASIS publishers
+cannot be distributed requires a separately approved Publisher Services
+decision through ADR-01 or another cross-programme ADR.
 
 ### Private, non-blocking OBELISK collection
 
@@ -151,8 +160,9 @@ Every package change is evaluated using the resulting package's capabilities:
 - `SPHINX` or `PYRAMID -> OBELISK` retains OAI-PMH and validly configured private
   collection. Publisher import, dashboard, widget and OPERAS export are denied
   because OBELISK lacks those capabilities.
-- any package `-> OASIS` denies all six initial capabilities and stops
-  Thoth-managed collection.
+- any package `-> OASIS` denies the five initial capabilities that `OASIS` does
+  not hold and retains `METRICS_COLLECT`: validly configured private collection
+  continues, as for OBELISK (`ADR-0017`).
 
 Every downgrade retains canonical metric history and leaves
 distribution-platform assignments unchanged. In-flight work must re-check the
@@ -178,8 +188,8 @@ It must also test:
 - `PYRAMID -> SPHINX` removes no initial capability;
 - downgrade to OBELISK retains OAI-PMH and configured private collection while
   denying import, dashboard, widget and OPERAS export;
-- downgrade to OASIS denies all six initial capabilities and stops managed
-  collection;
+- downgrade to OASIS denies the five initial capabilities `OASIS` does not hold
+  and retains configured private collection;
 - every downgrade retains canonical history and distribution assignments;
 - in-flight work rechecks the relevant capability at its final boundary;
 - metrics collection does not infer entitlement from distribution assignments
@@ -189,8 +199,10 @@ It must also test:
 
 The CTO must explicitly confirm:
 
-- [x] OASIS has no `METRICS_COLLECT` entitlement; the absence of a managed OASIS
-  source is current operational context and not a package-to-platform rule.
+- [x] OASIS holds `METRICS_COLLECT` and no other capability, so collection is
+  independent of package and collected data stays private (`ADR-0017`,
+  approved 2026-12-02). The 2026-07-28 approval of the previous wording, that
+  OASIS has no `METRICS_COLLECT` entitlement, is superseded by it.
 - [x] OBELISK has `METRICS_COLLECT` but no metrics serving/import/export.
 - [x] OBELISK collection is configured, private and non-blocking for unrelated
   operations.

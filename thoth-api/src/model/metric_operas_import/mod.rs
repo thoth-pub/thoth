@@ -57,7 +57,7 @@
 //! No inbound-ledger row is seeded, and no real OPERAS instance, event
 //! identifier, payload hash or status value is approved or guessed.
 
-use uuid::Uuid;
+use crate::model::Uuid;
 
 use crate::model::Timestamp;
 

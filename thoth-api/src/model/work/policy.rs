@@ -35,8 +35,8 @@ impl UpdatePolicy<Work, PatchWork> for WorkPolicy {
         }
 
         if patch.work_status != current.work_status
-            || patch.publication_date != current.publication_date
-            || patch.withdrawn_date != current.withdrawn_date
+            || patch.publication_date != current.publication_date.map(Into::into)
+            || patch.withdrawn_date != current.withdrawn_date.map(Into::into)
         {
             ctx.require_work_lifecycle_for(patch)?;
         }

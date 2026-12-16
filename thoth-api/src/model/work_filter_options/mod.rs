@@ -34,12 +34,12 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::Error as DieselError;
 use diesel::sql_types::{Array, BigInt as SqlBigInt, Nullable, Text, Uuid as SqlUuid};
 use diesel::RunQueryDsl;
 use juniper::{graphql_value, FieldError, IntoFieldError};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::language::LanguageCode;

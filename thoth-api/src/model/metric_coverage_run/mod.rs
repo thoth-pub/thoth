@@ -55,11 +55,11 @@
 //! three existing classifications mapped in
 //! [`MetricCoverageRunMaintenanceError`].
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::r2d2::PoolError;
 use diesel::result::Error as DieselError;
 use juniper::{graphql_value, FieldError, IntoFieldError};
-use uuid::Uuid;
 
 use crate::model::metric_coverage::MetricCoverageStatus;
 use crate::model::metric_import::MetricImportStatus;

@@ -5,7 +5,7 @@
 //! scalars are reused unchanged; no duplicate `UUID` or `DateTime` scalar is
 //! declared.
 
-use juniper::{InputValue, ScalarValue, Value};
+use juniper::{Scalar, ScalarValue};
 
 /// An exact signed integer carried as a canonical base-10 string.
 ///
@@ -78,13 +78,13 @@ impl std::fmt::Display for BigInt {
 mod big_int {
     use super::*;
 
-    pub(super) fn to_output<S: ScalarValue>(value: &BigInt) -> Value<S> {
-        Value::scalar(value.0.to_string())
+    pub(super) fn to_output(value: &BigInt) -> String {
+        value.0.to_string()
     }
 
-    pub(super) fn from_input<S: ScalarValue>(value: &InputValue<S>) -> Result<BigInt, String> {
+    pub(super) fn from_input(value: &Scalar<impl ScalarValue>) -> Result<BigInt, String> {
         value
-            .as_string_value()
+            .try_as_str()
             .ok_or_else(|| "Expected a BigInt as a canonical base-10 string".to_string())
             .and_then(|text| {
                 BigInt::parse_canonical(text).ok_or_else(|| {
@@ -97,7 +97,7 @@ mod big_int {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use juniper::{DefaultScalarValue, FromInputValue};
+    use juniper::{DefaultScalarValue, FromInputValue, InputValue, ToScalarValue};
 
     #[test]
     fn values_beyond_every_narrower_integer_serialize_exactly_as_strings() {
@@ -111,10 +111,10 @@ mod tests {
             (i128::MAX, "170141183460469231731687303715884105727"),
             (i128::MIN, "-170141183460469231731687303715884105728"),
         ] {
-            let rendered: Value<DefaultScalarValue> = big_int::to_output(&BigInt(value));
+            let rendered: DefaultScalarValue = BigInt(value).to_scalar_value();
             assert_eq!(
                 rendered,
-                Value::scalar(expected.to_string()),
+                DefaultScalarValue::String(expected.to_string()),
                 "{value} must render as the exact string {expected}"
             );
         }

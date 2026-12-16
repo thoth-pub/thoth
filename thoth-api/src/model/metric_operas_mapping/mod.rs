@@ -32,7 +32,7 @@
 //! remain unapproved external inputs, recorded as unresolved in
 //! `docs/metrics/source-inventory.md`, and this slice must not guess them.
 
-use uuid::Uuid;
+use crate::model::Uuid;
 
 /// One persisted Thoth-to-OPERAS platform/measure mapping row.
 ///

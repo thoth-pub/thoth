@@ -20,12 +20,12 @@ use std::sync::mpsc::channel;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, OptionalExtension, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricIdentifierQuarantine;
 use crate::db::{PgPool, MIGRATIONS};

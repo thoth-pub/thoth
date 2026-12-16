@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::r2d2::ConnectionManager;
 use diesel::{sql_query, RunQueryDsl};
-use uuid::Uuid;
 
 use super::write::*;
 use super::MetricCitationRefreshStatus as Status;
@@ -134,7 +134,7 @@ fn link(id: &str, doi: Option<&str>) -> CitationLinkInput {
         citing_title: Some(format!("Title of {id}")),
         citing_type: Some("article".into()),
         citing_publication_year: Some(2024),
-        citing_publication_date: NaiveDate::from_ymd_opt(2024, 3, 9),
+        citing_publication_date: NaiveDate::from_ymd_opt(2024, 3, 9).map(Into::into),
         citing_venue: Some("A Journal".into()),
         citing_author_names: Some(vec!["Ada Lovelace".into()]),
         citing_authors_total: Some(1),
@@ -249,6 +249,36 @@ fn refresh_once(f: &Fixture, work: Uuid, ids: &[&str]) -> CitationRefresh {
 
 fn expire_lease(f: &Fixture) {
     exec(&f.pool, "UPDATE metric_source_checkpoint SET lease_expires_at = transaction_timestamp() - interval '1 minute'");
+}
+
+#[test]
+fn a_refresh_that_saw_no_work_keeps_its_lease_so_the_next_claim_moves_on() {
+    let (_guard, f) = setup();
+    let first = claim(&f);
+    let refresh = begin(&f, first.lease_token).unwrap();
+    complete(&f, first.lease_token, refresh.refresh_id).unwrap();
+    // Nothing was asked for or submitted: the account is not handed back.
+    let claims = claim_metric_source_units(
+        &f.pool,
+        &ClaimMetricSourceUnitsInput {
+            source_code: SOURCE.into(),
+            limit: Some(5),
+            lease_seconds: Some(600),
+        },
+    )
+    .expect("claim");
+    assert!(claims.is_empty());
+    // Once the lease expires the account is claimable again.
+    expire_lease(&f);
+    assert_ne!(claim(&f).lease_token, first.lease_token);
+}
+
+#[test]
+fn a_refresh_that_submitted_work_releases_its_lease_at_once() {
+    let (_guard, f) = setup();
+    refresh_once(&f, f.works[0], &["W1"]);
+    // `claim` asserts that exactly one unit is claimable at once.
+    let _ = claim(&f);
 }
 
 #[test]

@@ -42,7 +42,7 @@
 //!
 //! No export row is seeded, and no real OPERAS mapping is approved or guessed.
 
-use uuid::Uuid;
+use crate::model::Uuid;
 
 use crate::model::Timestamp;
 

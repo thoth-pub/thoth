@@ -34,11 +34,11 @@
 //! The inventory assertion below is exact, and WP9 may add a reconciliation
 //! index only from an actual access pattern with query-plan evidence.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricReconciliationRun;
 use crate::db::{PgPool, MIGRATIONS};

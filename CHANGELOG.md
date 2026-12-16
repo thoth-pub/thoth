@@ -5,10 +5,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+  - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
+
+## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
+### Fixed
+  - [1153](https://github.com/thoth-pub/thoth/issues/1153) - Metrics coverage no longer requires a publisher's account whose window has not started yet while another of its accounts has, so a second site's earlier days stop reading Unknown
+
+## [[1.19.1]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.1) - 2026-12-12
+### Fixed
+  - [1149](https://github.com/thoth-pub/thoth/issues/1149) - A citation refresh that saw no work keeps its account's lease until it expires, so the citations drain moves on to the next account instead of stopping at the first one with nothing due
+
+## [[1.19.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.0) - 2026-12-11
+### Added
+  - [1144](https://github.com/thoth-pub/thoth/issues/1144) - `metricCitedWorks` lists a publisher's cited works with their citation counts, most cited first (served only while citations are served)
+  - [1139](https://github.com/thoth-pub/thoth/issues/1139) - Superuser-only reads of who holds which publisher role in ZITADEL (off by default), the package-to-role matrix, and an optional rule (off by default) that counts `CDN_WRITE` only while the publisher's package allows it
+### Changed
+  - [1161](https://github.com/thoth-pub/thoth/issues/1161) - ADR-0018 amended: the identity service account's key does not expire
+  - [1142](https://github.com/thoth-pub/thoth/issues/1142) - The ZITADEL identity reads accept an empty listing that has no total, as the live service sends it
+  - [1136](https://github.com/thoth-pub/thoth/issues/1136) - ADR-0018 amended with the results of the ZITADEL pre-implementation check
+
+## [[1.18.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.2) - 2026-12-10
+### Changed
+  - [1129](https://github.com/thoth-pub/thoth/issues/1129) - Serve up to 20 platforms, 20 measures and 400 combinations in one `metricDashboard` read (was 10, 10 and 100), so a publisher with many sources can open its default view
+### Fixed
+  - [1127](https://github.com/thoth-pub/thoth/issues/1127) - A GraphQL request body over the API's 256 KiB limit is refused with 413 instead of failing the request with a server panic
+
+## [[1.18.1]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.1) - 2026-12-07
+### Security
+  - [1124](https://github.com/thoth-pub/thoth/issues/1124) - Update `serde_json` to 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+
+## [[1.18.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.18.0) - 2026-12-05
+### Added
+  - [1120](https://github.com/thoth-pub/thoth/issues/1120) - Add the reviewed one-shot SQL that moves the archive Google Books usage history onto the Google Books driver platform (operations tooling, not run on deploy)
+  - [1116](https://github.com/thoth-pub/thoth/issues/1116) - Add a publisher's CMS URL: `Publisher.cmsUrl`, set or cleared only by superusers with `setPublisherCmsUrl`, independent of the subscription package
+### Changed
+  - [1111](https://github.com/thoth-pub/thoth/issues/1111) - Add [ADR-0018](docs/engineering/decisions/ADR-0018-thoth-managed-identity-administration.md), managing publisher user accounts through Thoth's API (documentation only; it authorizes no implementation)
 ### Fixed
   - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
 ### Removed
-  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Retire the unused legacy distribution-job API ([ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md)): the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations and their types, `PublisherServiceConfigurationSummary.latestBackCatalogueJob`, the `jobStatuses` and `withoutBackCatalogueJob` report arguments, and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting (a leftover environment variable is ignored; the `--distribution-job-creation` flag is now rejected). A superuser activation of an automatic-push destination still fails with `DISTRIBUTION_JOB_CREATION_DISABLED`; the three job tables stay until a later release
+  - [1118](https://github.com/thoth-pub/thoth/issues/1118) - Drop the empty legacy distribution-job tables and their four enum types (the migration fails if any row is left); a local database holding legacy rows or a leftover `legacy_*` table must be rebuilt
+### Security
+  - [1107](https://github.com/thoth-pub/thoth/issues/1107) - Update dependencies to their latest compatible versions, including `actix-web` 4.20 and `actix-http` 3.22, to pick up upstream security fixes
+  - [1108](https://github.com/thoth-pub/thoth/issues/1108) - Refuse GraphQL documents over a depth (64, counted through fragments), token (15,000) or expanded size (15,000 names) limit, with a fragment cycle or with a repeated fragment, before they are parsed
+  - [1108](https://github.com/thoth-pub/thoth/issues/1108) - Upgrade `juniper` to 0.17.2, which fixes RUSTSEC-2026-0416 and RUSTSEC-2026-0417; Thoth now defines the `Uuid` and `Date` scalars itself, so the GraphQL schema is unchanged
+  - [1109](https://github.com/thoth-pub/thoth/issues/1109) - Check `Cargo.lock` against the RustSec advisory database on pull requests that change dependencies and daily
+
+## [[1.17.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.17.0) - 2026-12-02
+### Removed
+  - [1094](https://github.com/thoth-pub/thoth/issues/1094) - Remove the unused legacy distribution-job API (the `claimDistributionJobs`, `completeDistributionJob`, `failDistributionJob` and `cancelDistributionJob` mutations, `latestBackCatalogueJob`, and the `jobStatuses` and `withoutBackCatalogueJob` report arguments) and the `THOTH_DISTRIBUTION_JOB_CREATION` startup setting, as in [ADR-0016](docs/engineering/decisions/ADR-0016-retire-unused-be-04-job-consumers.md); activating an automatic-push destination still fails, and the job tables stay until a later release
 
 ## [[1.16.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.16.0) - 2026-11-27
 ### Added

@@ -22,10 +22,10 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use diesel::sql_types::{Array, Nullable, Text, Uuid as SqlUuid};
 use diesel::{sql_query, QueryableByName, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::work::WorkType;

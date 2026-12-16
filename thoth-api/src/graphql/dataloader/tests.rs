@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use crate::model::Uuid;
 use futures::future::join_all;
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use super::fixture::{
     empty_source, fixture_context, schema, source_from, BatchStats, FixtureLoaders, MemSource,

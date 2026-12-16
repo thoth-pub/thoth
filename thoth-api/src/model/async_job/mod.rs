@@ -28,6 +28,7 @@
 
 use std::sync::LazyLock;
 
+use crate::model::Uuid;
 use chrono::{DateTime, Duration, Utc};
 use diesel::connection::{AnsiTransactionManager, SimpleConnection, TransactionManager};
 use diesel::pg::PgConnection;
@@ -40,7 +41,6 @@ use diesel::{sql_query, QueryableByName};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 

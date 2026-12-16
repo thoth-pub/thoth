@@ -15,11 +15,11 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use dataloader::non_cached::Loader;
 use dataloader::BatchFn;
 use juniper::{graphql_value, FieldError};
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::publisher_distribution_platform::crud::enabled_assignment_rows;

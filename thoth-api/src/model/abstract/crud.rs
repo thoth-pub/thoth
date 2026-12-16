@@ -3,12 +3,12 @@ use super::{
     Abstract, AbstractField, AbstractHistory, AbstractOrderBy, AbstractType, NewAbstract,
     NewAbstractHistory, PatchAbstract,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, PublisherId};
 use crate::schema::work_abstract::dsl;
 use crate::schema::{abstract_history, work_abstract};
 use diesel::{ExpressionMethods, PgTextExpressionMethods, QueryDsl, RunQueryDsl};
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Abstract {
     fn canonical_from_work_id_and_type(

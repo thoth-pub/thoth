@@ -1,9 +1,8 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use chrono::naive::NaiveDate;
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult, IntoFieldError};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::dataloader::{unpack_assignments, RequestLoaders};
@@ -83,7 +82,7 @@ use crate::model::{
     work::{Work, WorkOrderBy, WorkStatus, WorkType},
     work_featured_video::WorkFeaturedVideo,
     work_relation::{RelationType, WorkRelation, WorkRelationOrderBy},
-    CountryCode, Crud, Doi, Isbn, Orcid, Ror, Timestamp,
+    CountryCode, Crud, Date, Doi, Isbn, Orcid, Ror, Timestamp,
 };
 use crate::policy::PolicyContext;
 use crate::storage::{CloudFrontClient, S3Client};
@@ -118,6 +117,13 @@ pub struct Context {
     /// Default `OFF`; set once at process start through
     /// [`Context::with_metric_widget`], so `Context::new` keeps its signature.
     pub(crate) metric_widget: crate::model::metric_widget::MetricWidgetSwitch,
+    /// Whether the public `metricWidgetCitations` read is served
+    /// (`WIDGET-CITATIONS-01`, `THOTH_METRIC_WIDGET_CITATIONS`).
+    ///
+    /// Default `OFF`; set once at process start through
+    /// [`Context::with_metric_widget_citations`].
+    pub(crate) metric_widget_citations:
+        crate::model::metric_widget_citations::MetricWidgetCitationsSwitch,
     /// Whether `metricDashboard` and `metricWidget` serve `MONTH` records
     /// (`MET-WP4-MONTH-01`, `THOTH_METRIC_MONTH_SERVING`).
     ///
@@ -131,6 +137,13 @@ pub struct Context {
     /// Default `OFF`; set once at process start through
     /// [`Context::with_metric_citations_serving`].
     pub(crate) metric_citations_serving: crate::model::metric_citation::MetricCitationsServing,
+    /// The identity administration settings and directory (ADR-0018,
+    /// `IDENTITY-02`).
+    ///
+    /// Default: everything off and no directory; set once at process start
+    /// through [`Context::with_identity`], so `Context::new` keeps its
+    /// signature.
+    pub(crate) identity: crate::identity::IdentityRuntime,
     /// How many `metricWidget` resolutions this request has claimed
     /// (`MET-WP4-WIDGET-01` specification section 4.1 step 3).
     ///
@@ -169,9 +182,12 @@ impl Context {
             s3_client,
             cloudfront_client,
             metric_widget: crate::model::metric_widget::MetricWidgetSwitch::default(),
+            metric_widget_citations:
+                crate::model::metric_widget_citations::MetricWidgetCitationsSwitch::default(),
             metric_month_serving: crate::model::metric_dashboard::MetricMonthServing::default(),
             metric_citations_serving:
                 crate::model::metric_citation::MetricCitationsServing::default(),
+            identity: crate::identity::IdentityRuntime::default(),
             metric_widget_claims: AtomicUsize::new(0),
             work_filter_options_claims: AtomicUsize::new(0),
             async_registry: &PRODUCTION_REGISTRY,
@@ -195,6 +211,15 @@ impl Context {
         self
     }
 
+    /// Set whether the public `metricWidgetCitations` read is served.
+    pub fn with_metric_widget_citations(
+        mut self,
+        switch: crate::model::metric_widget_citations::MetricWidgetCitationsSwitch,
+    ) -> Self {
+        self.metric_widget_citations = switch;
+        self
+    }
+
     /// Set whether the two Metrics reads serve `MONTH` records.
     pub fn with_metric_month_serving(
         mut self,
@@ -210,6 +235,12 @@ impl Context {
         serving: crate::model::metric_citation::MetricCitationsServing,
     ) -> Self {
         self.metric_citations_serving = serving;
+        self
+    }
+
+    /// Set the identity administration settings and directory.
+    pub fn with_identity(mut self, identity: crate::identity::IdentityRuntime) -> Self {
+        self.identity = identity;
         self
     }
 
@@ -235,6 +266,9 @@ impl PolicyContext for Context {
     }
     fn user(&self) -> Option<&IntrospectedUser> {
         self.user.as_ref()
+    }
+    fn package_rule(&self) -> crate::identity::PackageRule {
+        self.identity.package_rule()
     }
 }
 
@@ -442,15 +476,15 @@ impl Work {
     }
 
     #[graphql(description = "Date the work was published")]
-    pub fn publication_date(&self) -> Option<NaiveDate> {
-        self.publication_date
+    pub fn publication_date(&self) -> Option<Date> {
+        self.publication_date.map(Date::from)
     }
 
     #[graphql(
         description = "Date the work was withdrawn from publication. Only applies to out of print and withdrawn works."
     )]
-    pub fn withdrawn_date(&self) -> Option<NaiveDate> {
-        self.withdrawn_date
+    pub fn withdrawn_date(&self) -> Option<Date> {
+        self.withdrawn_date.map(Date::from)
     }
 
     #[graphql(description = "Place of publication of the work")]
@@ -1358,6 +1392,13 @@ impl Publisher {
     )]
     pub fn metrics_dashboard_url(&self) -> Option<&String> {
         self.metrics_dashboard_url.as_ref()
+    }
+
+    #[graphql(
+        description = "URL of the publisher's CMS, if one is set. Set by superusers only. Independent of the subscription package; consumers decide for which packages to show it"
+    )]
+    pub fn cms_url(&self) -> Option<&String> {
+        self.cms_url.as_ref()
     }
 
     #[graphql(description = "Date and time at which the publisher record was created")]
@@ -2608,8 +2649,8 @@ impl AdditionalResource {
     }
 
     #[graphql(description = "Date associated with the additional resource")]
-    pub fn date(&self) -> Option<NaiveDate> {
-        self.date
+    pub fn date(&self) -> Option<Date> {
+        self.date.map(Date::from)
     }
 
     #[graphql(
@@ -2928,8 +2969,8 @@ impl BookReview {
     }
 
     #[graphql(description = "Publication date of the review")]
-    pub fn review_date(&self) -> Option<NaiveDate> {
-        self.review_date
+    pub fn review_date(&self) -> Option<Date> {
+        self.review_date.map(Date::from)
     }
 
     #[graphql(description = "Name of the journal where the review was published")]
@@ -3288,15 +3329,15 @@ impl Reference {
     #[graphql(
         description = "Publication date of the cited work. Day and month should be set to \"01\" when only the publication year is known."
     )]
-    pub fn publication_date(&self) -> Option<NaiveDate> {
-        self.publication_date
+    pub fn publication_date(&self) -> Option<Date> {
+        self.publication_date.map(Date::from)
     }
 
     #[graphql(
         description = "Date the cited work was accessed, when citing a website or online article."
     )]
-    pub fn retrieval_date(&self) -> Option<NaiveDate> {
-        self.retrieval_date
+    pub fn retrieval_date(&self) -> Option<Date> {
+        self.retrieval_date.map(Date::from)
     }
 
     #[graphql(description = "Timestamp of the creation of this record within Thoth.")]
@@ -4451,17 +4492,17 @@ impl MetricSourceAccount {
     }
 
     #[graphql(
-        description = "First day on which the account's coverage counts, if its window is bounded there. A window limits only which days the account's coverage counts for; it restricts no collection and never hides a value"
+        description = "First day on which the account's coverage counts, if its window is bounded there. A window limits only which days the account's coverage counts for; it restricts no collection and never hides a value. Before this day the account is not required for coverage when another account of its publisher has started"
     )]
-    pub fn window_start(&self) -> Option<NaiveDate> {
-        self.window_start
+    pub fn window_start(&self) -> Option<Date> {
+        self.window_start.map(Date::from)
     }
 
     #[graphql(
         description = "First day on which the account's coverage no longer counts, if its window is bounded there"
     )]
-    pub fn window_end(&self) -> Option<NaiveDate> {
-        self.window_end
+    pub fn window_end(&self) -> Option<Date> {
+        self.window_end.map(Date::from)
     }
 
     #[graphql(
@@ -4566,8 +4607,8 @@ impl MetricPeriodManifestCursor {
 )]
 impl MetricPeriodManifestCursorEntry {
     #[graphql(description = "First day of the period")]
-    pub fn period_start(&self) -> NaiveDate {
-        self.period()
+    pub fn period_start(&self) -> Date {
+        Date::from(self.period())
     }
 
     #[graphql(
@@ -4613,8 +4654,8 @@ impl MetricSourceCheckpoint {
     #[graphql(
         description = "Latest exclusive period end recorded as successfully and completely collected, if any. It never moves backwards"
     )]
-    pub fn last_successful_period_end(&self) -> Option<NaiveDate> {
-        self.last_successful_period_end
+    pub fn last_successful_period_end(&self) -> Option<Date> {
+        self.last_successful_period_end.map(Date::from)
     }
 
     #[graphql(description = "When the current lease expires, if the partition is leased")]
@@ -4649,13 +4690,13 @@ impl MetricImport {
     }
 
     #[graphql(description = "First day of the import period, if any")]
-    pub fn period_start(&self) -> Option<NaiveDate> {
-        self.period_start
+    pub fn period_start(&self) -> Option<Date> {
+        self.period_start.map(Date::from)
     }
 
     #[graphql(description = "Exclusive end of the import period, if any")]
-    pub fn period_end(&self) -> Option<NaiveDate> {
-        self.period_end
+    pub fn period_end(&self) -> Option<Date> {
+        self.period_end.map(Date::from)
     }
 
     #[graphql(description = "The import's lifecycle state")]

@@ -22,9 +22,9 @@
 //! `diesel_manage_updated_at` trigger; the approved design specifies no
 //! `created_at` column.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

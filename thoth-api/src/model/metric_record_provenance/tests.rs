@@ -18,10 +18,10 @@
 
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, ExpressionMethods, QueryDsl, RunQueryDsl};
 use serde_json::json;
-use uuid::Uuid;
 
 use super::{MetricRecordProvenance, MetricRecordProvenanceClassification};
 use crate::db::PgPool;

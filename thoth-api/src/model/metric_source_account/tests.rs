@@ -16,10 +16,10 @@
 //! values, semantic-JSONB no-op detection, atomic audit and rollback, one-row
 //! locking, and serialized concurrent updates.
 
+use crate::model::Uuid;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, ExpressionMethods, QueryDsl, RunQueryDsl};
 use serde_json::json;
-use uuid::Uuid;
 
 use super::MetricSourceAccount;
 use crate::db::PgPool;
@@ -1916,8 +1916,8 @@ fn create_refuses_a_malformed_window_or_succession_before_any_read_and_stores_va
         // An unknown source as well: the window is refused before any read.
         for source_code in ["cf_source", "no_such_source"] {
             let mut data = new_account("cf", source_code, HOST, cloudfront(HOST, "b", "p"));
-            data.window_start = window_start;
-            data.window_end = window_end;
+            data.window_start = window_start.map(Into::into);
+            data.window_end = window_end.map(Into::into);
             data.succession = succession.clone();
             let error = create_metric_source_account(&pool, "actor-1", &data).expect_err(&label);
             expect_constraint_message(&error, message, &label);
@@ -1933,8 +1933,8 @@ fn create_refuses_a_malformed_window_or_succession_before_any_read_and_stores_va
     let mut data = new_account("cf", "cf_source", HOST, cloudfront(HOST, "b", "p"));
     let longest = format!("site-{}", "a".repeat(59));
     assert_eq!(longest.len(), 64);
-    data.window_start = Some(window_day(2015, 1, 1));
-    data.window_end = Some(window_day(2024, 3, 1));
+    data.window_start = Some(window_day(2015, 1, 1).into());
+    data.window_end = Some(window_day(2024, 3, 1).into());
     data.succession = Some(longest.clone());
     let created = create_metric_source_account(&pool, "actor-1", &data).expect("create");
     assert_eq!(
@@ -1943,7 +1943,11 @@ fn create_refuses_a_malformed_window_or_succession_before_any_read_and_stores_va
             created.window_end,
             created.succession.clone()
         ),
-        (data.window_start, data.window_end, Some(longest.clone()))
+        (
+            data.window_start.map(Into::into),
+            data.window_end.map(Into::into),
+            Some(longest.clone())
+        )
     );
     assert_eq!(
         metric_source_account_by_code(&pool, "cf").expect("read"),
@@ -1971,8 +1975,8 @@ fn create_refuses_a_malformed_window_or_succession_before_any_read_and_stores_va
         ("unbounded", None, None, Some("a1-b2-c3")),
     ] {
         let mut data = new_account(code, "admin_source", code, empty());
-        data.window_start = window_start;
-        data.window_end = window_end;
+        data.window_start = window_start.map(Into::into);
+        data.window_end = window_end.map(Into::into);
         data.succession = succession.map(str::to_string);
         let created = create_metric_source_account(&pool, "actor-1", &data).expect(code);
         assert_eq!(

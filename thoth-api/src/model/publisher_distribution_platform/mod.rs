@@ -10,10 +10,10 @@
 //!
 //! [ADR-0004]: ../../../docs/engineering/decisions/ADR-0004-distribution-platform-inventory.md
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

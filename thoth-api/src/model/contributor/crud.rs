@@ -3,13 +3,13 @@ use super::{
     NewContributorHistory, PatchContributor,
 };
 use crate::db::PgPool;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, Orcid, PublisherIds};
 use crate::schema::{contributor, contributor_history};
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, PgTextExpressionMethods, QueryDsl, RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 /// Maximum number of ORCID values accepted by one exact batch contributor
 /// lookup (`API-IMPORT-ORCID-BATCH-01`, issue #851).

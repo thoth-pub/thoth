@@ -4,9 +4,9 @@
 
 use std::str::FromStr;
 
+use crate::model::Uuid;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
-use uuid::Uuid;
 
 use super::crud::{
     create_metric_platform_measure, metric_platform_measure_by_codes,

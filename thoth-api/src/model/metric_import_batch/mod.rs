@@ -21,7 +21,7 @@
 //! different request hash are all `MET-WP2-01B` responsibilities. The module
 //! exposes no GraphQL or administration surface.
 
-use uuid::Uuid;
+use crate::model::Uuid;
 
 use crate::model::Timestamp;
 

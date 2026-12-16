@@ -11,9 +11,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::{sql_query, RunQueryDsl};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::dataloader::fixture::{BatchStats, SqlProbe};

@@ -22,10 +22,10 @@
 //! reviewed administrative approval write-path specification must resolve
 //! actor/audit semantics before this field is populated by any write path.
 
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::model::Timestamp;
 

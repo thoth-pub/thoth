@@ -1,14 +1,14 @@
 //! THOTH-ASYNC-01-RETIRE-01 (B3) section 7 layer 1: the legacy distribution-job
-//! source audit.
+//! source audit, kept as a permanent guard by THOTH-ASYNC-01-CONTRACT-01 (B4).
 //!
 //! Walks every `*.rs` file of the workspace (excluding `target/` and `.git/`)
 //! and fails if any non-comment line names the retired `BE-04` surface: the
 //! token `distribution_job` (any case), `DistributionJob`,
 //! `back_catalogue_job` or `BackCatalogueJob`. A match passes only when its
-//! whole code token is an explicit (file, token) pair below, or it lies in
-//! `thoth-api/src/schema.rs`, whose table and enum declarations stay until B4
-//! (section 3, "Kept on purpose"). There are no other whole-file exemptions
-//! except this audit file itself, which has to spell the patterns.
+//! whole code token is an explicit (file, token) pair below, or it lies inside
+//! the one marked region of a file listed in `REGION_FILES`. Since B4 dropped
+//! the tables and their `schema.rs` declarations there is no whole-file
+//! exemption except this audit file itself, which has to spell the patterns.
 //!
 //! Comment lines (`//`, `///`, `//!`, and block-comment lines) are exempt, so
 //! doc comments may still tell the history. Any change to the lists below
@@ -20,10 +20,6 @@ use std::path::{Path, PathBuf};
 
 /// This file, which must spell the patterns and the allowed tokens.
 const AUDIT_FILE: &str = "thoth-api/src/legacy_job_audit_tests.rs";
-
-/// The one file kept whole: the Diesel declarations of the three tables and
-/// their enums, removed with the B4 migration.
-const SCHEMA_FILE: &str = "thoth-api/src/schema.rs";
 
 /// The reviewed (file, exact code token) pairs.
 const ALLOWED: &[(&str, &str)] = &[
@@ -62,35 +58,20 @@ const ALLOWED: &[(&str, &str)] = &[
         "thoth-api/src/legacy_job_proof_tests.rs",
         "DISTRIBUTION_JOB_CREATION_DISABLED",
     ),
-    // Section 7 layer 2: the table names of the harness self-heal, which the
-    // proof test's rename also uses.
-    ("thoth-api/src/model/tests.rs", "distribution_job"),
-    ("thoth-api/src/model/tests.rs", "distribution_job_target"),
-    ("thoth-api/src/model/tests.rs", "distribution_job_attempt"),
-    ("thoth-api/tests/support/mod.rs", "distribution_job"),
-    ("thoth-api/tests/support/mod.rs", "distribution_job_target"),
-    ("thoth-api/tests/support/mod.rs", "distribution_job_attempt"),
-    // Repository guard kept unchanged (implementation handoff): the `%job%`
-    // table inventory, because the tables stay until B4.
-    (
-        "thoth-api/src/model/publisher_service_configuration/tests.rs",
-        "distribution_job",
-    ),
-    (
-        "thoth-api/src/model/publisher_service_configuration/tests.rs",
-        "distribution_job_attempt",
-    ),
-    (
-        "thoth-api/src/model/publisher_service_configuration/tests.rs",
-        "distribution_job_target",
-    ),
     // Section 5: the toggle-absence test names the retired variable.
     ("src/bin/thoth.rs", "THOTH_DISTRIBUTION_JOB_CREATION"),
 ];
 
-/// Files whose lines between the two markers are exempt: section 6's absence
-/// list, held as one const array.
-const REGION_FILES: &[&str] = &["thoth-api/src/graphql/async_job_tests.rs"];
+/// Files whose lines between the two markers are exempt, one region each:
+/// B3 section 6's absence list, held as one const array; B4's exclusion of
+/// the legacy objects from the `metric_native_month` catalogue comparison,
+/// whose revert passes through B4's schema-only down; and the object names
+/// B4's migration tests assert on, held as consts in one block.
+const REGION_FILES: &[&str] = &[
+    "thoth-api/src/graphql/async_job_tests.rs",
+    "thoth-api/src/model/metric_native_month/tests.rs",
+    "thoth-api/src/legacy_job_contraction_tests.rs",
+];
 const REGION_BEGIN: &str = "// legacy-job-audit: allow-begin";
 const REGION_END: &str = "// legacy-job-audit: allow-end";
 
@@ -163,7 +144,7 @@ fn token_at(line: &str, at: usize, len: usize) -> &str {
 
 /// The findings of one file, as `path:line: token` strings.
 fn audit_file(relative: &str, source: &str) -> Vec<String> {
-    if relative == SCHEMA_FILE || relative == AUDIT_FILE {
+    if relative == AUDIT_FILE {
         return Vec::new();
     }
     let allowed: BTreeSet<&str> = ALLOWED
@@ -287,7 +268,23 @@ fn the_audit_flags_each_pattern_and_respects_comments_and_tokens() {
     .is_empty());
     // A longer token containing an allowed one is not allowed.
     assert_eq!(
-        audit_file("thoth-api/src/model/tests.rs", "distribution_job_kind"),
-        ["thoth-api/src/model/tests.rs:1: distribution_job_kind"]
+        audit_file(
+            "thoth-api/src/model/publisher_service_configuration/migration_backfill.rs",
+            "distribution_jobs_total"
+        ),
+        ["thoth-api/src/model/publisher_service_configuration/migration_backfill.rs:1: distribution_jobs_total"]
+    );
+    // Since B4, `schema.rs` has no exemption: a declaration there is flagged.
+    assert_eq!(
+        audit_file("thoth-api/src/schema.rs", "    distribution_job (id) {"),
+        ["thoth-api/src/schema.rs:1: distribution_job"]
+    );
+    // Outside a region file, the region markers exempt nothing.
+    assert_eq!(
+        audit_file(
+            "thoth-api/src/model/tests.rs",
+            "// legacy-job-audit: allow-begin\nlet t = \"distribution_job\";\n// legacy-job-audit: allow-end"
+        ),
+        ["thoth-api/src/model/tests.rs:2: distribution_job"]
     );
 }

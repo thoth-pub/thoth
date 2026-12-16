@@ -6,8 +6,8 @@
 //! `METRICS_DASHBOARD`; links and work states are inserted directly, because
 //! the write path has its own tests.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
-use uuid::Uuid;
 
 use super::read::*;
 use super::write_tests::{exec, setup, Fixture};
@@ -241,7 +241,11 @@ fn links_are_ordered_by_date_then_id_with_undated_ones_last_and_carry_their_cont
     let (_guard, f) = entitled();
     seed_links(&f);
     let result = read(&f, &request(&f)).unwrap();
-    let dates: Vec<NaiveDate> = result.links.iter().map(|l| l.citing_sort_date).collect();
+    let dates: Vec<NaiveDate> = result
+        .links
+        .iter()
+        .map(|l| l.citing_sort_date.into_inner())
+        .collect();
     assert_eq!(
         dates,
         vec![
@@ -328,7 +332,7 @@ fn a_cursor_cannot_be_replayed_with_other_publishers_works_dates_or_sources() {
     replay.first = Some(1);
     replay.after = Some(cursor.clone());
     assert!(read(&f, &replay).is_ok());
-    replay.citing_from = Some(date(2000, 1, 1));
+    replay.citing_from = Some(date(2000, 1, 1).into());
     assert!(matches!(read(&f, &replay), Err(E::QueryInvalid(_))));
     replay.citing_from = None;
     replay.work_ids = Some(vec![f.works[0]]);
@@ -354,8 +358,8 @@ fn filters_narrow_the_summary_and_the_page_together() {
     assert_eq!(one_work.links.len(), 1);
 
     let mut dated = request(&f);
-    dated.citing_from = Some(date(2022, 1, 1));
-    dated.citing_to = Some(date(2023, 12, 31));
+    dated.citing_from = Some(date(2022, 1, 1).into());
+    dated.citing_to = Some(date(2023, 12, 31).into());
     let result = read(&f, &dated).unwrap();
     assert_eq!(result.summary.link_count, 2);
     assert!(result
@@ -366,7 +370,7 @@ fn filters_narrow_the_summary_and_the_page_together() {
     // The undated link sorts at 0001-01-01 and is reachable by a range that
     // starts there.
     let mut undated = request(&f);
-    undated.citing_to = Some(date(1, 12, 31));
+    undated.citing_to = Some(date(1, 12, 31).into());
     let result = read(&f, &undated).unwrap();
     assert_eq!(result.links.len(), 1);
     assert_eq!(result.links[0].citing_external_id, "C");
@@ -532,8 +536,8 @@ fn the_openalex_platform_never_enters_the_dashboard_scope() {
             publisher_ids: Some(vec![f.publisher_id]),
             ..MetricSelectorInput::default()
         },
-        start_date: Some(date(2026, 3, 1)),
-        end_date: date(2026, 3, 5),
+        start_date: Some(date(2026, 3, 1).into()),
+        end_date: date(2026, 3, 5).into(),
         measures: None,
         platforms: None,
         timeline_grain: None,
@@ -560,4 +564,182 @@ fn the_openalex_platform_never_enters_the_dashboard_scope() {
     if let Ok(dashboard) = metric_dashboard(&f.pool, &named) {
         assert!(dashboard.totals.is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------
+// The cited-works list (`metricCitedWorks`)
+// ---------------------------------------------------------------------------
+
+fn works_request(f: &Fixture) -> MetricCitedWorksInput {
+    MetricCitedWorksInput {
+        publisher_ids: vec![f.publisher_id],
+        work_ids: None,
+        citing_from: None,
+        citing_to: None,
+        source_codes: None,
+        first: None,
+        after: None,
+    }
+}
+
+fn read_works(f: &Fixture, input: &MetricCitedWorksInput) -> Result<MetricCitedWorks, E> {
+    metric_cited_works(&f.pool, Serving::On, input)
+}
+
+/// Work 0: three active links (2023, 2021, 2015) and one withdrawn; work 1:
+/// one link (2022); work 2: two links (2020, 2024).
+fn seed_counts(f: &Fixture) {
+    for work in &f.works[..3] {
+        state(f, *work, "MATCHED", Some(1), false, "now()");
+    }
+    link(
+        f,
+        f.works[0],
+        "A",
+        Some(2023),
+        Some(date(2023, 6, 1)),
+        "ACTIVE",
+    );
+    link(f, f.works[0], "B", Some(2021), None, "ACTIVE");
+    link(
+        f,
+        f.works[0],
+        "C",
+        Some(2015),
+        Some(date(2015, 2, 2)),
+        "ACTIVE",
+    );
+    link(
+        f,
+        f.works[0],
+        "W",
+        Some(2024),
+        Some(date(2024, 1, 1)),
+        "WITHDRAWN",
+    );
+    link(
+        f,
+        f.works[1],
+        "D",
+        Some(2022),
+        Some(date(2022, 5, 5)),
+        "ACTIVE",
+    );
+    link(
+        f,
+        f.works[2],
+        "E",
+        Some(2020),
+        Some(date(2020, 4, 4)),
+        "ACTIVE",
+    );
+    link(
+        f,
+        f.works[2],
+        "F",
+        Some(2024),
+        Some(date(2024, 4, 4)),
+        "ACTIVE",
+    );
+}
+
+#[test]
+fn cited_works_are_listed_most_cited_first_and_counts_match_the_link_read() {
+    let (_guard, f) = entitled();
+    seed_counts(&f);
+    let page = read_works(&f, &works_request(&f)).unwrap();
+    let counts: Vec<i32> = page.works.iter().map(|w| w.citation_count).collect();
+    assert_eq!(counts, vec![3, 2, 1], "withdrawn links are not counted");
+    assert_eq!(page.works[0].work.work_id, f.works[0]);
+    assert_eq!(page.works[1].work.work_id, f.works[2]);
+    assert_eq!(page.works[2].work.work_id, f.works[1]);
+    assert!(!page.page_info.has_next_page);
+    assert_eq!(page.page_info.end_cursor, None);
+    // Works with no active link are not listed.
+    assert_eq!(page.works.len(), 3);
+
+    for listed in &page.works {
+        let mut input = request(&f);
+        input.work_ids = Some(vec![listed.work.work_id]);
+        let links = read(&f, &input).unwrap();
+        assert_eq!(links.summary.link_count, listed.citation_count);
+    }
+}
+
+#[test]
+fn the_date_range_narrows_the_counts_and_drops_works_with_none_left() {
+    let (_guard, f) = entitled();
+    seed_counts(&f);
+    let mut input = works_request(&f);
+    input.citing_from = Some(date(2021, 1, 1).into());
+    let page = read_works(&f, &input).unwrap();
+    let rows: Vec<(Uuid, i32)> = page
+        .works
+        .iter()
+        .map(|w| (w.work.work_id, w.citation_count))
+        .collect();
+    // Work 0 keeps 2023 and 2021 (a year-only link is dated 1 January) and
+    // loses 2015; work 2 keeps 2024 and loses 2020; work 1 keeps its one.
+    // Ties are ordered by work ID, descending.
+    let mut ones = vec![(f.works[1], 1), (f.works[2], 1)];
+    ones.sort_by_key(|row| std::cmp::Reverse(row.0));
+    let mut expected = vec![(f.works[0], 2)];
+    expected.extend(ones);
+    assert_eq!(rows, expected);
+    input.citing_from = Some(date(2025, 1, 1).into());
+    assert!(read_works(&f, &input).unwrap().works.is_empty());
+}
+
+#[test]
+fn pages_follow_the_cursor_and_the_cursor_is_bound_to_its_request_and_its_read() {
+    let (_guard, f) = entitled();
+    seed_counts(&f);
+    let mut input = works_request(&f);
+    input.first = Some(2);
+    let one = read_works(&f, &input).unwrap();
+    assert_eq!(one.works.len(), 2);
+    assert!(one.page_info.has_next_page);
+
+    input.after = one.page_info.end_cursor.clone();
+    let two = read_works(&f, &input).unwrap();
+    assert_eq!(two.works.len(), 1);
+    assert_eq!(two.works[0].work.work_id, f.works[1]);
+    assert!(!two.page_info.has_next_page);
+    assert_eq!(two.page_info.end_cursor, None);
+
+    // Not with other filters.
+    let mut other = input.clone();
+    other.citing_from = Some(date(2000, 1, 1).into());
+    assert!(matches!(read_works(&f, &other), Err(E::QueryInvalid(_))));
+
+    // And a link cursor is not a works cursor, nor the other way round.
+    let mut link_input = request(&f);
+    link_input.first = Some(2);
+    let links = read(&f, &link_input).unwrap();
+    input.after = links.page_info.end_cursor.clone();
+    assert!(matches!(read_works(&f, &input), Err(E::QueryInvalid(_))));
+    link_input.after = one.page_info.end_cursor.clone();
+    assert!(matches!(read(&f, &link_input), Err(E::QueryInvalid(_))));
+}
+
+#[test]
+fn the_cited_works_read_is_gated_like_the_link_read() {
+    let (_guard, f) = entitled();
+    seed_counts(&f);
+    assert_eq!(
+        metric_cited_works(&f.pool, Serving::Off, &works_request(&f)),
+        Err(E::CitationsNotServed)
+    );
+    let mut foreign = works_request(&f);
+    foreign.work_ids = Some(vec![f.foreign_work]);
+    assert!(matches!(read_works(&f, &foreign), Err(E::QueryInvalid(_))));
+    let mut empty = works_request(&f);
+    empty.publisher_ids.clear();
+    assert!(matches!(read_works(&f, &empty), Err(E::QueryInvalid(_))));
+    let mut large = works_request(&f);
+    large.first = Some(101);
+    assert!(matches!(
+        read_works(&f, &large),
+        Err(E::QueryLimitExceeded(_))
+    ));
 }

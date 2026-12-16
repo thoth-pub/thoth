@@ -76,7 +76,7 @@ impl GuardPayload {
     }
 }
 
-type GuardSchema = RootNode<'static, GuardQuery, GuardMutation, EmptySubscription<GuardContext>>;
+type GuardSchema = RootNode<GuardQuery, GuardMutation, EmptySubscription<GuardContext>>;
 fn schema() -> GuardSchema {
     GuardSchema::new(GuardQuery, GuardMutation, EmptySubscription::new())
 }

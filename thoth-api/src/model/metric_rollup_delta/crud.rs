@@ -38,6 +38,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use chrono::{Datelike, NaiveDate};
 use diesel::pg::PgConnection;
 use diesel::result::Error as DieselError;
@@ -46,7 +47,6 @@ use diesel::sql_types::{
 };
 use diesel::{Connection, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::verification::{
     require_work_day_within_frontier, verify_projections, work_day_stats, FrontierSnapshot,

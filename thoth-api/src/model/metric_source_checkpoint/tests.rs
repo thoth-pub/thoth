@@ -13,11 +13,11 @@
 //! bound, deterministic encoding, insertion, replacement and oldest-period
 //! eviction, and that the database column itself stays generic JSONB.
 
+use crate::model::Uuid;
 use chrono::{Days, NaiveDate};
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, ExpressionMethods, QueryDsl, RunQueryDsl};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 
 use super::{
     MetricPeriodManifestCursor, MetricPeriodManifestCursorError, MetricSourceCheckpoint,

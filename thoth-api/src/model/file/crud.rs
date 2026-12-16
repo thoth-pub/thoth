@@ -3,6 +3,7 @@ use super::{
     FileUpload, FileUploadResponse, NewFile, NewFileUpload,
 };
 use crate::db::PgPool;
+use crate::model::Uuid;
 use crate::model::{
     additional_resource::{AdditionalResource, PatchAdditionalResource},
     location::{Location, LocationPlatform, NewLocation, PatchLocation},
@@ -22,7 +23,6 @@ use diesel::prelude::*;
 use diesel::OptionalExtension;
 use std::collections::HashSet;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 type FileUploadScope = (
     Work,
@@ -797,7 +797,7 @@ impl FileUpload {
                     doi: additional_resource.doi.clone(),
                     handle: additional_resource.handle.clone(),
                     url: Some(cdn_url.to_string()),
-                    date: additional_resource.date,
+                    date: additional_resource.date.map(Into::into),
                     resource_ordinal: additional_resource.resource_ordinal,
                 };
                 additional_resource.update(ctx, &patch)?;

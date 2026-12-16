@@ -29,8 +29,8 @@
 //! absent. The module exposes no GraphQL or administration surface, and the
 //! table stores no request identity, raw log row or credential.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
-use uuid::Uuid;
 
 use crate::model::metric_platform_measure::MetricReportingGrain;
 use crate::model::Timestamp;

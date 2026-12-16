@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::model::Uuid;
 use chrono::{DateTime, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
@@ -18,7 +19,6 @@ use diesel::sql_types::{
 use diesel::QueryableByName;
 use serde::Serialize;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use super::registry::AsyncJobRegistry;
 use super::{

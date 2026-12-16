@@ -22,11 +22,11 @@
 //! accepted URI string is evidence of nonblank-text storage only, never of
 //! URI validity, reachability or OPERAS approval.
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel::{sql_query, Connection, ExpressionMethods, QueryDsl, RunQueryDsl};
 use diesel_migrations::MigrationHarness;
-use uuid::Uuid;
 
 use super::MetricOperasMapping;
 use crate::db::{PgPool, MIGRATIONS};

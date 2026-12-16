@@ -24,11 +24,11 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::model::Uuid;
 use diesel::pg::PgConnection;
 use diesel::r2d2::ConnectionManager;
 use diesel::RunQueryDsl;
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::sdl_support::sdl_block;

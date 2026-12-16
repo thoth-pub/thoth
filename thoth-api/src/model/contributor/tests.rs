@@ -1,6 +1,6 @@
 use super::*;
+use crate::model::Uuid;
 use crate::model::{Crud, Orcid};
-use uuid::Uuid;
 
 fn make_contributor(pool: &crate::db::PgPool, full_name: String, last_name: String) -> Contributor {
     let new_contributor = NewContributor {

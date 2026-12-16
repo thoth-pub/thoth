@@ -17,11 +17,13 @@ use serde::Serialize;
 use thoth_api::{
     db::{init_ingest_pool, init_pool, IngestPool, PgPool},
     graphql::{
-        create_schema, run_mutation_guard, Context, GraphQLRequest, MutationGuardMode, Schema,
+        check_document_limits, create_schema, run_mutation_guard, Context, GraphQLRequest,
+        MutationGuardMode, Schema,
     },
+    identity::IdentityRuntime,
     model::{
         metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
-        metric_widget::MetricWidgetSwitch,
+        metric_widget::MetricWidgetSwitch, metric_widget_citations::MetricWidgetCitationsSwitch,
     },
     storage::{create_cloudfront_client, create_s3_client, CloudFrontClient, S3Client},
 };
@@ -104,6 +106,8 @@ async fn graphql(
     metric_widget: Data<MetricWidgetSwitch>,
     metric_month_serving: Data<MetricMonthServing>,
     metric_citations_serving: Data<MetricCitationsServing>,
+    metric_widget_citations: Data<MetricWidgetCitationsSwitch>,
+    identity: Data<IdentityRuntime>,
     ingest_pool: Data<IngestPool>,
     user: Option<IntrospectedUser>,
     data: Json<GraphQLRequest>,
@@ -119,12 +123,18 @@ async fn graphql(
     // Whether `metricCitations` serves links (`CITATIONS-01`), read once at
     // start like the month switch.
     let metric_citations_serving = *metric_citations_serving.into_inner().as_ref();
+    // Whether `metricWidgetCitations` serves (`WIDGET-CITATIONS-01`), read once
+    // at start.
+    let metric_widget_citations = *metric_widget_citations.into_inner().as_ref();
 
     // Both paths produce ONE `GraphQLResponse`, which then flows through the
     // single existing status branch below. A guard rejection is an ordinary
     // validation-style GraphQL response — `is_ok()` is `false` — so it needs no
     // handler branch, no bespoke status and no one-off protocol of its own.
-    let result = match run_mutation_guard(mode, &data, &st) {
+    // Document size limits come first: they are checked without parsing, and
+    // both the mutation guard and ordinary execution parse the document.
+    let result = match check_document_limits(&data).or_else(|| run_mutation_guard(mode, &data, &st))
+    {
         // Central mutation request guard, evaluated at the GraphQL HTTP
         // request boundary **before** ordinary Juniper execution, so a
         // rejected operation runs zero resolvers and performs zero writes.
@@ -147,6 +157,8 @@ async fn graphql(
             .with_metric_widget(metric_widget)
             .with_metric_month_serving(metric_month_serving)
             .with_metric_citations_serving(metric_citations_serving)
+            .with_metric_widget_citations(metric_widget_citations)
+            .with_identity(identity.get_ref().clone())
             .with_ingest_pool(Arc::clone(&ingest_pool.0));
             data.execute(&st, &ctx).await
         }
@@ -175,6 +187,8 @@ pub async fn start_server(
     metric_widget: MetricWidgetSwitch,
     metric_month_serving: MetricMonthServing,
     metric_citations_serving: MetricCitationsServing,
+    metric_widget_citations: MetricWidgetCitationsSwitch,
+    identity: IdentityRuntime,
     ingest_pool_size: u32,
     aws_access_key_id: String,
     aws_secret_access_key: String,
@@ -225,6 +239,8 @@ pub async fn start_server(
             .app_data(Data::new(metric_widget))
             .app_data(Data::new(metric_month_serving))
             .app_data(Data::new(metric_citations_serving))
+            .app_data(Data::new(metric_widget_citations))
+            .app_data(Data::new(identity.clone()))
             .service(index)
             .service(graphql_index)
             .service(graphql)
@@ -233,6 +249,9 @@ pub async fn start_server(
     })
     .workers(threads)
     .keep_alive(Duration::from_secs(keep_alive))
+    // Keep both servers HTTP/1.x only, as before actix-web 4.19, which would
+    // otherwise accept cleartext HTTP/2 on a plain `bind()`.
+    .auto_h2c(false)
     .bind(format!("{host}:{port}"))?
     .run()
     .await
@@ -305,6 +324,9 @@ mod tests {
                 // `CITATIONS-01`: the citations serving switch, at its
                 // default `OFF`.
                 .app_data(Data::new(MetricCitationsServing::default()))
+                .app_data(Data::new(MetricWidgetCitationsSwitch::default()))
+                // `IDENTITY-02`: identity administration, at its default `OFF`.
+                .app_data(Data::new(IdentityRuntime::default()))
                 .service(graphql),
         )
         .await
@@ -441,6 +463,49 @@ mod tests {
             body.contains(r#""data""#),
             "a successful response carries a `data` key; got: {body}"
         );
+    }
+
+    #[actix_web::test]
+    async fn a_document_over_a_limit_is_refused_before_it_is_parsed() {
+        // Nested far deeper than the pinned parser survives: were the document
+        // parsed at all, by the mutation guard or for execution, the stack
+        // would overflow and abort this test process.
+        let depth = 20_000;
+        let query = format!("{}{}", "{a".repeat(depth), "}".repeat(depth));
+        let mutation = format!("mutation {query}");
+        for mode in [
+            MutationGuardMode::Off,
+            MutationGuardMode::Observe,
+            MutationGuardMode::Enforce,
+        ] {
+            for document in [&query, &mutation] {
+                let (status, body) = post(mode, document).await;
+                assert_validation_failure_convention(status, &body, "document limit");
+                assert!(
+                    body.contains("nested more than 64 levels deep"),
+                    "expected the depth refusal; got: {body}"
+                );
+            }
+        }
+    }
+
+    #[actix_web::test]
+    async fn fragment_cycles_and_repeated_fragments_are_refused_at_the_handler() {
+        let (status, body) = post(
+            MutationGuardMode::Enforce,
+            "{ ...a } fragment a on QueryRoot { ...b } fragment b on QueryRoot { ...a }",
+        )
+        .await;
+        assert_validation_failure_convention(status, &body, "fragment cycle");
+        assert!(body.contains("in a cycle"), "got: {body}");
+
+        let (status, body) = post(
+            MutationGuardMode::Enforce,
+            "{ ...a } fragment a on QueryRoot { __typename } fragment a on QueryRoot { __typename }",
+        )
+        .await;
+        assert_validation_failure_convention(status, &body, "repeated fragment");
+        assert!(body.contains("more than once"), "got: {body}");
     }
 
     /// A `metricWidget` selection with valid coercible arguments.

@@ -75,13 +75,13 @@
 
 use std::collections::BTreeSet;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::pg::PgConnection;
 use diesel::result::Error as DieselError;
 use diesel::sql_types::{Array, Date, Uuid as SqlUuid};
 use diesel::{sql_query, Connection, ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl};
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 use crate::db::PgPool;
 use crate::model::metric_ingestion::lock_works;

@@ -22,10 +22,10 @@
 //! escape `\0` below is exactly that byte, not the two characters backslash and
 //! zero.
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::{MetricIngestionBatch, NormalizedMetricCoverageAssertion, NormalizedMetricObservation};
 

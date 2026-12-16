@@ -34,6 +34,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use diesel::sql_types::{
     Array, Bool, Date, Integer, Jsonb, Nullable, SmallInt, Text, Timestamptz, Uuid as SqlUuid,
@@ -41,7 +42,6 @@ use diesel::sql_types::{
 use diesel::{sql_query, RunQueryDsl};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use super::MetricCitationsServing;
 use crate::db::PgPool;
@@ -79,11 +79,11 @@ const TOO_MANY_SOURCES: &str = "sourceCodes must contain at most 10 source codes
 const BAD_SOURCE_CODE: &str =
     "sourceCodes must contain non-blank codes of at most 200 characters, without duplicates.";
 const UNKNOWN_SOURCE: &str = "sourceCodes contains an unknown source code.";
-const ONE_SOURCE: &str =
+pub(crate) const ONE_SOURCE: &str =
     "More than one citation source holds data, so sourceCodes must name exactly one.";
 const DATE_ORDER: &str = "citingFrom must not be after citingTo.";
 const BAD_PAGE_SIZE: &str = "first must be between 1 and 100.";
-const BAD_CURSOR: &str = "after is not a valid cursor for this request.";
+pub(crate) const BAD_CURSOR: &str = "after is not a valid cursor for this request.";
 
 /// The request of `metricCitations`.
 #[derive(juniper::GraphQLInputObject, Debug, Clone, PartialEq, Eq)]
@@ -100,11 +100,11 @@ pub struct MetricCitationsInput {
     #[graphql(
         description = "Only citing works dated on or after this day. A citing work known only by its year is dated 1 January of that year"
     )]
-    pub citing_from: Option<NaiveDate>,
+    pub citing_from: Option<crate::model::Date>,
     #[graphql(
         description = "Only citing works dated on or before this day. A citing work known only by its year is dated 1 January of that year"
     )]
-    pub citing_to: Option<NaiveDate>,
+    pub citing_to: Option<crate::model::Date>,
     #[graphql(
         description = "Limit the read to these source codes, at most 10. Counts are never summed across sources, so when more than one source holds data exactly one code is required"
     )]
@@ -198,11 +198,11 @@ pub struct MetricCitationLink {
     pub citing_title: Option<String>,
     pub citing_type: Option<String>,
     pub citing_publication_year: Option<i32>,
-    pub citing_publication_date: Option<NaiveDate>,
+    pub citing_publication_date: Option<crate::model::Date>,
     #[graphql(
         description = "The ordering date: the publication date, else 1 January of the year, else 0001-01-01"
     )]
-    pub citing_sort_date: NaiveDate,
+    pub citing_sort_date: crate::model::Date,
     pub citing_venue: Option<String>,
     pub citing_authors: Option<MetricCitationAuthors>,
     pub citing_url: Option<String>,
@@ -225,6 +225,57 @@ pub struct MetricCitations {
     pub summary: MetricCitationsSummary,
     #[graphql(description = "Active links, newest citing work first")]
     pub links: Vec<MetricCitationLink>,
+    pub page_info: MetricCitationsPageInfo,
+}
+
+#[derive(juniper::GraphQLInputObject, Debug, Clone, PartialEq, Eq)]
+#[graphql(description = "A bounded request for the cited works of selected publishers")]
+pub struct MetricCitedWorksInput {
+    #[graphql(
+        description = "The publishers to read, one to 25. Every one must exist and be entitled to the Metrics dashboard, else the whole request is refused"
+    )]
+    pub publisher_ids: Vec<Uuid>,
+    #[graphql(
+        description = "Limit the read to these works, at most 100. Each must belong to a selected publisher; an unknown work and another publisher's work are refused alike"
+    )]
+    pub work_ids: Option<Vec<Uuid>>,
+    #[graphql(
+        description = "Only count citing works dated on or after this day. A citing work known only by its year is dated 1 January of that year"
+    )]
+    pub citing_from: Option<crate::model::Date>,
+    #[graphql(
+        description = "Only count citing works dated on or before this day. A citing work known only by its year is dated 1 January of that year"
+    )]
+    pub citing_to: Option<crate::model::Date>,
+    #[graphql(
+        description = "Limit the read to these source codes, at most 10. Counts are never summed across sources, so when more than one source holds data exactly one code is required"
+    )]
+    pub source_codes: Option<Vec<String>>,
+    #[graphql(description = "Page size, 1 to 100. Defaults to 50")]
+    pub first: Option<i32>,
+    #[graphql(
+        description = "The `endCursor` of the previous page. Valid only with the same publishers and filters"
+    )]
+    pub after: Option<String>,
+}
+
+#[derive(juniper::GraphQLObject, Debug, Clone, PartialEq, Eq)]
+#[graphql(description = "A cited work and how many active citation links point at it")]
+pub struct MetricCitedWorkCount {
+    pub work: MetricCitedWork,
+    #[graphql(
+        description = "Active links to this work within the request's date range and source. The same links `metricCitations` lists for this work and range"
+    )]
+    pub citation_count: i32,
+}
+
+#[derive(juniper::GraphQLObject, Debug, Clone, PartialEq, Eq)]
+#[graphql(description = "One page of cited works, read in one snapshot")]
+pub struct MetricCitedWorks {
+    #[graphql(
+        description = "Works with at least one active link in scope, most cited first, then by work ID"
+    )]
+    pub works: Vec<MetricCitedWorkCount>,
     pub page_info: MetricCitationsPageInfo,
 }
 
@@ -270,7 +321,30 @@ pub(crate) fn metric_citations(
 }
 
 fn validate(input: &MetricCitationsInput) -> Result<Validated, MetricReadError> {
-    let publishers = &input.publisher_ids;
+    let mut request = validate_filters(
+        &input.publisher_ids,
+        input.work_ids.clone(),
+        input.citing_from,
+        input.citing_to,
+        input.source_codes.clone(),
+        input.first,
+    )?;
+    if let Some(after) = &input.after {
+        request.cursor = Some(decode_cursor(after, &filter_hash(&request))?);
+    }
+    Ok(request)
+}
+
+/// The request's shape and bounds, shared by both reads. The cursor is left
+/// for the caller, which knows its own keyset.
+fn validate_filters(
+    publishers: &[Uuid],
+    works: Option<Vec<Uuid>>,
+    citing_from: Option<crate::model::Date>,
+    citing_to: Option<crate::model::Date>,
+    sources: Option<Vec<String>>,
+    first: Option<i32>,
+) -> Result<Validated, MetricReadError> {
     if publishers.is_empty() {
         return Err(MetricReadError::QueryInvalid(PUBLISHER_CARDINALITY));
     }
@@ -280,14 +354,14 @@ fn validate(input: &MetricCitationsInput) -> Result<Validated, MetricReadError> 
     if publishers.len() > METRIC_CITATIONS_MAX_PUBLISHERS {
         return Err(MetricReadError::QueryLimitExceeded(PUBLISHER_CARDINALITY));
     }
-    let works = input.work_ids.clone().unwrap_or_default();
+    let works = works.unwrap_or_default();
     if works.len() > METRIC_CITATIONS_MAX_WORKS {
         return Err(MetricReadError::QueryLimitExceeded(TOO_MANY_WORKS));
     }
     if works.iter().collect::<BTreeSet<_>>().len() != works.len() {
         return Err(MetricReadError::QueryInvalid(DUPLICATE_WORK));
     }
-    let sources = input.source_codes.clone().unwrap_or_default();
+    let sources = sources.unwrap_or_default();
     if sources.len() > METRIC_CITATIONS_MAX_SOURCES {
         return Err(MetricReadError::QueryLimitExceeded(TOO_MANY_SOURCES));
     }
@@ -298,12 +372,12 @@ fn validate(input: &MetricCitationsInput) -> Result<Validated, MetricReadError> 
     {
         return Err(MetricReadError::QueryInvalid(BAD_SOURCE_CODE));
     }
-    if let (Some(from), Some(to)) = (input.citing_from, input.citing_to) {
+    if let (Some(from), Some(to)) = (citing_from, citing_to) {
         if from > to {
             return Err(MetricReadError::QueryInvalid(DATE_ORDER));
         }
     }
-    let first = input.first.unwrap_or(METRIC_CITATIONS_DEFAULT_PAGE);
+    let first = first.unwrap_or(METRIC_CITATIONS_DEFAULT_PAGE);
     if first < 1 {
         return Err(MetricReadError::QueryInvalid(BAD_PAGE_SIZE));
     }
@@ -311,10 +385,10 @@ fn validate(input: &MetricCitationsInput) -> Result<Validated, MetricReadError> 
         return Err(MetricReadError::QueryLimitExceeded(BAD_PAGE_SIZE));
     }
     let mut request = Validated {
-        publishers: publishers.clone(),
+        publishers: publishers.to_vec(),
         works,
-        from: input.citing_from,
-        to: input.citing_to,
+        from: citing_from.map(Into::into),
+        to: citing_to.map(Into::into),
         sources,
         first,
         cursor: None,
@@ -322,16 +396,17 @@ fn validate(input: &MetricCitationsInput) -> Result<Validated, MetricReadError> 
     request.publishers.sort();
     request.works.sort();
     request.sources.sort();
-    if let Some(after) = &input.after {
-        request.cursor = Some(decode_cursor(after, &filter_hash(&request))?);
-    }
     Ok(request)
 }
 
 /// A hash of everything a cursor must not outlive: the selected publishers,
 /// works, sources and date range, in canonical order.
 fn filter_hash(request: &Validated) -> String {
-    let mut text = String::from("metric-citations-cursor-v1");
+    filter_hash_tagged(request, "metric-citations-cursor-v1")
+}
+
+fn filter_hash_tagged(request: &Validated, tag: &str) -> String {
+    let mut text = String::from(tag);
     let join = |ids: &[Uuid]| {
         ids.iter()
             .map(Uuid::to_string)
@@ -557,16 +632,13 @@ fn page_sql() -> String {
     )
 }
 
-fn evaluate(
+/// Check the request's publishers, works and sources, and name the one
+/// citing source in scope (none when no source holds data yet).
+fn scope(
     connection: &mut diesel::PgConnection,
     request: &Validated,
     deadline: &ReadDeadline,
-) -> Result<MetricCitations, MetricReadError> {
-    deadline.check()?;
-    sql_query(CUSTOM_PLANS_SQL).execute(connection)?;
-    deadline.check()?;
-    sql_query(STATEMENT_TIMEOUT_SQL).execute(connection)?;
-
+) -> Result<Vec<Uuid>, MetricReadError> {
     // 1. Publishers and entitlement, on every page.
     deadline.check()?;
     let rows: Vec<PublisherRow> = sql_query(PUBLISHERS_SQL)
@@ -603,11 +675,24 @@ fn evaluate(
     }
 
     // 3. Sources.
+    resolve_citing_sources(connection, &request.sources, deadline)
+}
+
+/// The sources the read is limited to: the listed codes (all must exist), or
+/// every source when none is listed, narrowed to the sources that hold data.
+/// More than one citing source in scope is refused, because counts are never
+/// summed across sources. Shared by `metricCitations` and the public widget
+/// read.
+fn resolve_citing_sources(
+    connection: &mut diesel::PgConnection,
+    wanted: &[String],
+    deadline: &ReadDeadline,
+) -> Result<Vec<Uuid>, MetricReadError> {
     deadline.check()?;
     let sources: Vec<SourceRow> = sql_query(SOURCES_SQL)
-        .bind::<Array<Text>, _>(&request.sources)
+        .bind::<Array<Text>, _>(wanted)
         .load(connection)?;
-    if !request.sources.is_empty() && sources.len() != request.sources.len() {
+    if !wanted.is_empty() && sources.len() != wanted.len() {
         return Err(MetricReadError::QueryInvalid(UNKNOWN_SOURCE));
     }
     let citing_sources: Vec<Uuid> = sources
@@ -618,6 +703,20 @@ fn evaluate(
     if citing_sources.len() > 1 {
         return Err(MetricReadError::QueryInvalid(ONE_SOURCE));
     }
+    Ok(citing_sources)
+}
+
+fn evaluate(
+    connection: &mut diesel::PgConnection,
+    request: &Validated,
+    deadline: &ReadDeadline,
+) -> Result<MetricCitations, MetricReadError> {
+    deadline.check()?;
+    sql_query(CUSTOM_PLANS_SQL).execute(connection)?;
+    deadline.check()?;
+    sql_query(STATEMENT_TIMEOUT_SQL).execute(connection)?;
+
+    let citing_sources = scope(connection, request, deadline)?;
 
     // 4. Summary, histogram and one page, in this one snapshot.
     deadline.check()?;
@@ -691,6 +790,313 @@ fn evaluate(
     })
 }
 
+/// The keyset position of the cited-works list, bound to the request it came
+/// from: the work's citation count and ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorksCursor {
+    count: i64,
+    work_id: Uuid,
+}
+
+const WORKS_CURSOR_TAG: &str = "metric-cited-works-cursor-v1";
+
+fn encode_works_cursor(hash: &str, cursor: &WorksCursor) -> String {
+    let body = serde_json::json!({
+        "h": hash,
+        "n": cursor.count,
+        "w": cursor.work_id.to_string(),
+    });
+    hex::encode(body.to_string())
+}
+
+fn decode_works_cursor(after: &str, expected_hash: &str) -> Result<WorksCursor, MetricReadError> {
+    let invalid = || MetricReadError::QueryInvalid(BAD_CURSOR);
+    if after.is_empty() || after.len() > MAX_CURSOR_CHARS {
+        return Err(invalid());
+    }
+    let bytes = hex::decode(after).map_err(|_| invalid())?;
+    let body: JsonValue = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if body.get("h").and_then(JsonValue::as_str) != Some(expected_hash) {
+        return Err(invalid());
+    }
+    let count = body
+        .get("n")
+        .and_then(JsonValue::as_i64)
+        .filter(|n| *n >= 0)
+        .ok_or_else(invalid)?;
+    let work_id = body
+        .get("w")
+        .and_then(JsonValue::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(invalid)?;
+    Ok(WorksCursor { count, work_id })
+}
+
+fn validate_works(
+    input: &MetricCitedWorksInput,
+) -> Result<(Validated, Option<WorksCursor>), MetricReadError> {
+    let request = validate_filters(
+        &input.publisher_ids,
+        input.work_ids.clone(),
+        input.citing_from,
+        input.citing_to,
+        input.source_codes.clone(),
+        input.first,
+    )?;
+    let cursor = match &input.after {
+        Some(after) => Some(decode_works_cursor(
+            after,
+            &filter_hash_tagged(&request, WORKS_CURSOR_TAG),
+        )?),
+        None => None,
+    };
+    Ok((request, cursor))
+}
+
+#[derive(diesel::QueryableByName)]
+struct CitedWorkRow {
+    #[diesel(sql_type = SqlUuid)]
+    work_id: Uuid,
+    #[diesel(sql_type = Nullable<Text>)]
+    full_title: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    work_doi: Option<String>,
+    #[diesel(sql_type = crate::schema::sql_types::WorkType)]
+    work_type: WorkType,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    n: i64,
+}
+
+/// `$1` publishers, `$2` works, `$3` from, `$4` to, `$5` source ids,
+/// `$6` cursor count, `$7` cursor work, `$8` limit.
+fn cited_works_sql() -> String {
+    format!(
+        "WITH sw AS ({SCOPE_WORKS}), \
+              cnt AS ( \
+                SELECT l.cited_work_id, count(*) AS n \
+                  FROM public.metric_citation_link l \
+                  JOIN sw ON sw.work_id = l.cited_work_id \
+                 WHERE l.source_id = ANY($5) AND l.status = 'ACTIVE' \
+                   AND ($3::date IS NULL OR l.citing_sort_date >= $3) \
+                   AND ($4::date IS NULL OR l.citing_sort_date <= $4) \
+                 GROUP BY l.cited_work_id) \
+         SELECT w.work_id, t.full_title, w.doi AS work_doi, w.work_type, cnt.n \
+           FROM cnt \
+           JOIN public.work w ON w.work_id = cnt.cited_work_id \
+           LEFT JOIN public.title t ON t.work_id = w.work_id AND t.canonical \
+          WHERE ($6::bigint IS NULL OR (cnt.n, w.work_id) < ($6::bigint, $7::uuid)) \
+          ORDER BY cnt.n DESC, w.work_id DESC \
+          LIMIT $8"
+    )
+}
+
+/// Answer one `metricCitedWorks` request, under the same gates as
+/// [`metric_citations`].
+///
+/// The caller has already passed `METRICS_READ_SERVICE`.
+pub(crate) fn metric_cited_works(
+    db: &PgPool,
+    serving: MetricCitationsServing,
+    input: &MetricCitedWorksInput,
+) -> Result<MetricCitedWorks, MetricReadError> {
+    if serving == MetricCitationsServing::Off {
+        return Err(MetricReadError::CitationsNotServed);
+    }
+    let (request, cursor) = validate_works(input)?;
+    let _permit = METRIC_DASHBOARD_READS.acquire(METRIC_DASHBOARD_SLOT_WAIT)?;
+    let deadline = ReadDeadline::new(Instant::now() + METRIC_DASHBOARD_READ_DEADLINE);
+    let mut connection = checkout(db, &deadline)?;
+    deadline.check()?;
+    connection
+        .build_transaction()
+        .read_only()
+        .repeatable_read()
+        .run(|connection| evaluate_works(connection, &request, cursor.as_ref(), &deadline))
+}
+
+fn evaluate_works(
+    connection: &mut diesel::PgConnection,
+    request: &Validated,
+    cursor: Option<&WorksCursor>,
+    deadline: &ReadDeadline,
+) -> Result<MetricCitedWorks, MetricReadError> {
+    deadline.check()?;
+    sql_query(CUSTOM_PLANS_SQL).execute(connection)?;
+    deadline.check()?;
+    sql_query(STATEMENT_TIMEOUT_SQL).execute(connection)?;
+
+    let citing_sources = scope(connection, request, deadline)?;
+
+    deadline.check()?;
+    let mut rows: Vec<CitedWorkRow> = sql_query(cited_works_sql())
+        .bind::<Array<SqlUuid>, _>(&request.publishers)
+        .bind::<Array<SqlUuid>, _>(&request.works)
+        .bind::<Nullable<Date>, _>(request.from)
+        .bind::<Nullable<Date>, _>(request.to)
+        .bind::<Array<SqlUuid>, _>(&citing_sources)
+        .bind::<Nullable<diesel::sql_types::BigInt>, _>(cursor.map(|c| c.count))
+        .bind::<Nullable<SqlUuid>, _>(cursor.map(|c| c.work_id))
+        .bind::<Integer, _>(request.first + 1)
+        .load(connection)?;
+
+    let has_next_page = rows.len() > request.first as usize;
+    rows.truncate(request.first as usize);
+    let end_cursor = if has_next_page {
+        rows.last().map(|row| {
+            encode_works_cursor(
+                &filter_hash_tagged(request, WORKS_CURSOR_TAG),
+                &WorksCursor {
+                    count: row.n,
+                    work_id: row.work_id,
+                },
+            )
+        })
+    } else {
+        None
+    };
+
+    Ok(MetricCitedWorks {
+        works: rows
+            .into_iter()
+            .map(|row| MetricCitedWorkCount {
+                work: MetricCitedWork {
+                    work_id: row.work_id,
+                    full_title: row.full_title,
+                    doi: row.work_doi,
+                    work_type: row.work_type,
+                },
+                citation_count: i32::try_from(row.n).unwrap_or(i32::MAX),
+            })
+            .collect(),
+        page_info: MetricCitationsPageInfo {
+            has_next_page,
+            end_cursor,
+        },
+    })
+}
+
+/// The cursor tag of the public widget read: a cursor of `metricCitations`
+/// never fits it, and the other way round.
+const WIDGET_CURSOR_TAG: &str = "metric-widget-citations-cursor-v1";
+
+/// What the public widget read gets back (`WIDGET-CITATIONS-01`).
+pub(crate) struct WidgetCitationsRead {
+    /// The aggregates; only on a first page (no cursor), `None` on later ones.
+    pub(crate) summary: Option<WidgetCitationsSummary>,
+    pub(crate) links: Vec<MetricCitationLink>,
+    pub(crate) page_info: MetricCitationsPageInfo,
+}
+
+pub(crate) struct WidgetCitationsSummary {
+    pub(crate) link_count: i32,
+    pub(crate) last_refreshed_at: Option<Timestamp>,
+    pub(crate) by_citing_year: Vec<MetricCitationYearCount>,
+}
+
+/// One page of the links of `works`, all owned by `publisher`, for the public
+/// widget read. The caller has resolved the work, checked the capability and
+/// the scope, and run the prelude inside a read-only transaction. `works` is
+/// never empty (an empty list would mean every work of the publisher). The
+/// source rule is the one of `metricCitations`: counts are never summed across
+/// sources. A first page (`after` is `None`) carries the aggregates; later
+/// pages run the list statement alone.
+pub(crate) fn read_widget_page(
+    connection: &mut diesel::PgConnection,
+    publisher: Uuid,
+    works: &[Uuid],
+    first: i32,
+    after: Option<&str>,
+    deadline: &ReadDeadline,
+) -> Result<WidgetCitationsRead, MetricReadError> {
+    if works.is_empty() {
+        return Err(MetricReadError::Unavailable);
+    }
+    let mut request = Validated {
+        publishers: vec![publisher],
+        works: works.to_vec(),
+        from: None,
+        to: None,
+        sources: Vec::new(),
+        first,
+        cursor: None,
+    };
+    request.works.sort();
+    request.works.dedup();
+    let hash = filter_hash_tagged(&request, WIDGET_CURSOR_TAG);
+    if let Some(after) = after {
+        request.cursor = Some(decode_cursor(after, &hash)?);
+    }
+    let citing_sources = resolve_citing_sources(connection, &request.sources, deadline)?;
+
+    let count = |value: i64| i32::try_from(value).unwrap_or(i32::MAX);
+    let summary = if request.cursor.is_none() {
+        deadline.check()?;
+        let summary: SummaryRow = sql_query(summary_sql())
+            .bind::<Array<SqlUuid>, _>(&request.publishers)
+            .bind::<Array<SqlUuid>, _>(&request.works)
+            .bind::<Nullable<Date>, _>(request.from)
+            .bind::<Nullable<Date>, _>(request.to)
+            .bind::<Array<SqlUuid>, _>(&citing_sources)
+            .get_result(connection)?;
+        deadline.check()?;
+        let years: Vec<YearRow> = sql_query(years_sql())
+            .bind::<Array<SqlUuid>, _>(&request.publishers)
+            .bind::<Array<SqlUuid>, _>(&request.works)
+            .bind::<Nullable<Date>, _>(request.from)
+            .bind::<Nullable<Date>, _>(request.to)
+            .bind::<Array<SqlUuid>, _>(&citing_sources)
+            .load(connection)?;
+        Some(WidgetCitationsSummary {
+            link_count: count(summary.link_count),
+            last_refreshed_at: summary.last_refreshed,
+            by_citing_year: years
+                .into_iter()
+                .map(|row| MetricCitationYearCount {
+                    year: row.year,
+                    count: count(row.n),
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
+
+    deadline.check()?;
+    let mut page: Vec<LinkRow> = sql_query(page_sql())
+        .bind::<Array<SqlUuid>, _>(&request.publishers)
+        .bind::<Array<SqlUuid>, _>(&request.works)
+        .bind::<Nullable<Date>, _>(request.from)
+        .bind::<Nullable<Date>, _>(request.to)
+        .bind::<Array<SqlUuid>, _>(&citing_sources)
+        .bind::<Nullable<Date>, _>(request.cursor.as_ref().map(|c| c.sort_date))
+        .bind::<Nullable<SqlUuid>, _>(request.cursor.as_ref().map(|c| c.link_id))
+        .bind::<Integer, _>(request.first + 1)
+        .load(connection)?;
+    let has_next_page = page.len() > request.first as usize;
+    page.truncate(request.first as usize);
+    let end_cursor = if has_next_page {
+        page.last().map(|row| {
+            encode_cursor(
+                &hash,
+                &Cursor {
+                    sort_date: row.citing_sort_date,
+                    link_id: row.link_id,
+                },
+            )
+        })
+    } else {
+        None
+    };
+    Ok(WidgetCitationsRead {
+        summary,
+        links: page.into_iter().map(link_from_row).collect(),
+        page_info: MetricCitationsPageInfo {
+            has_next_page,
+            end_cursor,
+        },
+    })
+}
+
 fn link_from_row(row: LinkRow) -> MetricCitationLink {
     MetricCitationLink {
         link_id: row.link_id,
@@ -699,8 +1105,8 @@ fn link_from_row(row: LinkRow) -> MetricCitationLink {
         citing_title: row.citing_title,
         citing_type: row.citing_type,
         citing_publication_year: row.citing_publication_year.map(i32::from),
-        citing_publication_date: row.citing_publication_date,
-        citing_sort_date: row.citing_sort_date,
+        citing_publication_date: row.citing_publication_date.map(Into::into),
+        citing_sort_date: row.citing_sort_date.into(),
         citing_venue: row.citing_venue,
         citing_authors: row.citing_authors.as_ref().and_then(authors_from_json),
         citing_url: row.citing_url,
@@ -780,8 +1186,8 @@ mod unit_tests {
         first.first = Some(100);
         assert_eq!(invalid(&first), "OK");
         let mut dates = input();
-        dates.citing_from = NaiveDate::from_ymd_opt(2024, 2, 1);
-        dates.citing_to = NaiveDate::from_ymd_opt(2024, 1, 1);
+        dates.citing_from = NaiveDate::from_ymd_opt(2024, 2, 1).map(Into::into);
+        dates.citing_to = NaiveDate::from_ymd_opt(2024, 1, 1).map(Into::into);
         assert_eq!(invalid(&dates), "METRIC_QUERY_INVALID");
         let mut sources = input();
         sources.source_codes = Some(vec![" ".to_owned()]);
@@ -819,7 +1225,7 @@ mod unit_tests {
             filter_hash(&validate(&first).unwrap()),
             filter_hash(&validate(&second).unwrap())
         );
-        second.citing_from = NaiveDate::from_ymd_opt(2020, 1, 1);
+        second.citing_from = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
         assert_ne!(
             filter_hash(&validate(&first).unwrap()),
             filter_hash(&validate(&second).unwrap())

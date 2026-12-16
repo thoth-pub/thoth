@@ -33,10 +33,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+use crate::model::Uuid;
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use thoth_errors::{ThothError, ThothResult};
 

@@ -22,10 +22,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::model::Uuid;
 use diesel::connection::SimpleConnection;
 use diesel::{Connection, PgConnection};
 use serde_json::{json, Value as JsonValue};
-use uuid::Uuid;
 use zitadel::actix::introspection::IntrospectedUser;
 
 use super::sdl_support::sdl_block;
@@ -670,8 +670,8 @@ async fn every_bounded_failure_carries_its_frozen_classification() {
             "METRIC_QUERY_LIMIT_EXCEEDED",
         ),
         (
-            "11 measures",
-            with(json!({ "measures": (0..11).map(|_| Uuid::new_v4()).collect::<Vec<_>>() })),
+            "21 measures",
+            with(json!({ "measures": (0..21).map(|_| Uuid::new_v4()).collect::<Vec<_>>() })),
             "METRIC_QUERY_LIMIT_EXCEEDED",
         ),
         (
@@ -1149,8 +1149,8 @@ fn the_sdl_declares_exactly_the_approved_read_contract() {
         })
         .count();
     assert_eq!(
-        read_fields, 4,
-        "exactly the three MOM-1 read operations and the public metricWidget read"
+        read_fields, 5,
+        "exactly the three MOM-1 read operations and the two public widget reads"
     );
 
     for (declaration, expected) in [
@@ -1471,6 +1471,7 @@ fn every_read_resolver_authorizes_through_the_read_service_guard_first() {
         "list_metric_platforms(&context.db)",
         "read_metric_data_version(&context.db)",
         "read_citations(&context.db, context.metric_citations_serving, &input)",
+        "read_cited_works(&context.db, context.metric_citations_serving, &input)",
     ] {
         let expected = format!(
             "context .require_metrics_read_service() .map_err(MetricReadError::from) .and_then(|_| {read})"
@@ -1490,7 +1491,7 @@ fn every_read_resolver_authorizes_through_the_read_service_guard_first() {
         query_source
             .matches("require_metrics_read_service()")
             .count(),
-        5
+        6
     );
 }
 

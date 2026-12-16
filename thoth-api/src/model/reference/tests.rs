@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::Crud;
-use uuid::Uuid;
+use crate::model::Uuid;
 
 fn make_reference(
     pool: &crate::db::PgPool,
@@ -144,8 +144,8 @@ mod policy {
             standards_body_name: reference.standards_body_name.clone(),
             standards_body_acronym: reference.standards_body_acronym.clone(),
             url: reference.url.clone(),
-            publication_date: reference.publication_date,
-            retrieval_date: reference.retrieval_date,
+            publication_date: reference.publication_date.map(Into::into),
+            retrieval_date: reference.retrieval_date.map(Into::into),
         };
 
         assert!(ReferencePolicy::can_create(&ctx, &new_reference, ()).is_ok());
@@ -189,8 +189,8 @@ mod policy {
             standards_body_name: reference.standards_body_name.clone(),
             standards_body_acronym: reference.standards_body_acronym.clone(),
             url: reference.url.clone(),
-            publication_date: reference.publication_date,
-            retrieval_date: reference.retrieval_date,
+            publication_date: reference.publication_date.map(Into::into),
+            retrieval_date: reference.retrieval_date.map(Into::into),
         };
 
         let user = test_user_with_role("reference-user", Role::PublisherUser, "org-other");
@@ -300,8 +300,8 @@ mod crud {
             standards_body_name: reference.standards_body_name.clone(),
             standards_body_acronym: reference.standards_body_acronym.clone(),
             url: reference.url.clone(),
-            publication_date: reference.publication_date,
-            retrieval_date: reference.retrieval_date,
+            publication_date: reference.publication_date.map(Into::into),
+            retrieval_date: reference.retrieval_date.map(Into::into),
         };
 
         let ctx = test_context(pool.clone(), "test-user");
@@ -711,8 +711,8 @@ mod crud {
             standards_body_name: Some("Standards Org".to_string()),
             standards_body_acronym: Some("SO".to_string()),
             url: Some("https://example.com/a".to_string()),
-            publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
-            retrieval_date: Some(NaiveDate::from_ymd_opt(2021, 1, 1).unwrap()),
+            publication_date: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap().into()),
+            retrieval_date: Some(NaiveDate::from_ymd_opt(2021, 1, 1).unwrap().into()),
         };
 
         let second_reference = NewReference {
@@ -736,8 +736,8 @@ mod crud {
             standards_body_name: Some("Standards Org B".to_string()),
             standards_body_acronym: Some("SOB".to_string()),
             url: Some("https://example.com/b".to_string()),
-            publication_date: Some(NaiveDate::from_ymd_opt(2019, 1, 1).unwrap()),
-            retrieval_date: Some(NaiveDate::from_ymd_opt(2022, 1, 1).unwrap()),
+            publication_date: Some(NaiveDate::from_ymd_opt(2019, 1, 1).unwrap().into()),
+            retrieval_date: Some(NaiveDate::from_ymd_opt(2022, 1, 1).unwrap().into()),
         };
 
         Reference::create(pool.as_ref(), &first_reference).expect("Failed to create reference");
