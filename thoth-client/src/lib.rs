@@ -56,7 +56,9 @@ pub struct OaiWorkScope {
 
 /// The position of one work in the OAI-PMH lists, which are ordered by
 /// `updatedAtWithRelations` and then `workId`, both ascending.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Positions compare in that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OaiWorkCursor {
     pub updated_at_with_relations: Timestamp,
     pub work_id: Uuid,

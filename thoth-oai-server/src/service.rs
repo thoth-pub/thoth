@@ -125,31 +125,52 @@ struct PageRead {
 }
 
 impl PageRead {
-    /// `after` is the position a resumption token carried. Without one the
-    /// list starts at the window's `from`, or at the very beginning.
+    /// `after` is the position a resumption token carried. A list starts
+    /// there or at the window's `from`, whichever is later, so a token can
+    /// never move a read to before `from`; with neither, at the beginning.
     ///
-    /// A bound too far in the past or future to send is left out: nothing
-    /// lies beyond it.
-    fn new(window: Option<&DatestampWindow>, after: Option<OaiWorkCursor>) -> Self {
+    /// `None` means the request selects nothing and nothing is read: a
+    /// `from` in the future, or an `until` before the first possible update.
+    /// A bound that Thoth's API cannot carry is never dropped in a way that
+    /// widens the read.
+    fn new(
+        window: Option<&DatestampWindow>,
+        after: Option<OaiWorkCursor>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<Self> {
         let timestamp = |value: chrono::DateTime<chrono::Utc>| {
             Timestamp::parse_from_rfc3339(&value.to_rfc3339()).ok()
         };
-        let from = window
-            .and_then(|window| window.from)
-            .and_then(timestamp)
-            // Every work updated at `from` or later comes after this.
-            .map(|from| OaiWorkCursor {
+        let start = OaiWorkCursor::start();
+
+        let from = match window.and_then(|window| window.from) {
+            None => start,
+            // No work was updated in the future (a day allows for clocks).
+            Some(from) if from > now + chrono::Duration::days(1) => return None,
+            // Every work updated at `from` or later comes after this. A
+            // `from` the API cannot carry is here before every work.
+            Some(from) => timestamp(from).map_or(start, |from| OaiWorkCursor {
                 updated_at_with_relations: from,
                 work_id: Uuid::nil(),
-            });
-        let updated_before = window
-            .and_then(|window| window.until)
-            .and_then(|until| until.checked_add_signed(chrono::Duration::seconds(1)))
-            .and_then(timestamp);
-        Self {
-            after: after.or(from).unwrap_or_else(OaiWorkCursor::start),
+            }),
+        };
+        let updated_before = match window.and_then(|window| window.until) {
+            None => None,
+            Some(until) => match until
+                .checked_add_signed(chrono::Duration::seconds(1))
+                .and_then(timestamp)
+            {
+                Some(before) if before <= start.updated_at_with_relations => return None,
+                Some(before) => Some(before),
+                // Not sendable: before every work, or after all of them.
+                None if until < now => return None,
+                None => None,
+            },
+        };
+        Some(Self {
+            after: after.map_or(from, |after| after.max(from)),
             updated_before,
-        }
+        })
     }
 }
 
@@ -326,7 +347,9 @@ impl OaiService {
             return Ok(Vec::new());
         }
         let publishers = Some(publishers);
-        let read = PageRead::new(window, after);
+        let Some(read) = PageRead::new(window, after, chrono::Utc::now()) else {
+            return Ok(Vec::new());
+        };
         let parameters = Self::query_parameters();
         if metadata_prefix == MetadataPrefix::MarcXml {
             self.thoth_client
@@ -835,13 +858,14 @@ mod tests {
     }
 
     #[test]
-    fn a_page_starts_at_the_token_or_at_from_and_ends_a_second_after_until() {
+    fn a_page_starts_at_the_later_of_token_and_from_and_ends_a_second_after_until() {
         let at = |value: &str| {
             chrono::DateTime::parse_from_rfc3339(value)
                 .unwrap()
                 .to_utc()
         };
         let stamp = |value| Timestamp::parse_from_rfc3339(value).unwrap();
+        let now = at("2026-12-17T00:00:00Z");
         let window = DatestampWindow {
             from: Some(at("2024-01-10T00:00:00Z")),
             until: Some(at("2024-01-20T23:59:59Z")),
@@ -854,57 +878,101 @@ mod tests {
             updated_at_with_relations: stamp("2024-01-15T08:00:00.123456Z"),
             work_id: Uuid::from_u128(7),
         };
+        let before = Some(stamp("2024-01-21T00:00:00Z"));
 
         assert_eq!(
-            PageRead::new(None, None),
-            PageRead {
+            PageRead::new(None, None, now),
+            Some(PageRead {
                 after: OaiWorkCursor::start(),
                 updated_before: None
-            }
+            })
         );
         assert_eq!(
-            PageRead::new(Some(&window), None),
-            PageRead {
+            PageRead::new(Some(&window), None, now),
+            Some(PageRead {
                 after: from,
-                updated_before: Some(stamp("2024-01-21T00:00:00Z"))
-            }
+                updated_before: before
+            })
         );
-        // A token's position wins over `from`; `until` still applies.
+        // A token's position continues the list; `until` still applies.
         assert_eq!(
-            PageRead::new(Some(&window), Some(token)),
-            PageRead {
+            PageRead::new(Some(&window), Some(token), now),
+            Some(PageRead {
                 after: token,
-                updated_before: Some(stamp("2024-01-21T00:00:00Z"))
-            }
+                updated_before: before
+            })
         );
+        // A forged token cannot move the read to before `from`.
+        for forged in [
+            OaiWorkCursor::start(),
+            OaiWorkCursor {
+                updated_at_with_relations: stamp("2024-01-09T23:59:59.999999Z"),
+                work_id: Uuid::max(),
+            },
+        ] {
+            assert_eq!(
+                PageRead::new(Some(&window), Some(forged), now),
+                Some(PageRead {
+                    after: from,
+                    updated_before: before
+                })
+            );
+        }
         assert_eq!(
             PageRead::new(
                 Some(&DatestampWindow {
                     from: None,
                     until: window.until
                 }),
-                None
-            )
-            .after,
-            OaiWorkCursor::start()
+                None,
+                now
+            ),
+            Some(PageRead {
+                after: OaiWorkCursor::start(),
+                updated_before: before
+            })
         );
     }
 
     #[test]
-    fn a_bound_out_of_range_is_left_out_instead_of_failing() {
-        let read = PageRead::new(
-            Some(&DatestampWindow {
-                from: Some(chrono::DateTime::<chrono::Utc>::MIN_UTC),
-                until: Some(chrono::DateTime::<chrono::Utc>::MAX_UTC),
-            }),
-            None,
-        );
+    fn a_bound_the_api_cannot_carry_never_widens_the_read() {
+        let at = |value: &str| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .to_utc()
+        };
+        let now = at("2026-12-17T00:00:00Z");
+        let window = |from, until| DatestampWindow { from, until };
+        let far_future = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+        let far_past = chrono::DateTime::<chrono::Utc>::MIN_UTC;
+        let year_10000 = chrono::NaiveDate::from_ymd_opt(10000, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+
+        // A `from` in the future selects nothing: nothing is read.
+        for from in [year_10000, far_future, at("2026-12-19T00:00:00Z")] {
+            assert_eq!(
+                PageRead::new(Some(&window(Some(from), None)), None, now),
+                None
+            );
+        }
+        // An `until` before any work selects nothing either.
+        for until in [far_past, at("1969-12-31T23:59:58Z")] {
+            assert_eq!(
+                PageRead::new(Some(&window(None, Some(until))), None, now),
+                None
+            );
+        }
+        // Bounds beyond every work in the harmless direction select
+        // everything, which is what the request asked for.
         assert_eq!(
-            read,
-            PageRead {
+            PageRead::new(Some(&window(Some(far_past), Some(far_future))), None, now),
+            Some(PageRead {
                 after: OaiWorkCursor::start(),
                 updated_before: None
-            }
+            })
         );
     }
 
