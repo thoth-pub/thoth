@@ -42,6 +42,193 @@ pub fn port(default_value: &'static str, env_value: &'static str) -> Arg {
         .num_args(1)
 }
 
+/// Guard mode for the central GraphQL mutation request guard
+/// (`ADR-0006` section 4.12.6).
+///
+/// Exactly three values are exposed, and the default is `OFF`:
+///
+/// ```text
+/// OFF      evaluate nothing, reject nothing, emit nothing; loader store unavailable
+/// OBSERVE  evaluate as ENFORCE would but never reject;     loader store unavailable
+/// ENFORCE  reject a baseline-valid mutation whose executable top-level
+///          response key occurs more than once;             loader store may be used
+/// ```
+///
+/// Loader store availability is **derived** from this single value, so there is
+/// deliberately no separate store-enable argument: `OFF + store enabled` and
+/// `OBSERVE + store enabled` are unrepresentable.
+///
+/// Changing this away from `OFF` in production is a separately authorized
+/// activation, not a deployment detail.
+pub fn mutation_guard_mode() -> Arg {
+    Arg::new("mutation-guard-mode")
+        .long("mutation-guard-mode")
+        .value_name("THOTH_GRAPHQL_MUTATION_GUARD_MODE")
+        .env("THOTH_GRAPHQL_MUTATION_GUARD_MODE")
+        .default_value("OFF")
+        .value_parser(["OFF", "OBSERVE", "ENFORCE"])
+        .help("GraphQL mutation request guard mode: OFF, OBSERVE or ENFORCE")
+        .num_args(1)
+}
+
+/// Whether the public `metricWidget` read is served (`MET-WP4-WIDGET-01`).
+///
+/// ```text
+/// OFF  every metricWidget selection is refused with METRIC_WIDGET_UNAVAILABLE
+///      before any slot, connection or statement (the default)
+/// ON   the public, read-only widget read is served to anonymous callers for
+///      works whose publisher's package grants METRICS_WIDGET
+/// ```
+///
+/// The value is read once at process start; there is no reload path. Turning
+/// it on in a deployed environment is a separately authorized activation, not
+/// a deployment detail.
+pub fn metric_widget() -> Arg {
+    Arg::new("metric-widget")
+        .long("metric-widget")
+        .value_name("THOTH_METRIC_WIDGET")
+        .env("THOTH_METRIC_WIDGET")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Public metricWidget read: OFF or ON")
+        .num_args(1)
+}
+
+/// Whether `metricDashboard` and `metricWidget` serve `MONTH` records
+/// (`MET-WP4-MONTH-01`).
+///
+/// ```text
+/// OFF  a request that a MONTH record overlaps is refused as today, and every
+///      other response is unchanged apart from asOf (the default)
+/// ON   MONTH records are served from the native-month projection, and an
+///      all-time read judges each platform and measure from its own start
+/// ```
+///
+/// The value is read once at process start; there is no reload path. The
+/// projection is maintained whatever the value. Turning it on in a deployed
+/// environment is a separately authorized activation, not a deployment
+/// detail.
+pub fn metric_month_serving() -> Arg {
+    Arg::new("metric-month-serving")
+        .long("metric-month-serving")
+        .value_name("THOTH_METRIC_MONTH_SERVING")
+        .env("THOTH_METRIC_MONTH_SERVING")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Monthly Metrics serving in metricDashboard and metricWidget: OFF or ON")
+        .num_args(1)
+}
+
+/// The citations serving switch (`CITATIONS-01`, thoth#1074), read once at
+/// process start.
+///
+/// ```text
+/// OFF  metricCitations is refused as METRIC_CITATIONS_NOT_SERVED (the default)
+/// ON   metricCitations serves the stored citation links
+/// ```
+///
+/// The tables and the write path are maintained whatever the value.
+pub fn metric_citations_serving() -> Arg {
+    Arg::new("metric-citations-serving")
+        .long("metric-citations-serving")
+        .value_name("THOTH_METRIC_CITATIONS_SERVING")
+        .env("THOTH_METRIC_CITATIONS_SERVING")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Citation link serving in metricCitations: OFF or ON")
+        .num_args(1)
+}
+
+/// The public widget citations switch (ADR-0021, `WIDGET-CITATIONS-01`), read
+/// once at process start.
+///
+/// ```text
+/// OFF  metricWidgetCitations is refused as METRIC_WIDGET_UNAVAILABLE (the default)
+/// ON   metricWidgetCitations serves, while THOTH_METRIC_WIDGET is also ON
+/// ```
+pub fn metric_widget_citations() -> Arg {
+    Arg::new("metric-widget-citations")
+        .long("metric-widget-citations")
+        .value_name("THOTH_METRIC_WIDGET_CITATIONS")
+        .env("THOTH_METRIC_WIDGET_CITATIONS")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Public widget citations read (metricWidgetCitations): OFF or ON")
+        .num_args(1)
+}
+
+/// The identity administration mode (ADR-0018 section 4.9, `IDENTITY-02`),
+/// read once at process start.
+///
+/// ```text
+/// OFF   no identity operation is served and no ZITADEL call is made (default)
+/// READ  superuser directory reads are served from ZITADEL
+/// ```
+///
+/// `WRITE` is not available in this release and is refused at startup. A
+/// deployment without a project ID and a service key behaves as `OFF`.
+pub fn identity_mode() -> Arg {
+    Arg::new("identity-mode")
+        .long("identity-mode")
+        .value_name("THOTH_IDENTITY_MODE")
+        .env("THOTH_IDENTITY_MODE")
+        .default_value("OFF")
+        .help("Identity administration: OFF or READ")
+        .num_args(1)
+}
+
+/// The ZITADEL project the identity module manages (ADR-0018 section 4.2).
+pub fn identity_project_id() -> Arg {
+    Arg::new("identity-project-id")
+        .long("identity-project-id")
+        .value_name("THOTH_IDENTITY_PROJECT_ID")
+        .env("THOTH_IDENTITY_PROJECT_ID")
+        .help("ZITADEL project ID that identity administration manages")
+        .num_args(1)
+}
+
+/// The identity service account's key (ADR-0018 section 4.3): the base64
+/// encoding of its ZITADEL JSON key. Its value is hidden from `--help`.
+pub fn identity_service_key() -> Arg {
+    Arg::new("identity-service-key")
+        .long("identity-service-key")
+        .value_name("THOTH_IDENTITY_SERVICE_KEY")
+        .env("THOTH_IDENTITY_SERVICE_KEY")
+        .hide_env_values(true)
+        .help("Identity service account key (base64-encoded JSON key)")
+        .num_args(1)
+}
+
+/// The package rule (ADR-0018 section 4.7 item 3, section 4.9 item 4), read
+/// once at process start.
+///
+/// ```text
+/// OFF  a publisher-scoped role counts whenever ZITADEL grants it (default)
+/// ON   CDN_WRITE counts only while the publisher's package allows it
+/// ```
+pub fn identity_package_rule() -> Arg {
+    Arg::new("identity-package-rule")
+        .long("identity-package-rule")
+        .value_name("THOTH_IDENTITY_PACKAGE_RULE")
+        .env("THOTH_IDENTITY_PACKAGE_RULE")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Package rule for publisher roles: OFF or ON")
+        .num_args(1)
+}
+
+/// Size of the dedicated metric-ingestion database pool (`INGEST-POOL-01`).
+pub fn ingest_pool_size() -> Arg {
+    Arg::new("ingest-pool-size")
+        .long("ingest-pool-size")
+        .value_name("THOTH_INGEST_POOL_SIZE")
+        .env("THOTH_INGEST_POOL_SIZE")
+        .default_value("4")
+        .value_parser(clap::value_parser!(u32).range(2..=64))
+        .help("Maximum connections of the metric-ingestion pool, separate from the API's ordinary pool")
+        .num_args(1)
+}
+
 pub fn key() -> Arg {
     Arg::new("key")
         .short('k')
@@ -161,5 +348,89 @@ pub fn aws_region() -> Arg {
         .value_name("AWS_REGION")
         .env("AWS_REGION")
         .help("AWS region for S3/CloudFront")
+        .num_args(1)
+}
+
+// The `thoth start worker` and `thoth worker health` arguments
+// (THOTH-ASYNC-01-WORKER-01, section 4). Each is a plain string; the worker
+// validates every value itself and reports every problem at once.
+
+pub fn worker_name() -> Arg {
+    Arg::new("worker-name")
+        .long("worker-name")
+        .value_name("ASYNC_WORKER_NAME")
+        .env("ASYNC_WORKER_NAME")
+        .default_value(thoth::api::async_worker::config::DEFAULT_WORKER_NAME)
+        .help("Executor name recorded on claimed jobs; tasks of one service share it")
+        .num_args(1)
+}
+
+pub fn worker_kinds() -> Arg {
+    Arg::new("kinds")
+        .long("kinds")
+        .value_name("ASYNC_WORKER_KINDS")
+        .env("ASYNC_WORKER_KINDS")
+        .default_value("")
+        .help("Comma-separated job kinds this worker may claim; empty means idle")
+        .num_args(1)
+}
+
+pub fn worker_capabilities() -> Arg {
+    Arg::new("capabilities")
+        .long("capabilities")
+        .value_name("ASYNC_WORKER_CAPABILITIES")
+        .env("ASYNC_WORKER_CAPABILITIES")
+        .default_value("")
+        .help("Comma-separated runtime capabilities this deployment provides")
+        .num_args(1)
+}
+
+pub fn worker_slots() -> Arg {
+    Arg::new("slots")
+        .long("slots")
+        .value_name("ASYNC_WORKER_SLOTS")
+        .env("ASYNC_WORKER_SLOTS")
+        .default_value(thoth::api::async_worker::config::DEFAULT_SLOTS)
+        .help("Handler calls in flight at once (1 to 16)")
+        .num_args(1)
+}
+
+pub fn worker_poll_seconds() -> Arg {
+    Arg::new("poll-seconds")
+        .long("poll-seconds")
+        .value_name("ASYNC_WORKER_POLL_SECONDS")
+        .env("ASYNC_WORKER_POLL_SECONDS")
+        .default_value(thoth::api::async_worker::config::DEFAULT_POLL_SECONDS)
+        .help("Idle poll interval in seconds (1 to 60)")
+        .num_args(1)
+}
+
+pub fn worker_shutdown_grace_seconds() -> Arg {
+    Arg::new("shutdown-grace-seconds")
+        .long("shutdown-grace-seconds")
+        .value_name("ASYNC_WORKER_SHUTDOWN_GRACE_SECONDS")
+        .env("ASYNC_WORKER_SHUTDOWN_GRACE_SECONDS")
+        .default_value(thoth::api::async_worker::config::DEFAULT_SHUTDOWN_GRACE_SECONDS)
+        .help("Handler time in seconds after a stop signal (1 to 80)")
+        .num_args(1)
+}
+
+pub fn worker_liveness_file() -> Arg {
+    Arg::new("liveness-file")
+        .long("liveness-file")
+        .value_name("ASYNC_WORKER_LIVENESS_FILE")
+        .env("ASYNC_WORKER_LIVENESS_FILE")
+        .default_value(thoth::api::async_worker::config::DEFAULT_LIVENESS_FILE)
+        .help("Absolute path of the worker's liveness file")
+        .num_args(1)
+}
+
+pub fn worker_health_max_age_seconds() -> Arg {
+    Arg::new("max-age-seconds")
+        .long("max-age-seconds")
+        .value_name("ASYNC_WORKER_HEALTH_MAX_AGE_SECONDS")
+        .env("ASYNC_WORKER_HEALTH_MAX_AGE_SECONDS")
+        .default_value(thoth::api::async_worker::config::DEFAULT_HEALTH_MAX_AGE_SECONDS)
+        .help("Largest liveness file age in seconds that counts as healthy (15 to 600)")
         .num_args(1)
 }

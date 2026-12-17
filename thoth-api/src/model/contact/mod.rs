@@ -1,6 +1,6 @@
+use crate::model::Uuid;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::Timestamp;

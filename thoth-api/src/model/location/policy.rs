@@ -1,7 +1,7 @@
+use crate::model::Uuid;
 use diesel::dsl::exists;
 use diesel::prelude::*;
 use diesel::select;
-use uuid::Uuid;
 
 use super::{Location, LocationPlatform, NewLocation, PatchLocation};
 use crate::policy::{CreatePolicy, DeletePolicy, PolicyContext, UpdatePolicy, UserAccess};

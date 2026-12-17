@@ -11,7 +11,7 @@ use thoth_errors::{ThothError, ThothResult};
 /// - preventing manual update of auto-generated Thoth Hosting URLs
 pub struct WorkPolicy;
 
-fn ensure_no_hosted_file(db: &crate::db::PgPool, work_id: uuid::Uuid) -> ThothResult<()> {
+fn ensure_no_hosted_file(db: &crate::db::PgPool, work_id: crate::model::Uuid) -> ThothResult<()> {
     let file = File::from_work_id(db, &work_id)?;
     if file.is_some() {
         Err(ThothError::HostedFileUrlEditError)
@@ -46,8 +46,8 @@ impl UpdatePolicy<Work, PatchWork> for WorkPolicy {
         }
 
         if patch.work_status != current.work_status
-            || patch.publication_date != current.publication_date
-            || patch.withdrawn_date != current.withdrawn_date
+            || patch.publication_date != current.publication_date.map(Into::into)
+            || patch.withdrawn_date != current.withdrawn_date.map(Into::into)
         {
             ctx.require_work_lifecycle_for(patch)?;
         }

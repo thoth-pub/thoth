@@ -61,6 +61,33 @@ fn validate_jats_subset(content: &str, conversion_limit: ConversionLimit) -> Tho
         raw_name.rsplit(':').next().unwrap_or(raw_name)
     }
 
+    fn unsupported_jats_element_message(tag_name: &str) -> String {
+        match tag_name {
+            "ol" => concat!(
+                "Unsupported JATS element: <ol>. For JATS ordered lists, use ",
+                r#"<list list-type="order"><list-item>...</list-item></list>."#
+            )
+            .to_string(),
+            "li" => concat!(
+                "Unsupported JATS element: <li>. For JATS list items, use ",
+                "<list-item>...</list-item>."
+            )
+            .to_string(),
+            _ => format!("Unsupported JATS element: <{}>", tag_name),
+        }
+    }
+
+    fn validate_list_type(value: &str) -> ThothResult<()> {
+        match value {
+            "order" | "bullet" | "simple" | "alpha-lower" | "alpha-upper" | "roman-lower"
+            | "roman-upper" => Ok(()),
+            _ => Err(ThothError::RequestError(format!(
+                "Unsupported JATS list-type value: {}",
+                value
+            ))),
+        }
+    }
+
     let allowed_tags: &[&str] = match conversion_limit {
         ConversionLimit::Title => &[
             "bold",
@@ -112,9 +139,8 @@ fn validate_jats_subset(content: &str, conversion_limit: ConversionLimit) -> Tho
                 let tag_name = local_tag_name(&raw_name).to_string();
                 if raw_name != "root" {
                     if !allowed_tags.contains(&tag_name.as_str()) {
-                        return Err(ThothError::RequestError(format!(
-                            "Unsupported JATS element: <{}>",
-                            tag_name
+                        return Err(ThothError::RequestError(unsupported_jats_element_message(
+                            &tag_name,
                         )));
                     }
 
@@ -153,6 +179,16 @@ fn validate_jats_subset(content: &str, conversion_limit: ConversionLimit) -> Tho
                                 key
                             )));
                         }
+                    } else if tag_name == "list" && key == "list-type" {
+                        let value =
+                            attr.decode_and_unescape_value(reader.decoder())
+                                .map_err(|err| {
+                                    ThothError::RequestError(format!(
+                                        "Invalid JATS attribute value: {}",
+                                        err
+                                    ))
+                                })?;
+                        validate_list_type(value.as_ref())?;
                     } else {
                         return Err(ThothError::RequestError(format!(
                             "Unsupported JATS attribute on {}: {}",
@@ -169,9 +205,8 @@ fn validate_jats_subset(content: &str, conversion_limit: ConversionLimit) -> Tho
                 let tag_name = local_tag_name(&raw_name).to_string();
                 if raw_name != "root" {
                     if !allowed_tags.contains(&tag_name.as_str()) {
-                        return Err(ThothError::RequestError(format!(
-                            "Unsupported JATS element: <{}>",
-                            tag_name
+                        return Err(ThothError::RequestError(unsupported_jats_element_message(
+                            &tag_name,
                         )));
                     }
 
@@ -210,6 +245,16 @@ fn validate_jats_subset(content: &str, conversion_limit: ConversionLimit) -> Tho
                                 key
                             )));
                         }
+                    } else if tag_name == "list" && key == "list-type" {
+                        let value =
+                            attr.decode_and_unescape_value(reader.decoder())
+                                .map_err(|err| {
+                                    ThothError::RequestError(format!(
+                                        "Invalid JATS attribute value: {}",
+                                        err
+                                    ))
+                                })?;
+                        validate_list_type(value.as_ref())?;
                     } else {
                         return Err(ThothError::RequestError(format!(
                             "Unsupported JATS attribute on {}: {}",
@@ -315,7 +360,7 @@ pub fn convert_to_jats(
     format: MarkupFormat,
     conversion_limit: ConversionLimit,
 ) -> ThothResult<String> {
-    if format == MarkupFormat::JatsXml {
+    let output = if format == MarkupFormat::JatsXml {
         let content_looks_like_jats = looks_like_markup(&content);
         let ast = if content_looks_like_jats {
             validate_jats_subset(&content, conversion_limit)?;
@@ -332,75 +377,67 @@ pub fn convert_to_jats(
 
         validate_ast_content(&processed_ast, conversion_limit)?;
 
-        return Ok(
-            if content_looks_like_jats || conversion_limit == ConversionLimit::Title {
+        if content_looks_like_jats || conversion_limit == ConversionLimit::Title {
+            ast_to_jats(&processed_ast)
+        } else {
+            plain_text_ast_to_jats(&processed_ast)
+        }
+    } else {
+        validate_format(&content, &format)?;
+
+        match format {
+            MarkupFormat::Html => {
+                let ast = html_to_ast(&content);
+                let processed_ast = if conversion_limit == ConversionLimit::Title {
+                    strip_structural_elements_from_ast_for_conversion(&ast)
+                } else {
+                    ast
+                };
+
+                validate_ast_content(&processed_ast, conversion_limit)?;
                 ast_to_jats(&processed_ast)
-            } else {
-                plain_text_ast_to_jats(&processed_ast)
-            },
-        );
-    }
+            }
 
-    validate_format(&content, &format)?;
+            MarkupFormat::Markdown => {
+                let ast = markdown_to_ast(&content);
+                let processed_ast = if conversion_limit == ConversionLimit::Title {
+                    strip_structural_elements_from_ast_for_conversion(&ast)
+                } else {
+                    ast
+                };
 
-    match format {
-        MarkupFormat::Html => {
-            // Use ast library to parse HTML and convert to JATS
-            let ast = html_to_ast(&content);
-
-            // For title conversion, strip structural elements before validation
-            let processed_ast = if conversion_limit == ConversionLimit::Title {
-                strip_structural_elements_from_ast_for_conversion(&ast)
-            } else {
-                ast
-            };
-
-            validate_ast_content(&processed_ast, conversion_limit)?;
-            Ok(ast_to_jats(&processed_ast))
-        }
-
-        MarkupFormat::Markdown => {
-            // Use ast library to parse Markdown and convert to JATS
-            let ast = markdown_to_ast(&content);
-
-            // For title conversion, strip structural elements before validation
-            let processed_ast = if conversion_limit == ConversionLimit::Title {
-                strip_structural_elements_from_ast_for_conversion(&ast)
-            } else {
-                ast
-            };
-
-            validate_ast_content(&processed_ast, conversion_limit)?;
-            Ok(ast_to_jats(&processed_ast))
-        }
-
-        MarkupFormat::PlainText => {
-            // Use ast library to parse plain text and convert to JATS
-            let ast = plain_text_to_ast(&content);
-
-            // For title conversion, strip structural elements before validation
-            let processed_ast = if conversion_limit == ConversionLimit::Title {
-                strip_structural_elements_from_ast_for_conversion(&ast)
-            } else {
-                ast
-            };
-
-            validate_ast_content(&processed_ast, conversion_limit)?;
-            Ok(if conversion_limit == ConversionLimit::Title {
-                // Title JATS should remain inline (no paragraph wrapper)
+                validate_ast_content(&processed_ast, conversion_limit)?;
                 ast_to_jats(&processed_ast)
-            } else {
-                plain_text_ast_to_jats(&processed_ast)
-            })
-        }
+            }
 
-        MarkupFormat::JatsXml => unreachable!("handled above"),
-    }
+            MarkupFormat::PlainText => {
+                let ast = plain_text_to_ast(&content);
+                let processed_ast = if conversion_limit == ConversionLimit::Title {
+                    strip_structural_elements_from_ast_for_conversion(&ast)
+                } else {
+                    ast
+                };
+
+                validate_ast_content(&processed_ast, conversion_limit)?;
+                if conversion_limit == ConversionLimit::Title {
+                    ast_to_jats(&processed_ast)
+                } else {
+                    plain_text_ast_to_jats(&processed_ast)
+                }
+            }
+
+            MarkupFormat::JatsXml => unreachable!("handled above"),
+        }
+    };
+
+    validate_jats_subset(&output, conversion_limit)?;
+    Ok(output)
 }
 
 /// normalise stored abstract-like markup into the subset we safely emit to Crossref.
 pub fn normalise_crossref_abstract_jats(content: &str) -> ThothResult<String> {
     let ast = if looks_like_markup(content) {
+        validate_jats_subset(content, ConversionLimit::Abstract)?;
         jats_to_ast(content)
     } else {
         plain_text_to_ast(content)
@@ -520,7 +557,22 @@ mod tests {
         .unwrap();
         assert_eq!(
             output,
-            "<list><list-item>One</list-item><list-item>Two</list-item></list>"
+            r#"<list list-type="bullet"><list-item>One</list-item><list-item>Two</list-item></list>"#
+        );
+    }
+
+    #[test]
+    fn test_html_ordered_list_converts_to_ordered_jats() {
+        let input = "<ol><li>One</li><li>Two</li></ol>";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::Html,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#
         );
     }
 
@@ -590,9 +642,58 @@ mod tests {
 
         assert!(
             output.contains(
-                "<list><list-item>Item 1</list-item><list-item>Item 2</list-item></list>"
+                r#"<list list-type="bullet"><list-item>Item 1</list-item><list-item>Item 2</list-item></list>"#
             ) && output.contains("<p>Paragraph text</p>")
         );
+    }
+
+    #[test]
+    fn test_markdown_ordered_list_converts_to_ordered_jats() {
+        let input = "1. One\n2. Two";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#
+        );
+    }
+
+    #[test]
+    fn test_markdown_heading_keeps_text_after_it() {
+        let input = "Intro\n\n# Heading\n\nAfter the heading\n\n## Second\n\n- Item";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "<p>Intro</p><p><bold>Heading</bold></p><p>After the heading</p><p><bold>Second</bold></p><list list-type=\"bullet\"><list-item>Item</list-item></list>"
+        );
+    }
+
+    #[test]
+    fn test_markdown_heading_only_and_block_quote_keep_text() {
+        let output = convert_to_jats(
+            "# Only heading".to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(output, "<p><bold>Only heading</bold></p>");
+
+        let output = convert_to_jats(
+            "> Quoted\n\nAfter".to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert!(output.contains("Quoted") && output.contains("After"));
     }
 
     #[test]
@@ -605,6 +706,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "<p>Hello <uri>https://example.com</uri> world</p>");
+    }
+
+    #[test]
+    fn test_plain_text_abstract_escapes_reserved_xml_chars() {
+        let input = "x < y & z > w";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::PlainText,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+
+        assert_eq!(output, "<p>x &lt; y &amp; z &gt; w</p>");
+    }
+
+    #[test]
+    fn test_plain_text_jatsxml_abstract_escapes_reserved_xml_chars() {
+        let input = "x < y & z > w";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::JatsXml,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+
+        assert_eq!(output, "<p>x &lt; y &amp; z &gt; w</p>");
+    }
+
+    #[test]
+    fn test_plain_text_rich_content_escapes_xml_reserved_chars() {
+        let input = "x < y & user@example.org https://example.org?a=1&b=2 $a < b & c$ > w";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::PlainText,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+
+        assert_eq!(
+            output,
+            "<p>x &lt; y &amp; <email>user@example.org</email> <uri>https://example.org?a=1&amp;b=2</uri> <inline-formula><tex-math>a &lt; b &amp; c</tex-math></inline-formula> &gt; w</p>"
+        );
+    }
+
+    #[test]
+    fn test_html_link_url_escapes_reserved_xml_chars() {
+        let input = r#"<a href="https://example.com?a=1&amp;b=2">Link</a>"#;
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::Html,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+
+        assert_eq!(
+            output,
+            r#"<p><ext-link xlink:href="https://example.com?a=1&amp;b=2">Link</ext-link></p>"#
+        );
     }
 
     #[test]
@@ -743,10 +902,171 @@ mod tests {
     }
 
     #[test]
-    fn test_normalise_crossref_abstract_jats_splits_breaks_and_removes_empty_paragraphs() {
-        let input = "<p></p><p>First line<break/>Second line</p>";
+    fn test_jatsxml_ordered_list_preserves_list_type() {
+        let input = r#"<list list-type="order"><list-item><p>One</p></list-item><list-item><p>Two</p></list-item></list>"#;
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::JatsXml,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(output, input);
+    }
+
+    #[test]
+    fn test_jatsxml_ordered_list_with_bare_items_preserves_list_type() {
+        let input = r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#;
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::JatsXml,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(output, input);
+    }
+
+    #[test]
+    fn test_jatsxml_ordered_list_style_values_normalise_to_order() {
+        for list_type in ["alpha-lower", "alpha-upper", "roman-lower", "roman-upper"] {
+            let input = format!(
+                r#"<list list-type="{}"><list-item>One</list-item><list-item>Two</list-item></list>"#,
+                list_type
+            );
+            let output =
+                convert_to_jats(input, MarkupFormat::JatsXml, ConversionLimit::Abstract).unwrap();
+
+            assert_eq!(
+                output,
+                r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#
+            );
+        }
+    }
+
+    #[test]
+    fn test_jatsxml_simple_list_type_normalises_to_untyped_list() {
+        let input = r#"<list list-type="simple"><list-item>One</list-item></list>"#;
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::JatsXml,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+
+        assert_eq!(output, "<list><list-item>One</list-item></list>");
+    }
+
+    #[test]
+    fn test_jatsxml_list_type_validation() {
+        assert!(validate_jats_subset(
+            r#"<list list-type="order"><list-item>One</list-item></list>"#,
+            ConversionLimit::Abstract
+        )
+        .is_ok());
+        assert!(validate_jats_subset(
+            r#"<list list-type="simple"><list-item>One</list-item></list>"#,
+            ConversionLimit::Abstract
+        )
+        .is_ok());
+        assert!(validate_jats_subset(
+            r#"<list foo="bar"><list-item>One</list-item></list>"#,
+            ConversionLimit::Abstract
+        )
+        .is_err());
+        assert!(validate_jats_subset(
+            r#"<list list-type="decimal"><list-item>One</list-item></list>"#,
+            ConversionLimit::Abstract
+        )
+        .is_err());
+        assert!(validate_jats_subset(
+            r#"<list list-type="foo"><list-item>One</list-item></list>"#,
+            ConversionLimit::Abstract
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_jatsxml_rejects_html_lists() {
+        let ordered = convert_to_jats(
+            "<ol><li>One</li></ol>".to_string(),
+            MarkupFormat::JatsXml,
+            ConversionLimit::Abstract,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(ordered.contains("Unsupported JATS element: <ol>"));
+
+        let item = convert_to_jats(
+            "<li>One</li>".to_string(),
+            MarkupFormat::JatsXml,
+            ConversionLimit::Abstract,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(item.contains("Unsupported JATS element: <li>"));
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_removes_empty_paragraphs() {
+        let input = "<p></p><p>First line</p>";
         let output = normalise_crossref_abstract_jats(input).unwrap();
-        assert_eq!(output, "<p>First line</p><p>Second line</p>");
+        assert_eq!(output, "<p>First line</p>");
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_accepts_pretty_ordered_list() {
+        let input = r#"<list list-type="order">
+                <list-item>One</list-item>
+                <list-item>Two</list-item>
+            </list>"#;
+        let output = normalise_crossref_abstract_jats(input).unwrap();
+
+        assert_eq!(
+            output,
+            r#"<list list-type="order"><list-item><p>One</p></list-item><list-item><p>Two</p></list-item></list>"#
+        );
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_accepts_pretty_bullet_list() {
+        let input = r#"<list list-type="bullet">
+                <list-item>One</list-item>
+                <list-item>Two</list-item>
+            </list>"#;
+        let output = normalise_crossref_abstract_jats(input).unwrap();
+
+        assert_eq!(
+            output,
+            r#"<list list-type="bullet"><list-item><p>One</p></list-item><list-item><p>Two</p></list-item></list>"#
+        );
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_accepts_pretty_untyped_list() {
+        let input = r#"<list>
+                <list-item>One</list-item>
+                <list-item>Two</list-item>
+            </list>"#;
+        let output = normalise_crossref_abstract_jats(input).unwrap();
+
+        assert_eq!(
+            output,
+            "<list><list-item><p>One</p></list-item><list-item><p>Two</p></list-item></list>"
+        );
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_rejects_text_inside_list() {
+        let input = r#"<list list-type="order">
+                stray text
+                <list-item>One</list-item>
+            </list>"#;
+        assert!(normalise_crossref_abstract_jats(input).is_err());
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_rejects_break_elements() {
+        let input = "<p>First line<break/>Second line</p>";
+        assert!(normalise_crossref_abstract_jats(input).is_err());
     }
 
     #[test]
@@ -754,6 +1074,32 @@ mod tests {
         let input = "This has <bold>bold</bold> text.";
         let output = normalise_crossref_abstract_jats(input).unwrap();
         assert_eq!(output, "<p>This has <bold>bold</bold> text.</p>");
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_preserves_existing_entities_once() {
+        let input = "<p>x &amp; y &lt; z &gt; w</p>";
+        let output = normalise_crossref_abstract_jats(input).unwrap();
+        assert_eq!(output, "<p>x &amp; y &lt; z &gt; w</p>");
+    }
+
+    #[test]
+    fn test_normalise_crossref_abstract_jats_rejects_malformed_mixed_markup() {
+        let input = "<p>Range 1 < 2 and <italic>styled</italic></p>";
+        assert!(normalise_crossref_abstract_jats(input).is_err());
+    }
+
+    #[test]
+    fn test_markdown_abstract_escapes_reserved_xml_chars() {
+        let input = "x < y & z > w";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+
+        assert_eq!(output, "<p>x &lt; y &amp; z &gt; w</p>");
     }
     // --- convert_to_jats tests end   ---
 
@@ -774,6 +1120,41 @@ mod tests {
         assert!(output.contains("<em>Italic</em>"));
         assert!(output.contains("<strong>Bold</strong>"));
         assert!(output.contains(r#"<a href="https://example.com">Link</a>"#));
+    }
+
+    #[test]
+    fn test_convert_from_jats_html_ordered_list() {
+        let input = r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Html, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "<ol><li>One</li><li>Two</li></ol>");
+    }
+
+    #[test]
+    fn test_html_ordered_list_round_trips_through_jats_to_html() {
+        let jats = convert_to_jats(
+            "<ol><li>One</li><li>Two</li></ol>".to_string(),
+            MarkupFormat::Html,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        let html = convert_from_jats(&jats, MarkupFormat::Html, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(
+            jats,
+            r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#
+        );
+        assert_eq!(html, "<ol><li>One</li><li>Two</li></ol>");
+    }
+
+    #[test]
+    fn test_convert_from_jats_html_bullet_list() {
+        let input = r#"<list list-type="bullet"><list-item>One</list-item><list-item>Two</list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Html, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "<ul><li>One</li><li>Two</li></ul>");
     }
 
     #[test]
@@ -812,6 +1193,150 @@ mod tests {
         assert!(output.contains("*It*"));
         assert!(output.contains("**Bold**"));
         assert!(output.contains("[Here](https://link.com)"));
+    }
+
+    #[test]
+    fn test_convert_from_jats_markdown_ordered_list() {
+        let input = r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "1. One\n2. Two\n");
+    }
+
+    #[test]
+    fn test_convert_from_pretty_jats_markdown_ordered_list_ignores_whitespace_items() {
+        let input = r#"<list list-type="order">
+                <list-item>One</list-item>
+                <list-item>Two</list-item>
+            </list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "1. One\n2. Two\n");
+    }
+
+    #[test]
+    fn test_convert_from_pretty_jats_markdown_bullet_list_ignores_whitespace_items() {
+        let input = r#"<list list-type="bullet">
+                <list-item>One</list-item>
+                <list-item>Two</list-item>
+            </list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "- One\n- Two\n");
+    }
+
+    #[test]
+    fn test_convert_from_jats_markdown_ordered_list_extra_text_does_not_consume_number() {
+        let input = r#"<list list-type="order">
+                Note
+                <list-item>One</list-item>
+                <list-item>Two</list-item>
+            </list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "Note\n1. One\n2. Two\n");
+    }
+
+    #[test]
+    fn test_convert_from_jats_markdown_ordered_list_item_with_multiple_paragraphs() {
+        let input = r#"<list list-type="order"><list-item><p>First paragraph.</p><p>Second paragraph.</p></list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "1. First paragraph.\n\n   Second paragraph.\n");
+    }
+
+    #[test]
+    fn test_convert_from_pretty_jats_markdown_ordered_paragraph_list_item_ignores_leading_whitespace(
+    ) {
+        let input = r#"<list list-type="order">
+                <list-item>
+                    <p>First</p>
+                    <p>Second</p>
+                </list-item>
+            </list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "1. First\n\n   Second\n");
+    }
+
+    #[test]
+    fn test_convert_from_jats_markdown_bullet_list_item_with_multiple_paragraphs() {
+        let input = r#"<list list-type="bullet"><list-item><p>First paragraph.</p><p>Second paragraph.</p></list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "- First paragraph.\n\n  Second paragraph.\n");
+    }
+
+    #[test]
+    fn test_convert_from_pretty_jats_markdown_bullet_paragraph_list_item_ignores_leading_whitespace(
+    ) {
+        let input = r#"<list list-type="bullet">
+                <list-item>
+                    <p>First</p>
+                    <p>Second</p>
+                </list-item>
+            </list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "- First\n\n  Second\n");
+    }
+
+    #[test]
+    fn test_convert_from_pretty_jats_markdown_single_paragraph_list_item_ignores_leading_whitespace(
+    ) {
+        let input = r#"<list list-type="order">
+                <list-item>
+                    <p>First</p>
+                </list-item>
+            </list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "1. First\n");
+    }
+
+    #[test]
+    fn test_convert_from_jats_markdown_unspecified_list_type_is_unordered() {
+        let input = r#"<list><list-item>One</list-item><list-item>Two</list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "- One\n- Two\n");
+    }
+
+    #[test]
+    fn test_convert_from_jats_markdown_simple_list_type_is_unordered() {
+        let input = r#"<list list-type="simple"><list-item>One</list-item></list>"#;
+        let output =
+            convert_from_jats(input, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(output, "- One\n");
+    }
+
+    #[test]
+    fn test_markdown_ordered_list_round_trips_through_jats_to_markdown() {
+        let jats = convert_to_jats(
+            "1. One\n2. Two".to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        let markdown =
+            convert_from_jats(&jats, MarkupFormat::Markdown, ConversionLimit::Abstract).unwrap();
+
+        assert_eq!(
+            jats,
+            r#"<list list-type="order"><list-item>One</list-item><list-item>Two</list-item></list>"#
+        );
+        assert_eq!(markdown, "1. One\n2. Two\n");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use crate::graphql::types::inputs::Direction;
+use crate::model::Date;
 use crate::model::Doi;
 use crate::model::Timestamp;
+use crate::model::Uuid;
 #[cfg(feature = "backend")]
 use crate::schema::work;
 #[cfg(feature = "backend")]
@@ -10,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use strum::Display;
 use strum::EnumString;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 #[cfg_attr(
     feature = "backend",
@@ -231,8 +232,8 @@ pub struct NewWork {
     pub edition: Option<i32>,
     pub imprint_id: Uuid,
     pub doi: Option<Doi>,
-    pub publication_date: Option<NaiveDate>,
-    pub withdrawn_date: Option<NaiveDate>,
+    pub publication_date: Option<Date>,
+    pub withdrawn_date: Option<Date>,
     pub place: Option<String>,
     pub page_count: Option<i32>,
     pub page_breakdown: Option<String>,
@@ -270,8 +271,8 @@ pub struct PatchWork {
     pub edition: Option<i32>,
     pub imprint_id: Uuid,
     pub doi: Option<Doi>,
-    pub publication_date: Option<NaiveDate>,
-    pub withdrawn_date: Option<NaiveDate>,
+    pub publication_date: Option<Date>,
+    pub withdrawn_date: Option<Date>,
     pub place: Option<String>,
     pub page_count: Option<i32>,
     pub page_breakdown: Option<String>,
@@ -324,8 +325,8 @@ pub struct WorkOrderBy {
 
 pub trait WorkProperties {
     fn work_status(&self) -> &WorkStatus;
-    fn publication_date(&self) -> &Option<NaiveDate>;
-    fn withdrawn_date(&self) -> &Option<NaiveDate>;
+    fn publication_date(&self) -> Option<NaiveDate>;
+    fn withdrawn_date(&self) -> Option<NaiveDate>;
     fn first_page(&self) -> Option<&str>;
     fn last_page(&self) -> Option<&str>;
 
@@ -377,11 +378,11 @@ macro_rules! work_properties {
             fn work_status(&self) -> &WorkStatus {
                 &self.work_status
             }
-            fn publication_date(&self) -> &Option<NaiveDate> {
-                &self.publication_date
+            fn publication_date(&self) -> Option<NaiveDate> {
+                self.publication_date.map(Into::into)
             }
-            fn withdrawn_date(&self) -> &Option<NaiveDate> {
-                &self.withdrawn_date
+            fn withdrawn_date(&self) -> Option<NaiveDate> {
+                self.withdrawn_date.map(Into::into)
             }
             fn first_page(&self) -> Option<&str> {
                 self.first_page.as_deref()
@@ -406,8 +407,8 @@ impl From<Work> for PatchWork {
             edition: w.edition,
             imprint_id: w.imprint_id,
             doi: w.doi,
-            publication_date: w.publication_date,
-            withdrawn_date: w.withdrawn_date,
+            publication_date: w.publication_date.map(Into::into),
+            withdrawn_date: w.withdrawn_date.map(Into::into),
             place: w.place,
             page_count: w.page_count,
             page_breakdown: w.page_breakdown,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::PgPool;
+use crate::model::Uuid;
 use crate::model::{
     file::{File, FileType, NewFile, NewFileUpload},
     imprint::{Imprint, NewImprint},
@@ -8,7 +9,6 @@ use crate::model::{
 };
 use std::time::Duration;
 use thoth_errors::ThothError;
-use uuid::Uuid;
 
 #[test]
 fn storage_config_from_imprint_returns_values() {
@@ -56,9 +56,44 @@ fn canonical_publication_key_lowercases_parts() {
 }
 
 #[test]
-fn canonical_frontcover_key_lowercases_parts() {
-    let key = canonical_frontcover_key("10.1234", "AbC/Def", "PNG");
-    assert_eq!(key, "10.1234/abc/def_frontcover.png");
+fn canonical_frontcover_key_lowercases_parts_and_always_uses_jpg() {
+    let key = canonical_frontcover_key("10.1234", "AbC/Def");
+    assert_eq!(key, "10.1234/abc/def_frontcover.jpg");
+}
+
+#[test]
+fn reconciliation_always_invalidates_canonical_key_without_prior_object() {
+    // Regression: a first-time migration of a legacy cover has no previous managed
+    // File record (old_object_key = None), but the bytes may already be cached at
+    // the canonical URL. The canonical key must still be invalidated, and nothing
+    // is deleted.
+    let (delete_key, invalidate_keys) =
+        plan_object_reconciliation(None, "10.1234/abc_frontcover.jpg");
+    assert_eq!(delete_key, None);
+    assert_eq!(invalidate_keys, vec!["10.1234/abc_frontcover.jpg"]);
+}
+
+#[test]
+fn reconciliation_in_place_replace_invalidates_canonical_only() {
+    let (delete_key, invalidate_keys) = plan_object_reconciliation(
+        Some("10.1234/abc_frontcover.jpg"),
+        "10.1234/abc_frontcover.jpg",
+    );
+    assert_eq!(delete_key, None);
+    assert_eq!(invalidate_keys, vec!["10.1234/abc_frontcover.jpg"]);
+}
+
+#[test]
+fn reconciliation_replace_at_new_key_deletes_and_invalidates_both() {
+    let (delete_key, invalidate_keys) = plan_object_reconciliation(
+        Some("10.1234/abc_frontcover.png"),
+        "10.1234/abc_frontcover.jpg",
+    );
+    assert_eq!(delete_key, Some("10.1234/abc_frontcover.png"));
+    assert_eq!(
+        invalidate_keys,
+        vec!["10.1234/abc_frontcover.png", "10.1234/abc_frontcover.jpg"]
+    );
 }
 
 #[test]
@@ -179,7 +214,7 @@ fn create_work_featured_video(
         pool,
         &NewWorkFeaturedVideo {
             work_id,
-            title: Some("Featured video".to_string()),
+            title: "Featured video".to_string(),
             url: None,
             width: 560,
             height: 315,

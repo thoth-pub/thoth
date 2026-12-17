@@ -1,5 +1,5 @@
 use super::*;
-use uuid::Uuid;
+use crate::model::Uuid;
 
 fn make_work() -> Work {
     use std::str::FromStr;
@@ -341,8 +341,6 @@ mod conversions {
             edition,
             imprint_id,
             doi,
-            publication_date,
-            withdrawn_date,
             place,
             page_count,
             page_breakdown,
@@ -364,6 +362,14 @@ mod conversions {
             first_page,
             last_page,
             page_interval
+        );
+        assert_eq!(
+            work.publication_date,
+            patch_work.publication_date.map(NaiveDate::from)
+        );
+        assert_eq!(
+            work.withdrawn_date,
+            patch_work.withdrawn_date.map(NaiveDate::from)
         );
     }
 
@@ -583,8 +589,8 @@ mod policy {
             edition: work.edition,
             imprint_id: work.imprint_id,
             doi: work.doi.clone(),
-            publication_date: work.publication_date,
-            withdrawn_date: work.withdrawn_date,
+            publication_date: work.publication_date.map(Into::into),
+            withdrawn_date: work.withdrawn_date.map(Into::into),
             place: work.place.clone(),
             page_count: work.page_count,
             page_breakdown: work.page_breakdown.clone(),
@@ -748,7 +754,7 @@ mod policy {
 
         let mut patch = make_patch_from_work(&work);
         patch.work_status = WorkStatus::Active;
-        patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
+        patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
 
         let org_id = publisher
             .zitadel_id
@@ -775,12 +781,12 @@ mod policy {
         let imprint = create_imprint(pool.as_ref(), &publisher);
         let mut new_work = make_new_work(imprint.imprint_id);
         new_work.work_status = WorkStatus::Withdrawn;
-        new_work.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
-        new_work.withdrawn_date = NaiveDate::from_ymd_opt(2021, 1, 1);
+        new_work.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
+        new_work.withdrawn_date = NaiveDate::from_ymd_opt(2021, 1, 1).map(Into::into);
         let work = Work::create(pool.as_ref(), &new_work).expect("Failed to create work");
 
         let mut patch = make_patch_from_work(&work);
-        patch.withdrawn_date = NaiveDate::from_ymd_opt(2022, 1, 1);
+        patch.withdrawn_date = NaiveDate::from_ymd_opt(2022, 1, 1).map(Into::into);
 
         let org_id = publisher
             .zitadel_id
@@ -856,7 +862,7 @@ mod policy {
         let imprint = create_imprint(pool.as_ref(), &publisher);
         let mut new_work = make_new_work(imprint.imprint_id);
         new_work.work_status = WorkStatus::Active;
-        new_work.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
+        new_work.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
         let work = Work::create(pool.as_ref(), &new_work).expect("Failed to create work");
 
         let mut patch = make_patch_from_work(&work);
@@ -890,7 +896,7 @@ mod policy {
             edition: Some(1),
             imprint_id: imprint.imprint_id,
             doi: None,
-            publication_date: NaiveDate::from_ymd_opt(2020, 1, 1),
+            publication_date: NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into),
             withdrawn_date: None,
             place: None,
             page_count: None,
@@ -933,9 +939,9 @@ mod policy {
 #[cfg(feature = "backend")]
 mod crud {
     use super::*;
+    use crate::model::Uuid;
     use chrono::NaiveDate;
     use std::str::FromStr;
-    use uuid::Uuid;
 
     use crate::graphql::types::inputs::{Expression, TimeExpression};
     use crate::model::additional_resource::{
@@ -1023,8 +1029,8 @@ mod crud {
             edition: work.edition,
             imprint_id: work.imprint_id,
             doi: work.doi.clone(),
-            publication_date: work.publication_date,
-            withdrawn_date: work.withdrawn_date,
+            publication_date: work.publication_date.map(Into::into),
+            withdrawn_date: work.withdrawn_date.map(Into::into),
             place: work.place.clone(),
             page_count: work.page_count,
             page_breakdown: work.page_breakdown.clone(),
@@ -1136,7 +1142,7 @@ mod crud {
             &NewWork {
                 work_type: WorkType::Monograph,
                 work_status: WorkStatus::Active,
-                publication_date: NaiveDate::from_ymd_opt(2000, 1, 1),
+                publication_date: NaiveDate::from_ymd_opt(2000, 1, 1).map(Into::into),
                 ..make_new_work(imprint.imprint_id)
             },
         )
@@ -1147,7 +1153,7 @@ mod crud {
                 work_type: WorkType::BookChapter,
                 work_status: WorkStatus::Forthcoming,
                 edition: None,
-                publication_date: NaiveDate::from_ymd_opt(2020, 1, 1),
+                publication_date: NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into),
                 ..make_new_work(other_imprint.imprint_id)
             },
         )
@@ -1366,14 +1372,14 @@ mod crud {
 
         let mut newer_patch: PatchWork = by_id[0].clone().into();
         newer_patch.work_status = WorkStatus::Active;
-        newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1);
+        newer_patch.publication_date = NaiveDate::from_ymd_opt(2025, 1, 1).map(Into::into);
         by_id[0]
             .update(&context, &newer_patch)
             .expect("Failed to update newer work");
 
         let mut older_patch: PatchWork = by_id[1].clone().into();
         older_patch.work_status = WorkStatus::Active;
-        older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1);
+        older_patch.publication_date = NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into);
         by_id[1]
             .update(&context, &older_patch)
             .expect("Failed to update older work");
@@ -1745,7 +1751,7 @@ mod crud {
             pool.as_ref(),
             &NewWork {
                 work_status: WorkStatus::Active,
-                publication_date: NaiveDate::from_ymd_opt(2020, 1, 1),
+                publication_date: NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into),
                 ..make_new_work(imprint.imprint_id)
             },
         )
@@ -1924,7 +1930,7 @@ mod crud {
         Work::create(
             pool.as_ref(),
             &NewWork {
-                publication_date: NaiveDate::from_ymd_opt(2000, 1, 1),
+                publication_date: NaiveDate::from_ymd_opt(2000, 1, 1).map(Into::into),
                 ..make_new_work(imprint.imprint_id)
             },
         )
@@ -1932,7 +1938,7 @@ mod crud {
         Work::create(
             pool.as_ref(),
             &NewWork {
-                publication_date: NaiveDate::from_ymd_opt(2020, 1, 1),
+                publication_date: NaiveDate::from_ymd_opt(2020, 1, 1).map(Into::into),
                 ..make_new_work(imprint.imprint_id)
             },
         )

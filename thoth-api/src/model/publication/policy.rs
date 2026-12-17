@@ -15,7 +15,10 @@ use thoth_errors::{ThothError, ThothResult};
 /// - preventing manual update of auto-generated Thoth Hosting URLs
 pub struct PublicationPolicy;
 
-fn ensure_no_hosted_file(db: &crate::db::PgPool, publication_id: uuid::Uuid) -> ThothResult<()> {
+fn ensure_no_hosted_file(
+    db: &crate::db::PgPool,
+    publication_id: crate::model::Uuid,
+) -> ThothResult<()> {
     let file = File::from_publication_id(db, &publication_id, FileType::A11yReport)?;
     if file.is_some() {
         Err(ThothError::HostedFileUrlEditError)

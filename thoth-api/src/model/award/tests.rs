@@ -1,6 +1,6 @@
 use super::*;
+use crate::model::Uuid;
 use crate::model::{CountryCode, Crud};
-use uuid::Uuid;
 
 fn make_award(pool: &crate::db::PgPool, work_id: Uuid, award_ordinal: i32, title: &str) -> Award {
     let data = NewAward {

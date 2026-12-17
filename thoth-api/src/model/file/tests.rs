@@ -1,5 +1,5 @@
 use super::*;
-use uuid::Uuid;
+use crate::model::Uuid;
 
 const TEST_SHA256_HEX: &str = "444b138b41e3c48ca505b1740091b0c93ce9a71c7c9d24956e6cf8716f1aad7e";
 
@@ -158,7 +158,7 @@ fn create_work_featured_video(
 
     let new_video = NewWorkFeaturedVideo {
         work_id,
-        title: Some("Hosted video".to_string()),
+        title: "Hosted video".to_string(),
         url: None,
         width: 560,
         height: 315,
@@ -402,8 +402,8 @@ mod validation {
     use thoth_errors::ThothError;
 
     #[test]
-    fn frontcover_allows_known_extensions() {
-        for ext in ["jpg", "jpeg", "png", "webp"] {
+    fn frontcover_allows_only_jpeg_extensions() {
+        for ext in ["jpg", "jpeg"] {
             assert!(FilePolicy::validate_file_extension(ext, &FileType::Frontcover, None).is_ok());
         }
     }
@@ -411,15 +411,19 @@ mod validation {
     #[test]
     fn frontcover_extension_validation_is_case_insensitive() {
         assert!(FilePolicy::validate_file_extension("JPG", &FileType::Frontcover, None).is_ok());
-        assert!(FilePolicy::validate_file_extension("WeBp", &FileType::Frontcover, None).is_ok());
+        assert!(FilePolicy::validate_file_extension("JPEG", &FileType::Frontcover, None).is_ok());
+        assert!(FilePolicy::validate_file_extension("JpEg", &FileType::Frontcover, None).is_ok());
     }
 
     #[test]
-    fn frontcover_rejects_unknown_extensions() {
-        assert_eq!(
-            FilePolicy::validate_file_extension("tiff", &FileType::Frontcover, None).unwrap_err(),
-            ThothError::InvalidFileExtension
-        );
+    fn frontcover_rejects_non_jpeg_extensions() {
+        for ext in ["png", "webp", "gif", "tiff", "svg", "pdf"] {
+            assert_eq!(
+                FilePolicy::validate_file_extension(ext, &FileType::Frontcover, None).unwrap_err(),
+                ThothError::InvalidFileExtension,
+                "extension {ext:?} should be rejected for front covers"
+            );
+        }
     }
 
     #[test]
@@ -482,7 +486,18 @@ mod validation {
     }
 
     #[test]
-    fn frontcover_requires_mime_to_match_extension() {
+    fn frontcover_accepts_only_image_jpeg_mime() {
+        for ext in ["jpg", "jpeg"] {
+            assert!(FilePolicy::validate_file_mime_type(
+                ext,
+                &FileType::Frontcover,
+                None,
+                "image/jpeg"
+            )
+            .is_ok());
+        }
+
+        // MIME matching is case-insensitive and ignores optional parameters.
         assert!(FilePolicy::validate_file_mime_type(
             "jpg",
             &FileType::Frontcover,
@@ -490,12 +505,38 @@ mod validation {
             "IMAGE/JPEG"
         )
         .is_ok());
+        assert!(FilePolicy::validate_file_mime_type(
+            "jpeg",
+            &FileType::Frontcover,
+            None,
+            "image/jpeg; charset=binary"
+        )
+        .is_ok());
 
-        assert_eq!(
-            FilePolicy::validate_file_mime_type("jpg", &FileType::Frontcover, None, "image/png")
-                .unwrap_err(),
-            ThothError::InvalidFileMimeType
-        );
+        for mime in [
+            "image/png",
+            "image/webp",
+            "image/jpg",
+            "application/octet-stream",
+            "text/plain",
+        ] {
+            assert_eq!(
+                FilePolicy::validate_file_mime_type("jpg", &FileType::Frontcover, None, mime)
+                    .unwrap_err(),
+                ThothError::InvalidFileMimeType,
+                "MIME type {mime:?} should be rejected for front covers"
+            );
+        }
+
+        // Disallowed extensions fail extension validation even with a JPEG MIME type.
+        for ext in ["png", "webp"] {
+            assert_eq!(
+                FilePolicy::validate_file_mime_type(ext, &FileType::Frontcover, None, "image/jpeg")
+                    .unwrap_err(),
+                ThothError::InvalidFileExtension,
+                "extension {ext:?} should be rejected for front covers"
+            );
+        }
     }
 
     #[test]
@@ -688,6 +729,32 @@ mod validation {
         let upload: NewFileUpload = data.into();
         assert_eq!(upload.file_type, FileType::A11yReport);
         assert_eq!(upload.declared_extension, "html");
+    }
+
+    #[test]
+    fn additional_resource_image_formats_remain_unchanged() {
+        // The JPEG-only restriction applies to front covers only: additional-resource
+        // images must keep supporting their existing formats, including PNG and WebP.
+        for ext in ["jpg", "jpeg", "png", "webp", "gif", "svg", "tif", "tiff"] {
+            assert!(
+                FilePolicy::validate_resource_file_extension(ext, ResourceType::Image).is_ok(),
+                "extension {ext:?} should remain valid for additional-resource images"
+            );
+        }
+        for mime in [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/gif",
+            "image/svg+xml",
+            "image/tiff",
+            "application/octet-stream",
+        ] {
+            assert!(
+                FilePolicy::validate_resource_file_mime_type(ResourceType::Image, mime).is_ok(),
+                "MIME type {mime:?} should remain valid for additional-resource images"
+            );
+        }
     }
 
     #[test]
@@ -1368,6 +1435,18 @@ mod crud {
             frontcover_upload.canonical_key(&doi).unwrap(),
             "10.1234/abc/def_frontcover.jpg"
         );
+
+        // Front covers always canonicalize to `.jpg`, even when declared as `.jpeg`.
+        let other_work = create_work(pool.as_ref(), &imprint);
+        let jpeg_declared_upload = FileUpload::create(
+            pool.as_ref(),
+            &make_new_frontcover_upload(other_work.work_id, "jpeg"),
+        )
+        .expect("Failed to create jpeg-declared frontcover upload");
+        assert_eq!(
+            jpeg_declared_upload.canonical_key(&doi).unwrap(),
+            "10.1234/abc/def_frontcover.jpg"
+        );
     }
 
     #[test]
@@ -1804,5 +1883,46 @@ mod crud {
         assert!(candidates
             .iter()
             .any(|c| c.object_key == temp_key(&accessibility_report_upload.file_upload_id)));
+    }
+
+    // A digital publication's canonical Thoth location needs both a landing page
+    // and a full-text URL. The landing page is taken from work.landing_page, so a
+    // null there must make precheck_related_metadata reject the upload BEFORE any
+    // S3 copy or file-record insert, rather than letting complete_file_upload
+    // leave an orphaned record/object when the later location upsert fails.
+    #[test]
+    fn crud_precheck_related_metadata_requires_landing_page_for_digital_publication() {
+        let (_guard, pool) = setup_test_db();
+
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+        let work = create_work(pool.as_ref(), &imprint); // landing_page: None
+        let publication = create_pdf_publication(pool.as_ref(), work.work_id);
+
+        let org_id = publisher
+            .zitadel_id
+            .clone()
+            .expect("publisher missing zitadel id");
+        let user = test_user_with_role("file-user", Role::CdnWrite, &org_id);
+        let ctx = test_context_with_user(pool.clone(), user);
+
+        let upload = FileUpload::create(
+            pool.as_ref(),
+            &make_new_publication_upload(publication.publication_id, "pdf"),
+        )
+        .expect("Failed to create publication upload");
+
+        let cdn_url = "https://cdn.example.org/10.1234/abc/def.pdf";
+
+        // No landing page -> incomplete canonical location -> reject up front.
+        let result = upload.precheck_related_metadata(&ctx, &work, cdn_url);
+        assert!(matches!(result, Err(ThothError::LocationUrlError)));
+
+        // With a landing page present, precheck passes (both URLs available).
+        let mut work_with_landing_page = work.clone();
+        work_with_landing_page.landing_page = Some("https://example.org/landing".to_string());
+        upload
+            .precheck_related_metadata(&ctx, &work_with_landing_page, cdn_url)
+            .expect("precheck should pass once a landing page is present");
     }
 }

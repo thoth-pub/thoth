@@ -1,16 +1,28 @@
+use crate::model::Uuid;
 use juniper::{FieldError, FieldResult};
-use uuid::Uuid;
 
 use super::types::inputs::{
     ContributionOrderBy, FundingOrderBy, IssueOrderBy, LanguageOrderBy, PriceOrderBy,
     SubjectOrderBy, TimeExpression,
 };
+use crate::graphql::types::async_job::{
+    AsyncJob, AsyncJobClaimInput, AsyncJobDetail, AsyncJobExecutorActivity, AsyncJobFilterInput,
+    AsyncJobKindSignals, AsyncJobListPositionInput, AsyncJobTargetState,
+};
+use crate::graphql::types::identity::{
+    self as identity_reads, IdentityAccount, IdentityPublisherAccess, IdentityStatus,
+};
 use crate::graphql::types::me::{Me, ToMe};
 use crate::graphql::Context;
 use crate::markup::{convert_from_jats, ConversionLimit, MarkupFormat};
+use crate::model::contributor::crud::MAX_CONTRIBUTOR_ORCID_BATCH;
 use crate::model::{
     additional_resource::{AdditionalResource, AdditionalResourceOrderBy},
     affiliation::{Affiliation, AffiliationOrderBy},
+    async_job::{
+        executor::{authorize_executor, executor_activity_since, instant, kind_signals_of},
+        list_jobs, read_target_state_on, with_engine_transaction, AsyncJobFilter, JobCursor,
+    },
     award::{Award, AwardOrderBy},
     biography::{Biography, BiographyOrderBy},
     book_review::{BookReview, BookReviewOrderBy},
@@ -21,14 +33,49 @@ use crate::model::{
     file::File,
     funding::Funding,
     imprint::{Imprint, ImprintOrderBy},
-    institution::{Institution, InstitutionOrderBy},
+    institution::{Institution, InstitutionOrderBy, RorStatus},
+    isbn_lookup::{work_isbn_matches, IsbnWorkMatch},
     issue::Issue,
     language::{Language, LanguageCode, LanguageRelation},
     locale::LocaleCode,
     location::{Location, LocationOrderBy, LocationPlatform},
+    metric_citation::{
+        read::{
+            metric_citations as read_citations, metric_cited_works as read_cited_works,
+            MetricCitations, MetricCitationsInput, MetricCitedWorks, MetricCitedWorksInput,
+        },
+        write::{citation_refresh_works, CitationRefreshWorksInput, CitationRefreshWorksPage},
+    },
+    metric_dashboard::{
+        metric_dashboard_with_month_serving as read_metric_dashboard, MetricDashboard,
+        MetricDashboardInput, MetricReadError,
+    },
+    metric_data_version::{read_metric_data_version, MetricDataVersion},
+    metric_measure::{
+        crud::{list_metric_measures, metric_measure_by_code},
+        MetricMeasure,
+    },
+    metric_platform::{
+        crud::{list_metric_platforms, metric_platform_by_code},
+        MetricPlatform,
+    },
+    metric_platform_measure::{crud::metric_platform_measure_by_codes, MetricPlatformMeasure},
+    metric_source::{crud::metric_source_by_code, MetricSource},
+    metric_source_account::{crud::metric_source_account_by_code, MetricSourceAccount},
+    metric_widget::{
+        metric_widget_with_month_serving as read_metric_widget, MetricWidget, MetricWidgetInput,
+    },
+    metric_widget_citations::{
+        metric_widget_citations as read_metric_widget_citations, MetricWidgetCitations,
+        MetricWidgetCitationsInput,
+    },
     price::{CurrencyCode, Price},
     publication::{Publication, PublicationOrderBy, PublicationType},
-    publisher::{Publisher, PublisherOrderBy},
+    publisher::{Publisher, PublisherOrderBy, ThothPackage},
+    publisher_distribution_platform::{DistributionPlatform, DistributionPlatformOption},
+    publisher_service_configuration::{
+        PublisherServiceConfiguration, PublisherServiceConfigurationSummary,
+    },
     r#abstract::{Abstract, AbstractOrderBy},
     reference::{Reference, ReferenceOrderBy},
     series::{Series, SeriesOrderBy, SeriesType},
@@ -36,12 +83,34 @@ use crate::model::{
     title::{Title, TitleOrderBy},
     work::{Work, WorkOrderBy, WorkStatus, WorkType},
     work_featured_video::{WorkFeaturedVideo, WorkFeaturedVideoOrderBy},
-    Crud, Doi,
+    work_filter_options::{work_filter_options as read_work_filter_options, WorkFilterOptions},
+    Crud, Doi, Orcid, Timestamp,
 };
 use crate::policy::PolicyContext;
-use thoth_errors::ThothError;
+use juniper::IntoFieldError;
+use thoth_errors::{ThothError, ThothResult};
 
 pub struct QueryRoot;
+
+/// Load one publisher's protected service configuration under the section 11.1
+/// read matrix.
+///
+/// Anonymous callers are rejected **before** any publisher load. For an
+/// authenticated caller the publisher is loaded first, so an unknown
+/// `publisherId` returns `EntityNotFound`; publisher existence is already public
+/// through the anonymous `publisher`/`publishers` queries, so this discloses
+/// nothing new. The role check is then exactly
+/// `PolicyContext::require_publisher_for`: superuser, or `PUBLISHER_USER` for
+/// that publisher's organisation. There is **one** authorization decision for
+/// the whole type, including `effectiveCapabilities`.
+fn load_protected_configuration(
+    context: &Context,
+    publisher_id: Uuid,
+) -> ThothResult<PublisherServiceConfiguration> {
+    let publisher: Publisher = context.load_current(&publisher_id)?;
+    context.require_publisher_for(&publisher)?;
+    Ok(PublisherServiceConfiguration::new(publisher))
+}
 
 #[juniper::graphql_object(Context = Context)]
 impl QueryRoot {
@@ -115,6 +184,23 @@ impl QueryRoot {
         #[graphql(description = "Thoth work ID to search on")] work_id: Uuid,
     ) -> FieldResult<Work> {
         Work::from_id(&context.db, &work_id).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Resolve platform-reported ISBNs (ISBN-10 or ISBN-13, any hyphenation) to the Thoth work that owns the matching publication, of any type. Returns one entry per input, in input order. At most 500 ISBNs per call. Several publications of one work are one match; different works are AMBIGUOUS; a work with no DOI is NO_DOI"
+    )]
+    fn work_isbn_matches(
+        context: &Context,
+        #[graphql(description = "ISBNs as the platform wrote them: 1 to 500 entries")] isbns: Vec<
+            String,
+        >,
+        #[graphql(
+            default = vec![],
+            description = "If set, only works of these publishers are considered"
+        )]
+        publishers: Option<Vec<Uuid>>,
+    ) -> FieldResult<Vec<IsbnWorkMatch>> {
+        work_isbn_matches(&context.db, &isbns, &publishers.unwrap_or_default()).map_err(Into::into)
     }
 
     #[graphql(description = "Query a single work using its DOI")]
@@ -589,6 +675,143 @@ impl QueryRoot {
         .map_err(Into::into)
     }
 
+    #[graphql(
+        description = "Query the full list of distribution platforms and their metadata. This list is code-owned and identical for every publisher"
+    )]
+    fn distribution_platform_options() -> Vec<DistributionPlatformOption> {
+        DistributionPlatformOption::all()
+    }
+
+    #[graphql(
+        description = "Query the list of publishers with an enabled assignment for a distribution platform"
+    )]
+    fn publishers_by_distribution_platform(
+        context: &Context,
+        #[graphql(description = "Distribution platform to search on")]
+        platform: DistributionPlatform,
+        #[graphql(default = 100, description = "The number of items to return")] limit: Option<i32>,
+        #[graphql(default = 0, description = "The number of items to skip")] offset: Option<i32>,
+        #[graphql(
+            default = PublisherOrderBy::default(),
+            description = "The order in which to sort the results. Results are always additionally sorted by publisher ID ascending, so pagination is deterministic"
+        )]
+        order: Option<PublisherOrderBy>,
+    ) -> FieldResult<Vec<Publisher>> {
+        Publisher::all_by_distribution_platform(
+            &context.db,
+            limit.unwrap_or_default(),
+            offset.unwrap_or_default(),
+            order.unwrap_or_default(),
+            platform,
+        )
+        .map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Get the total number of publishers with an enabled assignment for a distribution platform"
+    )]
+    fn publisher_count_by_distribution_platform(
+        context: &Context,
+        #[graphql(description = "Distribution platform to search on")]
+        platform: DistributionPlatform,
+    ) -> FieldResult<i32> {
+        Publisher::count_by_distribution_platform(&context.db, platform).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Query the protected desired service configuration of one publisher. Readable only by a superuser or by a PUBLISHER_USER of that publisher"
+    )]
+    fn publisher_service_configuration(
+        context: &Context,
+        #[graphql(description = "Thoth publisher ID to search on")] publisher_id: Uuid,
+    ) -> FieldResult<PublisherServiceConfiguration> {
+        load_protected_configuration(context, publisher_id)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Query the protected desired service configuration of every publisher, with the metadata of its latest recorded change. Superuser only"
+    )]
+    // The report's filter set is fixed by the specification: publishers,
+    // packages and enabled platforms, plus pagination and ordering. Each is an
+    // independent, named GraphQL argument, so collapsing them into a struct
+    // would change the public contract.
+    #[allow(clippy::too_many_arguments)]
+    fn publisher_service_configurations(
+        context: &Context,
+        #[graphql(
+            default = vec![],
+            description = "If set, only shows results for publishers with these IDs"
+        )]
+        publishers: Option<Vec<Uuid>>,
+        #[graphql(
+            default = vec![],
+            description = "If set, only shows results for publishers with these subscription packages"
+        )]
+        packages: Option<Vec<ThothPackage>>,
+        #[graphql(
+            default = vec![],
+            description = "If set, only shows results for publishers that have every one of these distribution platforms enabled. Multiple values narrow the results rather than widening them"
+        )]
+        enabled_platforms: Option<Vec<DistributionPlatform>>,
+        #[graphql(default = 100, description = "The number of items to return")] limit: Option<i32>,
+        #[graphql(default = 0, description = "The number of items to skip")] offset: Option<i32>,
+        #[graphql(
+            default = PublisherOrderBy::default(),
+            description = "The order in which to sort the results. Results are always additionally sorted by publisher ID ascending, so pagination is deterministic"
+        )]
+        order: Option<PublisherOrderBy>,
+    ) -> FieldResult<Vec<PublisherServiceConfigurationSummary>> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                PublisherServiceConfiguration::all_summaries(
+                    &context.db,
+                    limit.unwrap_or_default(),
+                    offset.unwrap_or_default(),
+                    order.unwrap_or_default(),
+                    publishers.unwrap_or_default(),
+                    packages.unwrap_or_default(),
+                    enabled_platforms.unwrap_or_default(),
+                )
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Get the total number of publishers matching a protected service configuration report filter. Superuser only"
+    )]
+    fn publisher_service_configuration_count(
+        context: &Context,
+        #[graphql(
+            default = vec![],
+            description = "If set, only counts publishers with these IDs"
+        )]
+        publishers: Option<Vec<Uuid>>,
+        #[graphql(
+            default = vec![],
+            description = "If set, only counts publishers with these subscription packages"
+        )]
+        packages: Option<Vec<ThothPackage>>,
+        #[graphql(
+            default = vec![],
+            description = "If set, only counts publishers that have every one of these distribution platforms enabled. Multiple values narrow the results rather than widening them"
+        )]
+        enabled_platforms: Option<Vec<DistributionPlatform>>,
+    ) -> FieldResult<i32> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                PublisherServiceConfiguration::count(
+                    &context.db,
+                    publishers.unwrap_or_default(),
+                    packages.unwrap_or_default(),
+                    enabled_platforms.unwrap_or_default(),
+                )
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
     #[graphql(description = "Query the full list of imprints")]
     fn imprints(
         context: &Context,
@@ -700,6 +923,37 @@ impl QueryRoot {
         #[graphql(description = "Thoth contributor ID to search on")] contributor_id: Uuid,
     ) -> FieldResult<Contributor> {
         Contributor::from_id(&context.db, &contributor_id).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Query contributors by an exact set of ORCID identifiers. Intended for bulk \
+                       import, which would otherwise issue one request per ORCID. Values must be \
+                       supplied in the representation Thoth stores \
+                       (`https://orcid.org/XXXX-XXXX-XXXX-XXXX`); matching is exact equality, so \
+                       partial identifiers never match and no normalisation is applied. Unknown \
+                       ORCIDs are omitted, and each matching contributor is returned at most once \
+                       however often it is requested."
+    )]
+    fn contributors_by_orcids(
+        context: &Context,
+        #[graphql(
+            description = "The ORCIDs to resolve, in Thoth's stored representation. At most 1000 \
+                           values per request; split larger sets into explicit client-side batches."
+        )]
+        orcids: Vec<Orcid>,
+    ) -> FieldResult<Vec<Contributor>> {
+        // Bound the input before any database access: an over-sized request is
+        // rejected outright rather than silently truncated.
+        if orcids.len() > MAX_CONTRIBUTOR_ORCID_BATCH {
+            return Err(FieldError::new(
+                format!(
+                    "A maximum of {MAX_CONTRIBUTOR_ORCID_BATCH} ORCIDs may be requested at once, but {} were supplied. Split the request into smaller batches.",
+                    orcids.len()
+                ),
+                juniper::Value::null(),
+            ));
+        }
+        Contributor::from_orcids(&context.db, &orcids).map_err(Into::into)
     }
 
     #[graphql(description = "Get the total number of contributors")]
@@ -1241,6 +1495,11 @@ impl QueryRoot {
             description = "The order in which to sort the results"
         )]
         order: Option<InstitutionOrderBy>,
+        #[graphql(
+            default = vec![],
+            description = "If set, only shows institutions with these ROR statuses. Absent or empty means every status"
+        )]
+        ror_statuses: Option<Vec<RorStatus>>,
     ) -> FieldResult<Vec<Institution>> {
         Institution::all(
             &context.db,
@@ -1251,7 +1510,7 @@ impl QueryRoot {
             vec![],
             None,
             None,
-            vec![],
+            ror_statuses.unwrap_or_default(),
             vec![],
             None,
             None,
@@ -1275,9 +1534,22 @@ impl QueryRoot {
             description = "A query string to search. This argument is a test, do not rely on it. At present it simply searches for case insensitive literals on institution_name, ror and institution_doi"
         )]
         filter: Option<String>,
+        #[graphql(
+            default = vec![],
+            description = "If set, only counts institutions with these ROR statuses. Absent or empty means every status"
+        )]
+        ror_statuses: Option<Vec<RorStatus>>,
     ) -> FieldResult<i32> {
-        Institution::count(&context.db, filter, vec![], vec![], vec![], None, None)
-            .map_err(Into::into)
+        Institution::count(
+            &context.db,
+            filter,
+            vec![],
+            ror_statuses.unwrap_or_default(),
+            vec![],
+            None,
+            None,
+        )
+        .map_err(Into::into)
     }
 
     #[graphql(description = "Query the full list of fundings")]
@@ -1371,6 +1643,24 @@ impl QueryRoot {
     fn affiliation_count(context: &Context) -> FieldResult<i32> {
         Affiliation::count(&context.db, None, vec![], vec![], vec![], None, None)
             .map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Public, read-only filter values for the works of a set of publishers: the publishers, and the series, language codes, work types, funding institutions and contributor-affiliation institutions of their works. No login is needed. Every list is complete, deduplicated and sorted, or the request fails; no list is ever truncated. At most 100 publishers are accepted, and only one workFilterOptions field may be requested per HTTP request"
+    )]
+    fn work_filter_options(
+        context: &Context,
+        #[graphql(
+            description = "The publishers whose works' filter values to list: 1 to 100 distinct IDs"
+        )]
+        publisher_ids: Vec<Uuid>,
+    ) -> FieldResult<WorkFilterOptions> {
+        read_work_filter_options(
+            &context.db,
+            &context.work_filter_options_claims,
+            &publisher_ids,
+        )
+        .map_err(IntoFieldError::into_field_error)
     }
 
     #[graphql(description = "Query the full list of references")]
@@ -1935,5 +2225,383 @@ impl QueryRoot {
     fn me(context: &Context) -> FieldResult<Me> {
         let user = context.require_authentication()?;
         user.to_me(context)
+    }
+
+    #[graphql(
+        description = "The identity administration settings of this API. Superuser only. Makes no call to the identity provider"
+    )]
+    fn identity_status(context: &Context) -> FieldResult<IdentityStatus> {
+        identity_reads::identity_status(context)
+    }
+
+    #[graphql(
+        description = "Who has access to one publisher, with each person's roles judged against the publisher's package, read live from the identity provider. Superuser only. Refused unless identity reads are enabled; a failed or incomplete read is an error, never an empty list"
+    )]
+    async fn identity_publisher_access(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+    ) -> FieldResult<IdentityPublisherAccess> {
+        identity_reads::identity_publisher_access(context, publisher_id).await
+    }
+
+    #[graphql(
+        description = "One person and every grant they hold in the managed project, read live from the identity provider. Null when the identity provider knows neither the account nor a grant. Superuser only. Refused unless identity reads are enabled"
+    )]
+    async fn identity_person(
+        context: &Context,
+        #[graphql(description = "The identity provider's user ID (decimal digits)")]
+        user_id: String,
+    ) -> FieldResult<Option<IdentityAccount>> {
+        identity_reads::identity_account(context, user_id).await
+    }
+
+    #[graphql(
+        description = "Look up one metric platform by its stable code. Superuser only. This is an administrative lookup, not a public registry query: it returns exactly one platform and offers no listing, search, filter or pagination"
+    )]
+    fn metric_platform_by_code(
+        context: &Context,
+        #[graphql(
+            description = "The platform's stable code, matched exactly. Codes are never trimmed, case-folded or otherwise normalised, so a case or whitespace variant is a different code"
+        )]
+        code: String,
+    ) -> FieldResult<MetricPlatform> {
+        context
+            .require_superuser()
+            .and_then(|_| metric_platform_by_code(&context.db, &code))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Look up one metric measure by its stable code. Superuser only. This is an administrative lookup, not a public registry query: it returns exactly one measure and offers no listing, search, filter or pagination"
+    )]
+    fn metric_measure_by_code(
+        context: &Context,
+        #[graphql(
+            description = "The measure's stable code, matched exactly. Codes are never trimmed, case-folded or otherwise normalised, so a case or whitespace variant is a different code"
+        )]
+        code: String,
+    ) -> FieldResult<MetricMeasure> {
+        context
+            .require_superuser()
+            .and_then(|_| metric_measure_by_code(&context.db, &code))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Look up one metric platform/measure mapping by the stable codes of its platform and measure. Superuser only. This is an administrative lookup, not a public registry query"
+    )]
+    fn metric_platform_measure_by_codes(
+        context: &Context,
+        #[graphql(description = "The platform's stable code, matched exactly")]
+        platform_code: String,
+        #[graphql(description = "The measure's stable code, matched exactly")] measure_code: String,
+    ) -> FieldResult<MetricPlatformMeasure> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                metric_platform_measure_by_codes(&context.db, &platform_code, &measure_code)
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Look up one metric source by its stable code. Superuser only. This is an administrative lookup, not a public registry query: it returns exactly one source and offers no listing, search, filter or pagination"
+    )]
+    fn metric_source_by_code(
+        context: &Context,
+        #[graphql(
+            description = "The source's stable code, matched exactly. Codes are never trimmed, case-folded or otherwise normalised, so a case or whitespace variant is a different code"
+        )]
+        code: String,
+    ) -> FieldResult<MetricSource> {
+        context
+            .require_superuser()
+            .and_then(|_| metric_source_by_code(&context.db, &code))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Look up one metric source account by its globally unique stable code. Superuser only. This is an administrative lookup, not a public registry query: it returns exactly one account, offers no listing, search, filter or pagination, and never exposes a stored configuration outside the supported representations"
+    )]
+    fn metric_source_account_by_code(
+        context: &Context,
+        #[graphql(
+            description = "The account's stable code, matched exactly. Codes are never trimmed, case-folded or otherwise normalised, so a case or whitespace variant is a different code"
+        )]
+        code: String,
+    ) -> FieldResult<MetricSourceAccount> {
+        context
+            .require_superuser()
+            .and_then(|_| metric_source_account_by_code(&context.db, &code))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    // ----------------------------------------------------------------------
+    // Protected Metrics read service (`MET-WP4-02`)
+    //
+    // Exactly these three fields make up the MOM-1 read surface, and each one
+    // requires exactly `METRICS_READ_SERVICE` through the one central guard
+    // before any Metrics-specific database access. No other role satisfies
+    // that guard: `SUPERUSER`, `METRICS_INGEST_SERVICE`,
+    // `DISSEMINATION_WORKER` and every publisher-scoped role are refused.
+    // Holding the role never supplies publisher entitlement; the dashboard
+    // additionally requires `METRICS_DASHBOARD` for every selected publisher
+    // inside its own read (`MET-WP4-03B`).
+    // ----------------------------------------------------------------------
+
+    #[graphql(
+        description = "Coverage-aware Metrics totals, timeline, countries and institutions for one bounded request. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Absent totals and timeline values are null unless complete coverage justifies a zero, country and institution rows list only known values, and the response reports its coverage, freshness and warnings. A request intersecting Metrics reported for a reporting period fails with METRIC_QUERY_UNSUPPORTED_SOURCE_GRAIN, and so does one intersecting Metrics reported for a whole month unless this server serves monthly Metrics, and likewise one reported for a whole quarter; a served month or quarter counts only in a value whose dates contain all of it, and where days of that month or quarter are also reported the days are served and the month or quarter is marked incomplete"
+    )]
+    fn metric_dashboard(
+        context: &Context,
+        #[graphql(description = "The bounded dashboard request")] input: MetricDashboardInput,
+    ) -> FieldResult<MetricDashboard> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| read_metric_dashboard(&context.db, &input, context.metric_month_serving))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Citation links of the selected publishers' works as a bounded, paginated read with a summary, read in one snapshot. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Works the source does not know are counted as not found, never as zero, and unconfirmed works are counted apart because their links may be out of date. Counts are never summed across sources. Refused as METRIC_CITATIONS_NOT_SERVED while this server does not serve citations"
+    )]
+    fn metric_citations(
+        context: &Context,
+        #[graphql(description = "The bounded request")] input: MetricCitationsInput,
+    ) -> FieldResult<MetricCitations> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| read_citations(&context.db, context.metric_citations_serving, &input))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "The cited works of the selected publishers with the number of active citation links each has, most cited first, as a bounded, paginated read in one snapshot. Requires the METRICS_READ_SERVICE role, and every selected publisher must be entitled to the Metrics dashboard. Counts are never summed across sources. Refused as METRIC_CITATIONS_NOT_SERVED while this server does not serve citations"
+    )]
+    fn metric_cited_works(
+        context: &Context,
+        #[graphql(description = "The bounded request")] input: MetricCitedWorksInput,
+    ) -> FieldResult<MetricCitedWorks> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| read_cited_works(&context.db, context.metric_citations_serving, &input))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "The version of the Metrics data a dashboard read is served from, which changes when the rollup frontier moves, so a service that caches dashboard reads can tell when to read again. Requires the METRICS_READ_SERVICE role. It takes no input, reads no publisher or value and does not use a dashboard read slot. It is not a coverage or freshness claim, so keep a maximum cache age as well"
+    )]
+    fn metric_data_version(context: &Context) -> FieldResult<MetricDataVersion> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| read_metric_data_version(&context.db))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "The next works of the claimed publisher to look up for a running citation refresh. Requires the METRICS_INGEST_SERVICE role. Works have a DOI, are not withdrawn or cancelled and were not looked up in the last seven days; a work submitted in this refresh is never returned again. `done` is true when nothing qualifying remains or the claim's cap of 400 works is reached."
+    )]
+    fn citation_refresh_works(
+        context: &Context,
+        #[graphql(description = "The claim, the refresh and the page position")]
+        input: CitationRefreshWorksInput,
+    ) -> FieldResult<CitationRefreshWorksPage> {
+        context
+            .require_metrics_ingest_service()
+            .map_err(IntoFieldError::into_field_error)?;
+        citation_refresh_works(&context.db, &input).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Every Metrics measure, enabled or disabled, ordered by code, so a service can select dashboard measures by ID. Requires the METRICS_READ_SERVICE role. At most 500 are returned; a larger registry is an error, never a truncated list"
+    )]
+    fn metric_measures(context: &Context) -> FieldResult<Vec<MetricMeasure>> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| list_metric_measures(&context.db))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Every Metrics platform, enabled or disabled, ordered by code, so a service can select dashboard platforms by ID. Requires the METRICS_READ_SERVICE role. At most 500 are returned; a larger registry is an error, never a truncated list"
+    )]
+    fn metric_platforms(context: &Context) -> FieldResult<Vec<MetricPlatform>> {
+        context
+            .require_metrics_read_service()
+            .map_err(MetricReadError::from)
+            .and_then(|_| list_metric_platforms(&context.db))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    // ----------------------------------------------------------------------
+    // Public widget read (`MET-WP4-WIDGET-01`, ADR-0014)
+    //
+    // Public and capability-gated: no role is required and the caller's
+    // identity is never read. The read is served only while the server switch
+    // is on and only for a work whose publisher holds `METRICS_WIDGET`; every
+    // check, bound and statement lives in `model::metric_widget`.
+    // ----------------------------------------------------------------------
+
+    #[graphql(
+        description = "Public, read-only Metrics for one work and, optionally, its child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables it and only for works whose publisher is entitled to the Metrics widget. Serves monthly timelines of at most 12 months, or quarterly or yearly timelines over all history, and only one metricWidget field may be requested at a time"
+    )]
+    fn metric_widget(
+        context: &Context,
+        #[graphql(
+            description = "The work, optional child works, the date range and the timeline grain"
+        )]
+        input: MetricWidgetInput,
+    ) -> FieldResult<MetricWidget> {
+        read_metric_widget(
+            &context.db,
+            context.metric_widget,
+            context.metric_month_serving,
+            &context.metric_widget_claims,
+            &input,
+        )
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Public, read-only citations of one work and, optionally, its listed child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables both the metric widget and its citations read, and only for works whose publisher is entitled to the Metrics widget. Pages of at most 50 links, newest first; the totals come with the first page only. Counts as the one metric widget field of a request"
+    )]
+    fn metric_widget_citations(
+        context: &Context,
+        #[graphql(
+            description = "The work, optional listed child works, page size and where to resume"
+        )]
+        input: MetricWidgetCitationsInput,
+    ) -> FieldResult<MetricWidgetCitations> {
+        read_metric_widget_citations(
+            &context.db,
+            context.metric_widget,
+            context.metric_widget_citations,
+            &context.metric_widget_claims,
+            &input,
+        )
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    // ----------------------------------------------------------------------
+    // Async job engine (`THOTH-ASYNC-01-ENGINE-01B`)
+    //
+    // One executor read, authorized through the executor map like the
+    // executor mutations, and four operator reads, each superuser only. No
+    // read returns a claim token, and attempts and status changes are read
+    // only one job at a time.
+    // ----------------------------------------------------------------------
+
+    #[graphql(
+        description = "The applied evidence of a claimed job's targets, ascending by key, for the executor to check before any write. Requires the DISSEMINATION_WORKER role and the job's current claim token"
+    )]
+    fn async_job_target_state(
+        context: &Context,
+        #[graphql(description = "The claimed job and its claim token")] input: AsyncJobClaimInput,
+    ) -> FieldResult<Vec<AsyncJobTargetState>> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    read_target_state_on(conn, context.async_registry, &claim)
+                })
+            })
+            .map(|states| states.into_iter().map(AsyncJobTargetState::from).collect())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "One async job with its attempts and status changes. Superuser only. No claim token is returned"
+    )]
+    fn async_job(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the async job")] async_job_id: Uuid,
+    ) -> FieldResult<AsyncJobDetail> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                with_engine_transaction(&context.db, |conn| {
+                    AsyncJobDetail::read(conn, async_job_id)
+                })
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Async jobs, newest first, a page at a time. Superuser only. No claim token is returned, and attempts and status changes are read one job at a time through asyncJob"
+    )]
+    fn async_jobs(
+        context: &Context,
+        #[graphql(description = "Which jobs to list; every job when absent")] filter: Option<
+            AsyncJobFilterInput,
+        >,
+        #[graphql(description = "How many jobs to return, from 1 to 100")] limit: i32,
+        #[graphql(description = "List the jobs after this position; the first page when absent")]
+        after: Option<AsyncJobListPositionInput>,
+    ) -> FieldResult<Vec<AsyncJob>> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                let filter = filter
+                    .as_ref()
+                    .map(AsyncJobFilter::from)
+                    .unwrap_or_default();
+                let after = after.as_ref().map(JobCursor::from);
+                with_engine_transaction(&context.db, |conn| {
+                    list_jobs(conn, &filter, after, i64::from(limit))
+                })
+            })
+            .map(|jobs| jobs.into_iter().map(AsyncJob::from).collect())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "The operational signals of each requested kind, or of every kind present in this server's registry or in the job table. Superuser only"
+    )]
+    fn async_job_kind_signals(
+        context: &Context,
+        #[graphql(
+            description = "Only these kinds; every kind when absent or empty. A kind present in neither the registry nor the job table is not listed"
+        )]
+        kinds: Option<Vec<String>>,
+    ) -> FieldResult<Vec<AsyncJobKindSignals>> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                with_engine_transaction(&context.db, |conn| {
+                    kind_signals_of(conn, context.async_registry, &kinds.unwrap_or_default())
+                })
+            })
+            .map(|signals| signals.into_iter().map(AsyncJobKindSignals::from).collect())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "When each executor last polled, claimed and renewed a lease, per executor name, identity and kind. Superuser only"
+    )]
+    fn async_job_executor_activity(
+        context: &Context,
+        #[graphql(
+            description = "Only rows with at least one of those instants at or after this one; every row when absent"
+        )]
+        since: Option<Timestamp>,
+    ) -> FieldResult<Vec<AsyncJobExecutorActivity>> {
+        context
+            .require_superuser()
+            .and_then(|_| {
+                with_engine_transaction(&context.db, |conn| {
+                    executor_activity_since(conn, since.map(instant))
+                })
+            })
+            .map(|rows| {
+                rows.into_iter()
+                    .map(AsyncJobExecutorActivity::from)
+                    .collect()
+            })
+            .map_err(IntoFieldError::into_field_error)
     }
 }

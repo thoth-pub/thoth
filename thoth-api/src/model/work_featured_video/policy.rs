@@ -15,7 +15,7 @@ use thoth_errors::{ThothError, ThothResult};
 /// - preventing manual update of auto-generated Thoth Hosting URLs
 pub struct WorkFeaturedVideoPolicy;
 
-fn ensure_work_is_book(db: &crate::db::PgPool, work_id: uuid::Uuid) -> ThothResult<()> {
+fn ensure_work_is_book(db: &crate::db::PgPool, work_id: crate::model::Uuid) -> ThothResult<()> {
     let work = Work::from_id(db, &work_id)?;
     if work.work_type == WorkType::BookChapter {
         Err(ThothError::ChapterBookMetadataError)
@@ -26,7 +26,7 @@ fn ensure_work_is_book(db: &crate::db::PgPool, work_id: uuid::Uuid) -> ThothResu
 
 fn ensure_no_hosted_file(
     db: &crate::db::PgPool,
-    work_featured_video_id: uuid::Uuid,
+    work_featured_video_id: crate::model::Uuid,
 ) -> ThothResult<()> {
     let file = File::from_work_featured_video_id(db, &work_featured_video_id)?;
     if file.is_some() {
