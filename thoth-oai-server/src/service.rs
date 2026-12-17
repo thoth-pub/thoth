@@ -129,19 +129,22 @@ struct WindowRead {
 }
 
 impl WindowRead {
+    /// A bound too far in the past or future to widen or to send is left
+    /// out: nothing lies beyond it, and the core checks every header anyway.
     fn new(window: Option<&DatestampWindow>) -> ThothResult<Self> {
-        let second = std::time::Duration::from_secs(1);
+        let second = chrono::Duration::seconds(1);
         let timestamp = |value: chrono::DateTime<chrono::Utc>| {
-            Timestamp::parse_from_rfc3339(&value.to_rfc3339())
+            Timestamp::parse_from_rfc3339(&value.to_rfc3339()).ok()
         };
         let after = window
             .and_then(|window| window.from)
-            .map(|from| timestamp(from - second).map(OaiUpdatedFilter::After))
-            .transpose()?;
+            .and_then(|from| from.checked_sub_signed(second))
+            .and_then(timestamp)
+            .map(OaiUpdatedFilter::After);
         let until = window
             .and_then(|window| window.until)
-            .map(|until| timestamp(until + second))
-            .transpose()?;
+            .and_then(|until| until.checked_add_signed(second))
+            .and_then(timestamp);
         Ok(match (after, until) {
             (None, None) => Self {
                 filter: None,
@@ -908,6 +911,31 @@ mod tests {
                 beyond: Some(OaiUpdatedFilter::After(stamp("2024-01-21T00:00:00Z")))
             }
         );
+    }
+
+    #[test]
+    fn a_bound_out_of_range_is_left_out_instead_of_failing() {
+        let none = WindowRead {
+            filter: None,
+            oldest_first: false,
+            beyond: None,
+        };
+        for window in [
+            DatestampWindow {
+                from: Some(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+                until: None,
+            },
+            DatestampWindow {
+                from: None,
+                until: Some(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+            },
+            DatestampWindow {
+                from: Some(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+                until: Some(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+            },
+        ] {
+            assert_eq!(WindowRead::new(Some(&window)).unwrap(), none);
+        }
     }
 
     #[test]
