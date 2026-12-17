@@ -54,27 +54,22 @@ pub struct OaiWorkScope {
     pub updated_at_with_relations: Timestamp,
 }
 
-/// Narrows the OAI-PMH list queries by `updatedAtWithRelations`. Both bounds
-/// are strict, as the API's `TimeExpression` is.
+/// The position of one work in the OAI-PMH lists, which are ordered by
+/// `updatedAtWithRelations` and then `workId`, both ascending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OaiUpdatedFilter {
-    After(Timestamp),
-    Before(Timestamp),
+pub struct OaiWorkCursor {
+    pub updated_at_with_relations: Timestamp,
+    pub work_id: Uuid,
 }
 
-macro_rules! oai_time_expression {
-    ($module:ident, $filter:expr) => {
-        $filter.map(|filter| match filter {
-            OaiUpdatedFilter::After(timestamp) => $module::TimeExpression {
-                timestamp,
-                expression: $module::Expression::GREATER_THAN,
-            },
-            OaiUpdatedFilter::Before(timestamp) => $module::TimeExpression {
-                timestamp,
-                expression: $module::Expression::LESS_THAN,
-            },
-        })
-    };
+impl OaiWorkCursor {
+    /// The position before every work.
+    pub fn start() -> Self {
+        Self {
+            updated_at_with_relations: Timestamp::default(),
+            work_id: Uuid::nil(),
+        }
+    }
 }
 
 /// Maximum number of allowed request retries attempts.
@@ -323,23 +318,31 @@ impl ThothClient {
         }
     }
 
-    /// `updated` narrows the list, and `oldest_first` orders it by
-    /// ascending `updatedAtWithRelations` (the default is newest first).
+    /// One page of the works that come after `after`, oldest change first.
+    /// `updated_before` leaves out works updated at or after that time.
+    ///
+    /// Pages follow one another by passing the position of the last work
+    /// returned, so no unchanged work is skipped when others are updated
+    /// between two pages.
     pub async fn get_oai_works(
         &self,
         publishers: Option<Vec<Uuid>>,
         limit: i64,
-        offset: i64,
         parameters: QueryParameters,
-        updated: Option<OaiUpdatedFilter>,
-        oldest_first: bool,
+        after: OaiWorkCursor,
+        updated_before: Option<Timestamp>,
     ) -> ThothResult<Vec<Work>> {
         let mut variables: oai_works_query::Variables =
-            WorksQueryVariables::new(publishers, limit, offset, parameters).into();
-        variables.updated_at_with_relations = oai_time_expression!(oai_works_query, updated);
-        if oldest_first {
-            variables.direction = oai_works_query::Direction::ASC;
-        }
+            WorksQueryVariables::new(publishers, limit, 0, parameters).into();
+        variables.after = oai_works_query::WorkCursor {
+            updated_at_with_relations: after.updated_at_with_relations,
+            work_id: after.work_id,
+        };
+        variables.updated_at_with_relations =
+            updated_before.map(|timestamp| oai_works_query::TimeExpression {
+                timestamp,
+                expression: oai_works_query::Expression::LESS_THAN,
+            });
         let request_body = OaiWorksQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_works_query::ResponseData> =
@@ -350,23 +353,31 @@ impl ThothClient {
         }
     }
 
-    /// `updated` narrows the list, and `oldest_first` orders it by
-    /// ascending `updatedAtWithRelations` (the default is newest first).
+    /// One page of the books that come after `after`, oldest change first.
+    /// `updated_before` leaves out books updated at or after that time.
+    ///
+    /// Pages follow one another by passing the position of the last work
+    /// returned, so no unchanged work is skipped when others are updated
+    /// between two pages.
     pub async fn get_oai_books(
         &self,
         publishers: Option<Vec<Uuid>>,
         limit: i64,
-        offset: i64,
         parameters: QueryParameters,
-        updated: Option<OaiUpdatedFilter>,
-        oldest_first: bool,
+        after: OaiWorkCursor,
+        updated_before: Option<Timestamp>,
     ) -> ThothResult<Vec<Work>> {
         let mut variables: oai_books_query::Variables =
-            WorksQueryVariables::new(publishers, limit, offset, parameters).into();
-        variables.updated_at_with_relations = oai_time_expression!(oai_books_query, updated);
-        if oldest_first {
-            variables.direction = oai_books_query::Direction::ASC;
-        }
+            WorksQueryVariables::new(publishers, limit, 0, parameters).into();
+        variables.after = oai_books_query::WorkCursor {
+            updated_at_with_relations: after.updated_at_with_relations,
+            work_id: after.work_id,
+        };
+        variables.updated_at_with_relations =
+            updated_before.map(|timestamp| oai_books_query::TimeExpression {
+                timestamp,
+                expression: oai_books_query::Expression::LESS_THAN,
+            });
         let request_body = OaiBooksQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_books_query::ResponseData> =
@@ -377,15 +388,8 @@ impl ThothClient {
         }
     }
 
-    pub async fn get_oai_work_count(
-        &self,
-        publishers: Option<Vec<Uuid>>,
-        updated: Option<OaiUpdatedFilter>,
-    ) -> ThothResult<i64> {
-        let variables = oai_work_count_query::Variables {
-            publishers,
-            updated_at_with_relations: oai_time_expression!(oai_work_count_query, updated),
-        };
+    pub async fn get_oai_work_count(&self, publishers: Option<Vec<Uuid>>) -> ThothResult<i64> {
+        let variables = oai_work_count_query::Variables { publishers };
         let request_body = OaiWorkCountQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_work_count_query::ResponseData> =
@@ -396,15 +400,8 @@ impl ThothClient {
         }
     }
 
-    pub async fn get_oai_book_count(
-        &self,
-        publishers: Option<Vec<Uuid>>,
-        updated: Option<OaiUpdatedFilter>,
-    ) -> ThothResult<i64> {
-        let variables = oai_book_count_query::Variables {
-            publishers,
-            updated_at_with_relations: oai_time_expression!(oai_book_count_query, updated),
-        };
+    pub async fn get_oai_book_count(&self, publishers: Option<Vec<Uuid>>) -> ThothResult<i64> {
+        let variables = oai_book_count_query::Variables { publishers };
         let request_body = OaiBookCountQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_book_count_query::ResponseData> =

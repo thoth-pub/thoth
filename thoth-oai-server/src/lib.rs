@@ -305,9 +305,11 @@ impl OaiProvider for OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
-        window: Option<&DatestampWindow>,
+        // Only asked for `completeListSize`, which this repository omits
+        // whenever a datestamp window is given.
+        _window: Option<&DatestampWindow>,
     ) -> Result<i64, ProviderError<Self::Error>> {
-        self.list_source_count(metadata_prefix, set, window)
+        self.list_source_count(metadata_prefix, set)
             .await
             .map_err(map_list_source_provider_error)
     }
@@ -317,12 +319,26 @@ impl OaiProvider for OaiService {
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
         window: Option<&DatestampWindow>,
-        offset: i64,
+        after: Option<&str>,
         limit: i64,
     ) -> Result<Vec<Self::ListEntry>, ProviderError<Self::Error>> {
-        self.list_source_batch(metadata_prefix, set, window, offset, limit)
+        let after = after
+            .map(|after| {
+                OaiService::parse_work_cursor(after).ok_or_else(|| {
+                    ProviderError::Protocol(CoreProtocolError {
+                        code: "badResumptionToken",
+                        message: "Invalid resumptionToken".to_string(),
+                    })
+                })
+            })
+            .transpose()?;
+        self.list_source_batch(metadata_prefix, set, window, after, limit)
             .await
             .map_err(map_list_source_provider_error)
+    }
+
+    fn list_entry_cursor(&self, entry: &Self::ListEntry) -> String {
+        OaiService::work_cursor(entry)
     }
 
     fn list_entry_header(&self, entry: &Self::ListEntry) -> RecordHeader {
@@ -464,6 +480,9 @@ mod tests {
         directory: Vec<Value>,
         /// The variables of every list and count query received.
         list_requests: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        /// Works edited while the mock runs: work ID to its new update time.
+        updated_overrides:
+            std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     }
 
     #[derive(Clone, Default)]
@@ -760,8 +779,14 @@ mod tests {
     /// absent, null or empty publisher list selects every publisher, so a
     /// request that forgets the gate leaks in these tests too.
     fn filter_works_by_publishers(state: &MockGraphqlState, variables: &Value) -> Vec<Value> {
-        let active = state
-            .works
+        let overrides = state.updated_overrides.lock().expect("overrides").clone();
+        let mut works = state.works.clone();
+        for work in &mut works {
+            if let Some(updated) = work["workId"].as_str().and_then(|id| overrides.get(id)) {
+                work["updatedAtWithRelations"] = json!(updated);
+            }
+        }
+        let active = works
             .iter()
             .filter(|work| {
                 ["ACTIVE", "SUPERSEDED", "WITHDRAWN"]
@@ -805,10 +830,25 @@ mod tests {
             .collect()
     }
 
+    /// A work's place in the API's cursor order: update time, then ID.
+    fn work_position(updated: &Value, work_id: &Value) -> (chrono::DateTime<chrono::Utc>, Uuid) {
+        (
+            chrono::DateTime::parse_from_rfc3339(updated.as_str().expect("timestamp"))
+                .expect("RFC 3339 timestamp")
+                .to_utc(),
+            Uuid::parse_str(work_id.as_str().expect("work ID")).expect("UUID"),
+        )
+    }
+
+    /// As Thoth's API pages with `after`: the works strictly after the
+    /// cursor, ordered by update time and then ID, both ascending.
     fn paginate_works(mut works: Vec<Value>, variables: &Value) -> Vec<Value> {
-        if variables.get("direction").and_then(Value::as_str) == Some("ASC") {
-            works.reverse();
-        }
+        let after = &variables["after"];
+        let after = work_position(&after["updatedAtWithRelations"], &after["workId"]);
+        let position =
+            |work: &Value| work_position(&work["updatedAtWithRelations"], &work["workId"]);
+        works.retain(|work| position(work) > after);
+        works.sort_by_key(position);
         let offset = variables.get("offset").and_then(Value::as_i64).unwrap_or(0);
         let limit = variables
             .get("limit")
@@ -842,6 +882,7 @@ mod tests {
             directory: publishers.clone(),
             publishers,
             list_requests: Default::default(),
+            updated_overrides: Default::default(),
         }
     }
 
@@ -1738,8 +1779,17 @@ mod tests {
             decoded_filtered.granularity,
             Some(DatestampGranularity::Day)
         );
-        assert!(decoded_filtered.scan_offset.is_some());
-        assert_eq!(decoded_filtered.returned_count, Some(50));
+        // The token names the last work read, never a row number.
+        let position = decoded_filtered
+            .after
+            .as_deref()
+            .and_then(OaiService::parse_work_cursor)
+            .expect("work cursor");
+        assert_eq!(
+            position.updated_at_with_relations.to_rfc3339(),
+            "2024-12-29T12:00:00+00:00"
+        );
+        assert_eq!(decoded_filtered.returned_count, 50);
 
         let filtered_second_req = test::TestRequest::get()
             .uri(&format!(
@@ -1779,7 +1829,28 @@ mod tests {
         let legacy_response = test::call_service(&app, legacy_req).await;
         let legacy_body = String::from_utf8(test::read_body(legacy_response).await.to_vec())
             .expect("legacy response body UTF-8");
-        assert!(legacy_body.contains("<ListIdentifiers>"));
+        // A token that counted rows is refused, not restarted from the top.
+        assert!(legacy_body.contains("<error code=\"badResumptionToken\">"));
+
+        let forged_token = encode_resumption_token(ResumptionToken {
+            after: Some("50".to_string()),
+            metadata_prefix: MetadataPrefix::OaiDc,
+            set: None,
+            identifiers_only: true,
+            from: None,
+            until: None,
+            granularity: None,
+            returned_count: 50,
+        });
+        let forged_req = test::TestRequest::get()
+            .uri(&format!(
+                "/oai?verb=ListIdentifiers&resumptionToken={forged_token}"
+            ))
+            .to_request();
+        let forged_response = test::call_service(&app, forged_req).await;
+        let forged_body = String::from_utf8(test::read_body(forged_response).await.to_vec())
+            .expect("forged response body UTF-8");
+        assert!(forged_body.contains("<error code=\"badResumptionToken\">"));
 
         let malformed_req = test::TestRequest::get()
             .uri("/oai?verb=ListIdentifiers&resumptionToken=not-a-token")
@@ -1834,7 +1905,7 @@ mod tests {
         assert!(second_body.contains("<resumptionToken cursor=\"50\">"));
         let second_token = extract_resumption_token(&second_body).expect("second token");
         let decoded_second = decode_resumption_token(&second_token).unwrap();
-        assert_eq!(decoded_second.returned_count, Some(100));
+        assert_eq!(decoded_second.returned_count, 100);
 
         let third_req = test::TestRequest::get()
             .uri(&format!(
@@ -1880,16 +1951,19 @@ mod tests {
         assert_eq!(count_occurrences(&first_body, "<header>"), 50);
         assert!(!first_body.contains("<resumptionToken"));
 
+        // A token that points at the last work of the range.
         let stale_token = encode_resumption_token(ResumptionToken {
-            offset: 50,
+            after: Some(format!(
+                "2024-12-31T12:00:00+00:00|{}",
+                Uuid::from_u128(0x1000_0000_0000_0000_0000_0000_0000_0000)
+            )),
             metadata_prefix: MetadataPrefix::OaiDc,
             set: None,
             identifiers_only: true,
             from: Some("2024-11-12".to_string()),
             until: Some("2024-12-31".to_string()),
             granularity: Some(DatestampGranularity::Day),
-            scan_offset: Some(50),
-            returned_count: Some(50),
+            returned_count: 50,
         });
         let continuation_req = test::TestRequest::get()
             .uri(&format!(
@@ -2721,79 +2795,157 @@ mod tests {
                     .collect(),
             )
         };
-        // (query, days listed, filter sent, direction sent, counts asked)
+        let start =
+            json!({"updatedAtWithRelations": "1970-01-01T00:00:00Z", "workId": Uuid::nil()});
+        // (query, days listed, position sent, upper bound sent)
         let cases = [
             (
                 "from=2024-03-07",
                 7..=9,
-                json!({"timestamp": "2024-03-06T23:59:59Z", "expression": "GREATER_THAN"}),
-                "DESC",
-                1,
+                json!({"updatedAtWithRelations": "2024-03-07T00:00:00Z", "workId": Uuid::nil()}),
+                Value::Null,
             ),
             (
                 "until=2024-03-02",
                 1..=2,
+                start.clone(),
                 json!({"timestamp": "2024-03-03T00:00:00Z", "expression": "LESS_THAN"}),
-                "DESC",
-                1,
             ),
             (
                 "from=2024-03-03T12:00:00Z&until=2024-03-05T12:00:00Z",
                 3..=5,
-                json!({"timestamp": "2024-03-03T11:59:59Z", "expression": "GREATER_THAN"}),
-                "ASC",
-                2,
+                json!({"updatedAtWithRelations": "2024-03-03T12:00:00Z", "workId": Uuid::nil()}),
+                json!({"timestamp": "2024-03-05T12:00:01Z", "expression": "LESS_THAN"}),
             ),
         ];
-        for (arguments, days, filter, direction, counts) in cases {
-            let state = state();
-            let requests = state.list_requests.clone();
-            let query = format!("verb=ListIdentifiers&metadataPrefix=oai_dc&{arguments}");
-            let body = oai_bodies(state, &[&query]).await.remove(0);
-            for day in 1..=9 {
-                assert_eq!(
-                    body.contains(&OaiService::oai_identifier(work_id(day))),
-                    days.contains(&day),
-                    "{arguments}, day {day}: {body}"
-                );
-            }
+        for prefix in ["oai_dc", "marcxml"] {
+            for (arguments, days, after, before) in &cases {
+                let state = state();
+                let requests = state.list_requests.clone();
+                let query = format!("verb=ListIdentifiers&metadataPrefix={prefix}&{arguments}");
+                let body = oai_bodies(state, &[&query]).await.remove(0);
+                for day in 1..=9 {
+                    assert_eq!(
+                        body.contains(&OaiService::oai_identifier(work_id(day))),
+                        days.contains(&day),
+                        "{prefix} {arguments}, day {day}: {body}"
+                    );
+                }
 
-            let requests = requests.lock().expect("list requests").clone();
-            let lists: Vec<&Value> = requests
-                .iter()
-                .filter(|variables| variables.get("limit").is_some())
-                .collect();
-            assert!(!lists.is_empty(), "{arguments}");
-            for variables in &lists {
-                assert_eq!(variables["updatedAtWithRelations"], filter, "{arguments}");
-                assert_eq!(variables["direction"], direction, "{arguments}");
-                // Only the window was read: nothing was paged past it.
-                assert_eq!(variables["offset"], 0, "{arguments}");
-            }
-            assert_eq!(requests.len() - lists.len(), counts, "{arguments}");
-            // Every count is narrowed too, and never to "everything".
-            for variables in requests.iter().filter(|v| v.get("limit").is_none()) {
-                assert!(
-                    variables["updatedAtWithRelations"].is_object(),
-                    "{arguments}"
+                // One read, of the window alone, and no count: the list size
+                // is not reported for a window.
+                let requests = requests.lock().expect("list requests").clone();
+                assert_eq!(requests.len(), 1, "{prefix} {arguments}: {requests:?}");
+                assert_eq!(requests[0]["after"], *after, "{prefix} {arguments}");
+                assert_eq!(
+                    requests[0]["updatedAtWithRelations"], *before,
+                    "{prefix} {arguments}"
                 );
                 assert_eq!(
-                    variables["publishers"],
+                    requests[0]["publishers"],
                     json!([PUBLISHER_ID]),
-                    "{arguments}"
+                    "{prefix} {arguments}"
                 );
             }
         }
 
-        // With no window nothing is filtered and the newest record is first.
+        // With no window the list starts at the beginning, oldest first,
+        // and its size is counted once.
         let state = state();
         let requests = state.list_requests.clone();
-        oai_bodies(state, &["verb=ListIdentifiers&metadataPrefix=oai_dc"]).await;
-        for variables in requests.lock().expect("list requests").iter() {
-            assert!(variables["updatedAtWithRelations"].is_null());
-            if variables.get("limit").is_some() {
-                assert_eq!(variables["direction"], "DESC");
+        let body = oai_bodies(state, &["verb=ListIdentifiers&metadataPrefix=oai_dc"])
+            .await
+            .remove(0);
+        let first = body.find(&OaiService::oai_identifier(work_id(1))).unwrap();
+        let last = body.find(&OaiService::oai_identifier(work_id(9))).unwrap();
+        assert!(first < last, "{body}");
+        let requests = requests.lock().expect("list requests").clone();
+        let (lists, counts): (Vec<&Value>, Vec<&Value>) = requests
+            .iter()
+            .partition(|variables| variables.get("limit").is_some());
+        assert_eq!((lists.len(), counts.len()), (1, 1), "{requests:?}");
+        assert_eq!(lists[0]["after"], start);
+        assert!(lists[0]["updatedAtWithRelations"].is_null());
+    }
+
+    #[actix_web::test]
+    async fn a_harvest_skips_nothing_when_a_delivered_work_is_edited_between_pages() {
+        // 120 works in March. Works share their update time in threes, as
+        // after a publisher-wide change, so a page boundary falls inside a tie.
+        let work_id = |index: usize| Uuid::from_u128(0x8000 + index as u128);
+        let state = || {
+            mock_graphql_state(
+                (1..=120)
+                    .map(|index| {
+                        let minute = index / 3;
+                        make_work(
+                            work_id(index),
+                            &format!("2024-03-10T{:02}:{:02}:00.250Z", minute / 60, minute % 60),
+                            PUBLISHER_NAME,
+                            true,
+                            true,
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let identifiers = |body: &str| -> Vec<usize> {
+            body.split("<identifier>oai:thoth.pub:")
+                .skip(1)
+                .map(|rest| {
+                    let id = Uuid::parse_str(rest.split('<').next().unwrap()).unwrap();
+                    (id.as_u128() - 0x8000) as usize
+                })
+                .collect()
+        };
+        // (list arguments, whether the edited work comes again at the end)
+        let cases = [
+            (
+                "metadataPrefix=oai_dc&from=2024-03-01&until=2024-03-31",
+                false,
+            ),
+            ("metadataPrefix=oai_dc&until=2024-03-31", false),
+            (
+                "metadataPrefix=marcxml&from=2024-03-01&until=2024-03-31",
+                false,
+            ),
+            ("metadataPrefix=oai_dc&from=2024-03-01", true),
+            ("metadataPrefix=oai_dc", true),
+        ];
+        for (arguments, comes_again) in cases {
+            let state = state();
+            let mut seen = Vec::new();
+            let mut query = format!("verb=ListIdentifiers&{arguments}");
+            let mut pages = 0;
+            loop {
+                let body = oai_bodies(state.clone(), &[&query]).await.remove(0);
+                seen.extend(identifiers(&body));
+                pages += 1;
+                if pages == 1 {
+                    // Work 10 was on the first page. Editing it moves it to
+                    // April: out of an `until` range, and to the end of the
+                    // list otherwise.
+                    assert!(seen.contains(&10), "{arguments}");
+                    state
+                        .updated_overrides
+                        .lock()
+                        .expect("overrides")
+                        .insert(work_id(10).to_string(), "2024-04-15T09:00:00Z".to_string());
+                }
+                let Some(token) = extract_resumption_token(&body) else {
+                    break;
+                };
+                query = format!("verb=ListIdentifiers&resumptionToken={token}");
+                assert!(pages < 10, "{arguments}: the harvest does not end");
             }
+
+            // Counting rows, the second page would have begun at work 52.
+            let mut expected: Vec<usize> = (1..=120).collect();
+            if comes_again {
+                expected.push(10);
+            }
+            assert_eq!(seen, expected, "{arguments}");
+            assert_eq!(pages, 3, "{arguments}");
         }
     }
 

@@ -7,9 +7,7 @@ use oai_pmh::core::{DatestampWindow, MetadataPrefix};
 use quick_xml::{events::Event, Reader, Writer};
 use reqwest::Client;
 use thoth_api::model::Timestamp;
-use thoth_client::{
-    OaiUpdatedFilter, OaiWorkStatus, Publisher, QueryParameters, ThothClient, Work,
-};
+use thoth_client::{OaiWorkCursor, OaiWorkStatus, Publisher, QueryParameters, ThothClient, Work};
 use thoth_errors::{ThothError, ThothResult};
 use uuid::Uuid;
 
@@ -110,63 +108,48 @@ pub(crate) struct ExposedWork {
     pub deleted: bool,
 }
 
-/// How one datestamp window is read from Thoth's API, whose time filter
-/// takes a single strict bound.
+/// How one page of a list is read from Thoth's API: the works after a
+/// position, oldest change first, up to an optional time.
 ///
-/// The bounds are widened by a second, because a datestamp is a work's
-/// update time cut to whole seconds. The result may hold a few records just
-/// outside the window; the OAI-PMH core checks every header again.
+/// The repository's order is `updatedAtWithRelations`, then work ID. A page
+/// continues from the last work the previous one read, never from a row
+/// number, so a work that does not change is never skipped when others are
+/// updated during a harvest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WindowRead {
-    /// The filter of the list, and of its count.
-    filter: Option<OaiUpdatedFilter>,
-    /// Read oldest first. Only then are the first records of the list the
-    /// ones inside a window that has both bounds.
-    oldest_first: bool,
-    /// With both bounds: the records after the window, which the count
-    /// leaves out and the list reaches last.
-    beyond: Option<OaiUpdatedFilter>,
+struct PageRead {
+    after: OaiWorkCursor,
+    /// Leaves out works updated at or after this time: the second after
+    /// `until`, because a datestamp is an update time cut to whole seconds.
+    /// The OAI-PMH core checks every header against the window again.
+    updated_before: Option<Timestamp>,
 }
 
-impl WindowRead {
-    /// A bound too far in the past or future to widen or to send is left
-    /// out: nothing lies beyond it, and the core checks every header anyway.
-    fn new(window: Option<&DatestampWindow>) -> ThothResult<Self> {
-        let second = chrono::Duration::seconds(1);
+impl PageRead {
+    /// `after` is the position a resumption token carried. Without one the
+    /// list starts at the window's `from`, or at the very beginning.
+    ///
+    /// A bound too far in the past or future to send is left out: nothing
+    /// lies beyond it.
+    fn new(window: Option<&DatestampWindow>, after: Option<OaiWorkCursor>) -> Self {
         let timestamp = |value: chrono::DateTime<chrono::Utc>| {
             Timestamp::parse_from_rfc3339(&value.to_rfc3339()).ok()
         };
-        let after = window
+        let from = window
             .and_then(|window| window.from)
-            .and_then(|from| from.checked_sub_signed(second))
             .and_then(timestamp)
-            .map(OaiUpdatedFilter::After);
-        let until = window
+            // Every work updated at `from` or later comes after this.
+            .map(|from| OaiWorkCursor {
+                updated_at_with_relations: from,
+                work_id: Uuid::nil(),
+            });
+        let updated_before = window
             .and_then(|window| window.until)
-            .and_then(|until| until.checked_add_signed(second))
+            .and_then(|until| until.checked_add_signed(chrono::Duration::seconds(1)))
             .and_then(timestamp);
-        Ok(match (after, until) {
-            (None, None) => Self {
-                filter: None,
-                oldest_first: false,
-                beyond: None,
-            },
-            (Some(after), None) => Self {
-                filter: Some(after),
-                oldest_first: false,
-                beyond: None,
-            },
-            (None, Some(until)) => Self {
-                filter: Some(OaiUpdatedFilter::Before(until)),
-                oldest_first: false,
-                beyond: None,
-            },
-            (Some(after), Some(until)) => Self {
-                filter: Some(after),
-                oldest_first: true,
-                beyond: Some(OaiUpdatedFilter::After(until)),
-            },
-        })
+        Self {
+            after: after.or(from).unwrap_or_else(OaiWorkCursor::start),
+            updated_before,
+        }
     }
 }
 
@@ -311,44 +294,22 @@ impl OaiService {
             .await
     }
 
+    /// The number of records a list without a datestamp window holds, for
+    /// `completeListSize`. Paging does not depend on it.
     pub(crate) async fn list_source_count(
         &self,
         metadata_prefix: MetadataPrefix,
         set_spec: Option<&str>,
-        window: Option<&DatestampWindow>,
     ) -> ThothResult<i64> {
         let publishers = self.exposed_publisher_ids(set_spec).await?;
         if publishers.is_empty() {
             return Ok(0);
         }
-        let read = WindowRead::new(window)?;
-        let count = self
-            .source_count(metadata_prefix, publishers.clone(), read.filter)
-            .await?;
-        let Some(beyond) = read.beyond else {
-            return Ok(count);
-        };
-        let beyond = self
-            .source_count(metadata_prefix, publishers, Some(beyond))
-            .await?;
-        Ok((count - beyond).max(0))
-    }
-
-    async fn source_count(
-        &self,
-        metadata_prefix: MetadataPrefix,
-        publishers: Vec<Uuid>,
-        filter: Option<OaiUpdatedFilter>,
-    ) -> ThothResult<i64> {
         let publishers = Some(publishers);
         if metadata_prefix == MetadataPrefix::MarcXml {
-            self.thoth_client
-                .get_oai_book_count(publishers, filter)
-                .await
+            self.thoth_client.get_oai_book_count(publishers).await
         } else {
-            self.thoth_client
-                .get_oai_work_count(publishers, filter)
-                .await
+            self.thoth_client.get_oai_work_count(publishers).await
         }
     }
 
@@ -357,7 +318,7 @@ impl OaiService {
         metadata_prefix: MetadataPrefix,
         set_spec: Option<&str>,
         window: Option<&DatestampWindow>,
-        offset: i64,
+        after: Option<OaiWorkCursor>,
         limit: i64,
     ) -> ThothResult<Vec<Work>> {
         let publishers = self.exposed_publisher_ids(set_spec).await?;
@@ -365,17 +326,16 @@ impl OaiService {
             return Ok(Vec::new());
         }
         let publishers = Some(publishers);
-        let read = WindowRead::new(window)?;
+        let read = PageRead::new(window, after);
         let parameters = Self::query_parameters();
         if metadata_prefix == MetadataPrefix::MarcXml {
             self.thoth_client
                 .get_oai_books(
                     publishers,
                     limit,
-                    offset,
                     parameters,
-                    read.filter,
-                    read.oldest_first,
+                    read.after,
+                    read.updated_before,
                 )
                 .await
         } else {
@@ -383,13 +343,32 @@ impl OaiService {
                 .get_oai_works(
                     publishers,
                     limit,
-                    offset,
                     parameters,
-                    read.filter,
-                    read.oldest_first,
+                    read.after,
+                    read.updated_before,
                 )
                 .await
         }
+    }
+
+    /// The position of a work in the repository's order, as a resumption
+    /// token carries it: its exact update time and its ID.
+    pub(crate) fn work_cursor(work: &Work) -> String {
+        format!(
+            "{}|{}",
+            work.updated_at_with_relations.to_rfc3339(),
+            work.work_id
+        )
+    }
+
+    /// Reads back [`Self::work_cursor`]. The value returns from a harvester,
+    /// so anything else is refused.
+    pub(crate) fn parse_work_cursor(value: &str) -> Option<OaiWorkCursor> {
+        let (updated, work_id) = value.split_once('|')?;
+        Some(OaiWorkCursor {
+            updated_at_with_relations: Timestamp::parse_from_rfc3339(updated).ok()?,
+            work_id: Uuid::parse_str(work_id).ok()?,
+        })
     }
 
     /// The metadata of one exposed work, rendered by the export API.
@@ -856,85 +835,104 @@ mod tests {
     }
 
     #[test]
-    fn a_datestamp_window_is_read_with_one_widened_bound() {
+    fn a_page_starts_at_the_token_or_at_from_and_ends_a_second_after_until() {
         let at = |value: &str| {
             chrono::DateTime::parse_from_rfc3339(value)
                 .unwrap()
                 .to_utc()
         };
         let stamp = |value| Timestamp::parse_from_rfc3339(value).unwrap();
-        let from = at("2024-01-10T00:00:00Z");
-        let until = at("2024-01-20T23:59:59Z");
-        let after = OaiUpdatedFilter::After(stamp("2024-01-09T23:59:59Z"));
+        let window = DatestampWindow {
+            from: Some(at("2024-01-10T00:00:00Z")),
+            until: Some(at("2024-01-20T23:59:59Z")),
+        };
+        let from = OaiWorkCursor {
+            updated_at_with_relations: stamp("2024-01-10T00:00:00Z"),
+            work_id: Uuid::nil(),
+        };
+        let token = OaiWorkCursor {
+            updated_at_with_relations: stamp("2024-01-15T08:00:00.123456Z"),
+            work_id: Uuid::from_u128(7),
+        };
 
         assert_eq!(
-            WindowRead::new(None).unwrap(),
-            WindowRead {
-                filter: None,
-                oldest_first: false,
-                beyond: None
+            PageRead::new(None, None),
+            PageRead {
+                after: OaiWorkCursor::start(),
+                updated_before: None
             }
         );
         assert_eq!(
-            WindowRead::new(Some(&DatestampWindow {
-                from: Some(from),
-                until: None
-            }))
-            .unwrap(),
-            WindowRead {
-                filter: Some(after),
-                oldest_first: false,
-                beyond: None
+            PageRead::new(Some(&window), None),
+            PageRead {
+                after: from,
+                updated_before: Some(stamp("2024-01-21T00:00:00Z"))
+            }
+        );
+        // A token's position wins over `from`; `until` still applies.
+        assert_eq!(
+            PageRead::new(Some(&window), Some(token)),
+            PageRead {
+                after: token,
+                updated_before: Some(stamp("2024-01-21T00:00:00Z"))
             }
         );
         assert_eq!(
-            WindowRead::new(Some(&DatestampWindow {
-                from: None,
-                until: Some(until)
-            }))
-            .unwrap(),
-            WindowRead {
-                filter: Some(OaiUpdatedFilter::Before(stamp("2024-01-21T00:00:00Z"))),
-                oldest_first: false,
-                beyond: None
-            }
-        );
-        assert_eq!(
-            WindowRead::new(Some(&DatestampWindow {
-                from: Some(from),
-                until: Some(until)
-            }))
-            .unwrap(),
-            WindowRead {
-                filter: Some(after),
-                oldest_first: true,
-                beyond: Some(OaiUpdatedFilter::After(stamp("2024-01-21T00:00:00Z")))
-            }
+            PageRead::new(
+                Some(&DatestampWindow {
+                    from: None,
+                    until: window.until
+                }),
+                None
+            )
+            .after,
+            OaiWorkCursor::start()
         );
     }
 
     #[test]
     fn a_bound_out_of_range_is_left_out_instead_of_failing() {
-        let none = WindowRead {
-            filter: None,
-            oldest_first: false,
-            beyond: None,
-        };
-        for window in [
-            DatestampWindow {
-                from: Some(chrono::DateTime::<chrono::Utc>::MIN_UTC),
-                until: None,
-            },
-            DatestampWindow {
-                from: None,
-                until: Some(chrono::DateTime::<chrono::Utc>::MAX_UTC),
-            },
-            DatestampWindow {
+        let read = PageRead::new(
+            Some(&DatestampWindow {
                 from: Some(chrono::DateTime::<chrono::Utc>::MIN_UTC),
                 until: Some(chrono::DateTime::<chrono::Utc>::MAX_UTC),
-            },
+            }),
+            None,
+        );
+        assert_eq!(
+            read,
+            PageRead {
+                after: OaiWorkCursor::start(),
+                updated_before: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_work_cursor_round_trips_to_the_microsecond_and_refuses_anything_else() {
+        let cursor = OaiService::parse_work_cursor(
+            "2024-03-01T10:00:00.123456+00:00|5a08ff03-7d53-42a9-bfb5-7fc81c099c52",
+        )
+        .expect("cursor");
+        assert_eq!(
+            cursor.updated_at_with_relations.to_rfc3339(),
+            "2024-03-01T10:00:00.123456+00:00"
+        );
+        assert_eq!(
+            cursor.work_id,
+            Uuid::parse_str("5a08ff03-7d53-42a9-bfb5-7fc81c099c52").unwrap()
+        );
+        for invalid in [
+            "",
+            "50",
+            "2024-03-01T10:00:00Z",
+            "2024-03-01T10:00:00Z|not-a-uuid",
+            "yesterday|5a08ff03-7d53-42a9-bfb5-7fc81c099c52",
         ] {
-            assert_eq!(WindowRead::new(Some(&window)).unwrap(), none);
+            assert!(
+                OaiService::parse_work_cursor(invalid).is_none(),
+                "{invalid}"
+            );
         }
     }
 

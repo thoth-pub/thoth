@@ -3,7 +3,7 @@ use juniper::{FieldError, FieldResult};
 
 use super::types::inputs::{
     ContributionOrderBy, FundingOrderBy, IssueOrderBy, LanguageOrderBy, PriceOrderBy,
-    SubjectOrderBy, TimeExpression,
+    SubjectOrderBy, TimeExpression, WorkCursor,
 };
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimInput, AsyncJobDetail, AsyncJobExecutorActivity, AsyncJobFilterInput,
@@ -156,10 +156,29 @@ impl QueryRoot {
             description = "Only show results updated either before (less than) or after (greater than) the specified timestamp"
         )]
         updated_at_with_relations: Option<TimeExpression>,
+        #[graphql(
+            description = "If set, only shows the results that come after this position, ordered by updatedAtWithRelations and then workId, both ascending, whatever `order` says. Pass the values of the last work of a page to get the next page; unlike `offset`, this never skips a work when others are updated between pages"
+        )]
+        after: Option<WorkCursor>,
     ) -> FieldResult<Vec<Work>> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
+        }
+        if let Some(after) = after {
+            return Work::all_after_cursor(
+                &context.db,
+                limit.unwrap_or_default(),
+                offset.unwrap_or_default(),
+                (after.updated_at_with_relations, after.work_id),
+                filter,
+                publishers.unwrap_or_default(),
+                work_types.unwrap_or_default(),
+                statuses,
+                publication_date,
+                updated_at_with_relations,
+            )
+            .map_err(Into::into);
         }
         Work::all(
             &context.db,
@@ -300,10 +319,34 @@ impl QueryRoot {
             description = "Only show results updated either before (less than) or after (greater than) the specified timestamp"
         )]
         updated_at_with_relations: Option<TimeExpression>,
+        #[graphql(
+            description = "If set, only shows the results that come after this position, ordered by updatedAtWithRelations and then workId, both ascending, whatever `order` says. Pass the values of the last work of a page to get the next page; unlike `offset`, this never skips a work when others are updated between pages"
+        )]
+        after: Option<WorkCursor>,
     ) -> FieldResult<Vec<Work>> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
+        }
+        if let Some(after) = after {
+            return Work::all_after_cursor(
+                &context.db,
+                limit.unwrap_or_default(),
+                offset.unwrap_or_default(),
+                (after.updated_at_with_relations, after.work_id),
+                filter,
+                publishers.unwrap_or_default(),
+                vec![
+                    WorkType::Monograph,
+                    WorkType::EditedBook,
+                    WorkType::Textbook,
+                    WorkType::JournalIssue,
+                ],
+                statuses,
+                publication_date,
+                updated_at_with_relations,
+            )
+            .map_err(Into::into);
         }
         Work::all(
             &context.db,

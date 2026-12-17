@@ -355,7 +355,7 @@ query OaiWorksQuery(
     $relationsLimit: Int!,
     $referencesLimit: Int!,
     $updatedAtWithRelations: TimeExpression,
-    $direction: Direction!
+    $after: WorkCursor!
 ) {
     works(
         limit: $limit,
@@ -363,7 +363,8 @@ query OaiWorksQuery(
         publishers: $publishers,
         workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
         updatedAtWithRelations: $updatedAtWithRelations,
-        order: {field: UPDATED_AT_WITH_RELATIONS, direction: $direction}
+        after: $after,
+        order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
     ) {
         ...Work
     }
@@ -383,7 +384,7 @@ query OaiBooksQuery(
     $relationsLimit: Int!,
     $referencesLimit: Int!,
     $updatedAtWithRelations: TimeExpression,
-    $direction: Direction!
+    $after: WorkCursor!
 ) {
     books(
         limit: $limit,
@@ -391,31 +392,28 @@ query OaiBooksQuery(
         publishers: $publishers,
         workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
         updatedAtWithRelations: $updatedAtWithRelations,
-        order: {field: UPDATED_AT_WITH_RELATIONS, direction: $direction}
+        after: $after,
+        order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
     ) {
         ...Work
     }
 }
 
 query OaiWorkCountQuery(
-    $publishers: [Uuid!],
-    $updatedAtWithRelations: TimeExpression
+    $publishers: [Uuid!]
 ) {
     workCount(
         publishers: $publishers,
-        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
-        updatedAtWithRelations: $updatedAtWithRelations
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN]
     )
 }
 
 query OaiBookCountQuery(
-    $publishers: [Uuid!],
-    $updatedAtWithRelations: TimeExpression
+    $publishers: [Uuid!]
 ) {
     bookCount(
         publishers: $publishers,
-        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
-        updatedAtWithRelations: $updatedAtWithRelations
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN]
     )
 }
 

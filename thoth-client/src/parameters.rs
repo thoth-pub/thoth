@@ -295,7 +295,10 @@ impl From<WorksQueryVariables> for oai_works_query::Variables {
             limit: v.limit,
             offset: v.offset,
             updated_at_with_relations: None,
-            direction: oai_works_query::Direction::DESC,
+            after: oai_works_query::WorkCursor {
+                updated_at_with_relations: Default::default(),
+                work_id: Uuid::nil(),
+            },
             abstracts_limit: if v.parameters.with_abstracts {
                 FILTER_INCLUDE_ALL
             } else {
@@ -352,7 +355,10 @@ impl From<WorksQueryVariables> for oai_books_query::Variables {
             limit: v.limit,
             offset: v.offset,
             updated_at_with_relations: None,
-            direction: oai_books_query::Direction::DESC,
+            after: oai_books_query::WorkCursor {
+                updated_at_with_relations: Default::default(),
+                work_id: Uuid::nil(),
+            },
             abstracts_limit: if v.parameters.with_abstracts {
                 FILTER_INCLUDE_ALL
             } else {
@@ -639,7 +645,10 @@ mod tests {
                 references_limit: FILTER_INCLUDE_NONE,
                 titles_limit: FILTER_INCLUDE_CANONICAL,
                 updated_at_with_relations: None,
-                direction: oai_works_query::Direction::DESC,
+                after: oai_works_query::WorkCursor {
+                    updated_at_with_relations: Default::default(),
+                    work_id: Uuid::nil(),
+                },
             }
         );
     }
@@ -669,7 +678,10 @@ mod tests {
                 references_limit: FILTER_INCLUDE_ALL,
                 titles_limit: FILTER_INCLUDE_ALL,
                 updated_at_with_relations: None,
-                direction: oai_books_query::Direction::DESC,
+                after: oai_books_query::WorkCursor {
+                    updated_at_with_relations: Default::default(),
+                    work_id: Uuid::nil(),
+                },
             }
         );
     }

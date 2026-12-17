@@ -3133,6 +3133,91 @@ fn graphql_update_publication_normalises_hyphenless_isbn() {
 }
 
 #[test]
+fn graphql_works_and_books_page_after_a_cursor() {
+    use diesel::RunQueryDsl;
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-works-after-cursor");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+
+    // The works and books this test adds, and the instant it gives each.
+    let mut added = Vec::new();
+    for (index, work_type) in [
+        WorkType::Monograph,
+        WorkType::BookChapter,
+        WorkType::EditedBook,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let doi = Doi::from_str(&format!(
+            "https://doi.org/10.1234/{}",
+            unique("works-after-cursor")
+        ))
+        .expect("Failed to build DOI");
+        let work = create_with_data(
+            &schema,
+            &context,
+            "createWork",
+            "NewWork",
+            "workId",
+            make_new_work(seed.imprint_id, work_type, doi),
+        );
+        let work_id = json_uuid(&work["workId"]);
+        // Far in the future, so every seeded work sorts before these.
+        let updated = format!("2999-01-01T00:00:0{index}.654321Z");
+        diesel::sql_query(format!(
+            "UPDATE work SET updated_at_with_relations = '{updated}' WHERE work_id = '{work_id}'"
+        ))
+        .execute(&mut pool.get().expect("connection"))
+        .expect("Failed to set updated_at_with_relations");
+        added.push((work_id, updated, work_type));
+    }
+
+    let page = |field: &str, after: &str| -> Vec<(Uuid, String)> {
+        let query = format!(
+            "query {{ {field}(limit: 1, after: {after}, order: {{field: FULL_TITLE, direction: DESC}})              {{ workId updatedAtWithRelations }} }}"
+        );
+        execute_graphql(&schema, &context, &query, None)[field]
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|work| {
+                (
+                    json_uuid(&work["workId"]),
+                    work["updatedAtWithRelations"]
+                        .as_str()
+                        .expect("timestamp")
+                        .to_string(),
+                )
+            })
+            .collect()
+    };
+    // Each page's cursor is built from the values the API returned, so this
+    // also proves a timestamp survives the round trip to the microsecond.
+    let walk = |field: &str| {
+        let mut after = format!(
+            "{{updatedAtWithRelations: \"2998-12-31T23:59:59Z\", workId: \"{}\"}}",
+            Uuid::nil()
+        );
+        let mut seen = Vec::new();
+        while let Some((work_id, updated)) = page(field, &after).pop() {
+            after = format!("{{updatedAtWithRelations: \"{updated}\", workId: \"{work_id}\"}}");
+            seen.push(work_id);
+            assert!(seen.len() <= added.len(), "{field} does not advance");
+        }
+        seen
+    };
+
+    let all: Vec<Uuid> = added.iter().map(|(work_id, _, _)| *work_id).collect();
+    assert_eq!(walk("works"), all);
+    // `books` keeps its own work types: the chapter is left out.
+    assert_eq!(walk("books"), vec![all[0], all[2]]);
+}
+
+#[test]
 fn graphql_create_publication_rejects_invalid_isbn_before_db_constraint() {
     use crate::schema::publication::dsl as publication_dsl;
     use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};

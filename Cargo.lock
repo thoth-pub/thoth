@@ -3311,7 +3311,7 @@ dependencies = [
 [[package]]
 name = "oai-pmh-rs"
 version = "0.3.0"
-source = "git+https://github.com/thoth-pub/oai-pmh-rs?rev=76df603ae64f6875a687b953846a80265f6e0243#76df603ae64f6875a687b953846a80265f6e0243"
+source = "git+https://github.com/thoth-pub/oai-pmh-rs?rev=28676916450b97ae3a0c3036a92130c30d62136a#28676916450b97ae3a0c3036a92130c30d62136a"
 dependencies = [
  "actix-web",
  "async-trait",

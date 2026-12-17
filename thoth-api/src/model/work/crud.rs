@@ -129,6 +129,89 @@ impl Work {
         }
     }
 
+    /// One page of works that come strictly after `cursor` in the order
+    /// `(updated_at_with_relations, work_id)`, both ascending.
+    ///
+    /// Unlike an offset, a cursor names a position that does not move when
+    /// other works are updated, so walking the pages never skips a work that
+    /// was not itself changed. The other filters are those of [`Crud::all`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn all_after_cursor(
+        db: &crate::db::PgPool,
+        limit: i32,
+        offset: i32,
+        cursor: (crate::model::Timestamp, Uuid),
+        filter: Option<String>,
+        publishers: Vec<Uuid>,
+        work_types: Vec<WorkType>,
+        work_statuses: Vec<WorkStatus>,
+        publication_date: Option<TimeExpression>,
+        updated_at_with_relations: Option<TimeExpression>,
+    ) -> ThothResult<Vec<Work>> {
+        use crate::schema::work::dsl;
+
+        let (cursor_updated, cursor_work_id) = (cursor.0 .0, cursor.1);
+        let mut connection = db.get()?;
+        let mut query = dsl::work
+            .inner_join(crate::schema::imprint::table)
+            .select(crate::schema::work::all_columns)
+            .filter(
+                dsl::updated_at_with_relations.gt(cursor_updated).or(
+                    dsl::updated_at_with_relations
+                        .eq(cursor_updated)
+                        .and(dsl::work_id.gt(cursor_work_id)),
+                ),
+            )
+            .order_by((dsl::updated_at_with_relations.asc(), dsl::work_id.asc()))
+            .into_boxed();
+
+        if !publishers.is_empty() {
+            query = query.filter(crate::schema::imprint::publisher_id.eq_any(publishers));
+        }
+        if !work_types.is_empty() {
+            query = query.filter(dsl::work_type.eq_any(work_types));
+        }
+        if !work_statuses.is_empty() {
+            query = query.filter(dsl::work_status.eq_any(work_statuses));
+        }
+        apply_time_filter!(
+            query,
+            dsl::publication_date,
+            publication_date,
+            |ts: crate::model::Timestamp| ts.0.date_naive()
+        );
+        apply_time_filter!(
+            query,
+            dsl::updated_at_with_relations,
+            updated_at_with_relations,
+            |ts: crate::model::Timestamp| ts.0
+        );
+        if let Some(filter) = filter.filter(|filter| !filter.is_empty()) {
+            let title_work_ids = work_title::table
+                .filter(work_title::full_title.ilike(format!("%{filter}%")))
+                .select(work_title::work_id)
+                .load::<Uuid>(&mut connection)?;
+            let abstract_work_ids = work_abstract::table
+                .filter(work_abstract::content.ilike(format!("%{filter}%")))
+                .select(work_abstract::work_id)
+                .load::<Uuid>(&mut connection)?;
+            query = query.filter(
+                dsl::doi
+                    .ilike(format!("%{filter}%"))
+                    .or(dsl::reference.ilike(format!("%{filter}%")))
+                    .or(dsl::landing_page.ilike(format!("%{filter}%")))
+                    .or(dsl::resources_description.ilike(format!("%{filter}%")))
+                    .or(dsl::work_id.eq_any(title_work_ids))
+                    .or(dsl::work_id.eq_any(abstract_work_ids)),
+            );
+        }
+        query
+            .limit(limit.into())
+            .offset(offset.into())
+            .load::<Work>(&mut connection)
+            .map_err(Into::into)
+    }
+
     pub fn children(&self, db: &crate::db::PgPool) -> ThothResult<Vec<Work>> {
         WorkRelation::all(
             db,
