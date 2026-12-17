@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
+  - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
 
 ### Changed
   - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
