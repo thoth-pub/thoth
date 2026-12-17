@@ -38,6 +38,7 @@ backend = [
 [dependencies]
 thoth-errors = { version = "=1.19.2", path = "../thoth-errors" }
 actix-web = { version = "4.20.0", optional = true }
+cc_license = "0.2.0"
 isbn = "0.6.0"
 chrono = { version = "0.4.45", features = ["serde"] }
 deadpool-redis = { version = "0.20.0", optional = true }

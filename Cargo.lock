@@ -1060,9 +1060,9 @@ dependencies = [
 
 [[package]]
 name = "cc_license"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9e604b8591d0dbbd946023bcf91b4171f944765c1eb6c73003d3928d9e8c64c"
+checksum = "0c008ec5e3599722e453d5573b4f0f005292904e86a856b27c1b8ab95a951e93"
 dependencies = [
  "regex",
 ]
@@ -5253,6 +5253,7 @@ dependencies = [
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
  "base64 0.22.1",
+ "cc_license",
  "chrono",
  "dataloader",
  "deadpool-redis",

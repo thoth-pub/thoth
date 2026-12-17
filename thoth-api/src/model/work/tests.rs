@@ -416,6 +416,30 @@ mod conversions {
     }
 }
 
+mod license_classification {
+    use super::*;
+
+    #[test]
+    fn missing_and_unrecognised_licences_are_not_open() {
+        assert!(!license_is_open(None));
+        assert!(!license_is_open(Some("")));
+        assert!(!license_is_open(Some("https://example.org/licence")));
+        assert!(!license_is_open(Work::default().license.as_deref()));
+    }
+
+    #[test]
+    fn all_creative_commons_licences_are_open() {
+        for url in [
+            "https://creativecommons.org/licenses/by/4.0/",
+            "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+            "https://creativecommons.org/publicdomain/zero/1.0/",
+            "HTTPS://creativecommons.org/licenses/by-sa/3.0?x=1",
+        ] {
+            assert!(license_is_open(Some(url)), "{url}");
+        }
+    }
+}
+
 mod helpers {
     use super::*;
     use crate::model::{Crud, HistoryEntry};
