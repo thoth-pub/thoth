@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
 
+### Changed
+  - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
+
 ### Fixed
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
 
