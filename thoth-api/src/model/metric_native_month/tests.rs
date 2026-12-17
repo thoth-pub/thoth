@@ -1457,11 +1457,13 @@ fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {
     // migration's and are left out. The legacy job tables are dropped by a
     // later migration (THOTH-ASYNC-01-CONTRACT-01, B4) whose down recreates
     // them, so they exist after the revert and not at the head; they are left
-    // out too.
+    // out too. The accessibility report indexes (PR 744) are a later
+    // migration's as well.
     .filter(|line| {
         !line.contains("metrics_dashboard_url")
             && !line.contains("cms_url")
             && !line.contains("metric_citation")
+            && !line.contains("accessibility_report")
             // legacy-job-audit: allow-begin
             && !line.contains("distribution_job")
             // legacy-job-audit: allow-end
