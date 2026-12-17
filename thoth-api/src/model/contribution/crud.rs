@@ -3,6 +3,7 @@ use super::{
     NewContributionHistory, PatchContribution,
 };
 use crate::graphql::types::inputs::ContributionOrderBy;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, Reorder};
 use crate::schema::{contribution, contribution_history};
 use diesel::{
@@ -10,7 +11,6 @@ use diesel::{
     RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Contribution {
     type NewEntity = NewContribution;

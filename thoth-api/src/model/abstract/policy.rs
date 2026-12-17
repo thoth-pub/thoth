@@ -1,6 +1,6 @@
+use crate::model::Uuid;
 use diesel::dsl::{exists, select};
 use diesel::prelude::*;
-use uuid::Uuid;
 
 use super::{Abstract, AbstractType, NewAbstract, PatchAbstract};
 use crate::markup::MarkupFormat;

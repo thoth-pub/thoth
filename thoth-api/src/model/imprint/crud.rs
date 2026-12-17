@@ -2,13 +2,13 @@ use super::{
     Imprint, ImprintField, ImprintHistory, ImprintOrderBy, NewImprint, NewImprintHistory,
     PatchImprint,
 };
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry};
 use crate::schema::{imprint, imprint_history};
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, PgTextExpressionMethods, QueryDsl, RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Imprint {
     type NewEntity = NewImprint;

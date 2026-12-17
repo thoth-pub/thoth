@@ -3,6 +3,7 @@ use super::{
 };
 use crate::graphql::types::inputs::SubjectOrderBy;
 use crate::model::work::WorkStatus;
+use crate::model::Uuid;
 use crate::model::{Crud, DbInsert, HistoryEntry, Reorder};
 use crate::schema::{subject, subject_history};
 use diesel::{
@@ -10,7 +11,6 @@ use diesel::{
     RunQueryDsl,
 };
 use thoth_errors::ThothResult;
-use uuid::Uuid;
 
 impl Crud for Subject {
     type NewEntity = NewSubject;

@@ -1,10 +1,12 @@
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use chrono::naive::NaiveDate;
-use juniper::{FieldError, FieldResult};
-use uuid::Uuid;
+use crate::model::Uuid;
+use juniper::{FieldError, FieldResult, IntoFieldError};
 use zitadel::actix::introspection::IntrospectedUser;
 
+use super::dataloader::{unpack_assignments, RequestLoaders};
+use super::types::async_job::AsyncJobClaimMemo;
 use super::types::inputs::{
     ContributionOrderBy, Convert, Direction, FundingOrderBy, IssueOrderBy, LanguageOrderBy,
     LengthUnit, PriceOrderBy, SubjectOrderBy, TimeExpression, WeightUnit,
@@ -14,6 +16,7 @@ use crate::markup::{convert_from_jats, ConversionLimit, MarkupFormat};
 use crate::model::{
     additional_resource::{AdditionalResource, AdditionalResourceOrderBy},
     affiliation::{Affiliation, AffiliationOrderBy},
+    async_job::{AsyncJobRegistry, PRODUCTION_REGISTRY},
     award::{Award, AwardOrderBy, AwardRole},
     biography::{Biography, BiographyOrderBy},
     book_review::{BookReview, BookReviewOrderBy},
@@ -24,17 +27,53 @@ use crate::model::{
     file::{ChecksumAlgorithm, File, FileType},
     funding::Funding,
     imprint::{Imprint, ImprintField, ImprintOrderBy},
-    institution::Institution,
+    institution::{Institution, RorStatus},
     issue::Issue,
     language::{Language, LanguageCode, LanguageRelation},
     locale::LocaleCode,
     location::{Location, LocationOrderBy, LocationPlatform},
+    metric_coverage_run::{
+        MetricCoverageRunAccountVerification, MetricCoverageRunRebuildResult,
+        MetricCoverageRunVerificationPage,
+    },
+    metric_identifier_quarantine_reconciliation::MetricIdentifierQuarantineReconciliationBatch,
+    metric_import::{MetricImport, MetricImportStatus},
+    metric_ingestion::MetricIngestionErrorCode,
+    metric_ingestion_lifecycle::{
+        MetricBatchResult, MetricIngestionRowResult, MetricSourceUnitClaim,
+    },
+    metric_measure::{MetricMeasure, MetricMeasureCategory, MetricMeasureUnit},
+    metric_platform::{MetricPlatform, MetricPlatformOwnershipClass},
+    metric_platform_measure::{MetricPlatformMeasure, MetricReportingGrain},
+    metric_record_provenance::MetricRecordProvenanceClassification,
+    metric_rollup_delta::{
+        MetricRollupDeltaClaim, MetricRollupMonthProjectionVerification,
+        MetricRollupMonthRebuildAdvance, MetricRollupMonthRebuildBuildProgress,
+        MetricRollupMonthRebuildFamilies, MetricRollupMonthRebuildMode,
+        MetricRollupMonthRebuildResult, MetricRollupMonthRebuildRun,
+        MetricRollupMonthRebuildStatus, MetricRollupMonthRebuildVerifyProgress,
+        MetricRollupMonthVerification, MetricRollupWatermark,
+    },
+    metric_source::{MetricSource, MetricSourceAcquisitionType},
+    metric_source_account::{MetricSourceAccount, MetricSourceAccountConfiguration},
+    metric_source_checkpoint::{
+        MetricPeriodManifestCursor, MetricPeriodManifestCursorEntry, MetricSourceCheckpoint,
+        PERIOD_MANIFEST_CURSOR_SCHEMA,
+    },
     price::{CurrencyCode, Price},
     publication::{
         AccessibilityException, AccessibilityStandard, Publication, PublicationOrderBy,
         PublicationType,
     },
-    publisher::Publisher,
+    publisher::{Publisher, PublisherCapability, ThothPackage},
+    publisher_distribution_platform::{
+        BackCatalogueBehaviour, DistributionPlatform, DistributionPlatformGroup,
+        DistributionPlatformOption, PublisherDistributionPlatformAssignment,
+    },
+    publisher_service_configuration::{
+        PublisherServiceConfiguration, PublisherServiceConfigurationChange,
+        PublisherServiceConfigurationSource, PublisherServiceConfigurationSummary,
+    },
     r#abstract::{Abstract, AbstractOrderBy, AbstractType},
     reference::{Reference, ReferenceOrderBy},
     series::{Series, SeriesType},
@@ -43,7 +82,7 @@ use crate::model::{
     work::{Work, WorkOrderBy, WorkStatus, WorkType},
     work_featured_video::WorkFeaturedVideo,
     work_relation::{RelationType, WorkRelation, WorkRelationOrderBy},
-    CountryCode, Crud, Doi, Isbn, Orcid, Ror, Timestamp,
+    CountryCode, Crud, Date, Doi, Isbn, Orcid, Ror, Timestamp,
 };
 use crate::policy::PolicyContext;
 use crate::storage::{CloudFrontClient, S3Client};
@@ -53,9 +92,79 @@ impl juniper::Context for Context {}
 
 pub struct Context {
     pub db: Arc<PgPool>,
+    /// The pool of the metric-ingestion lifecycle resolvers (`INGEST-POOL-01`).
+    ///
+    /// [`Context::new`] sets it to the ordinary pool; the server replaces it
+    /// with the dedicated ingestion pool through [`Context::with_ingest_pool`],
+    /// so `Context::new` keeps its signature.
+    pub ingest_db: Arc<PgPool>,
     pub user: Option<IntrospectedUser>,
     pub s3_client: Arc<S3Client>,
     pub cloudfront_client: Arc<CloudFrontClient>,
+    /// Request-local DataLoader bundle (`ADR-0007` sections 4.3 and 4.6).
+    ///
+    /// Constructed empty with every `Context` and dropped with it, so no
+    /// loader or completed loader result ever crosses GraphQL requests.
+    /// Availability is independent of mutation guard mode (`ADR-0007`
+    /// invariant 13).
+    ///
+    /// `BE-02`'s `Publisher.distributionPlatforms` is the first production
+    /// field to read this bundle.
+    pub(crate) loaders: RequestLoaders,
+    /// Whether the public `metricWidget` read is served
+    /// (`MET-WP4-WIDGET-01` specification section 4.9).
+    ///
+    /// Default `OFF`; set once at process start through
+    /// [`Context::with_metric_widget`], so `Context::new` keeps its signature.
+    pub(crate) metric_widget: crate::model::metric_widget::MetricWidgetSwitch,
+    /// Whether the public `metricWidgetCitations` read is served
+    /// (`WIDGET-CITATIONS-01`, `THOTH_METRIC_WIDGET_CITATIONS`).
+    ///
+    /// Default `OFF`; set once at process start through
+    /// [`Context::with_metric_widget_citations`].
+    pub(crate) metric_widget_citations:
+        crate::model::metric_widget_citations::MetricWidgetCitationsSwitch,
+    /// Whether `metricDashboard` and `metricWidget` serve `MONTH` records
+    /// (`MET-WP4-MONTH-01`, `THOTH_METRIC_MONTH_SERVING`).
+    ///
+    /// Default `OFF`; set once at process start through
+    /// [`Context::with_metric_month_serving`], so `Context::new` keeps its
+    /// signature.
+    pub(crate) metric_month_serving: crate::model::metric_dashboard::MetricMonthServing,
+    /// Whether `metricCitations` serves links (`CITATIONS-01`,
+    /// `THOTH_METRIC_CITATIONS_SERVING`).
+    ///
+    /// Default `OFF`; set once at process start through
+    /// [`Context::with_metric_citations_serving`].
+    pub(crate) metric_citations_serving: crate::model::metric_citation::MetricCitationsServing,
+    /// The identity administration settings and directory (ADR-0018,
+    /// `IDENTITY-02`).
+    ///
+    /// Default: everything off and no directory; set once at process start
+    /// through [`Context::with_identity`], so `Context::new` keeps its
+    /// signature.
+    pub(crate) identity: crate::identity::IdentityRuntime,
+    /// How many `metricWidget` resolutions this request has claimed
+    /// (`MET-WP4-WIDGET-01` specification section 4.1 step 3).
+    ///
+    /// `Context` is built per request, so the counter never crosses requests.
+    pub(crate) metric_widget_claims: AtomicUsize,
+    /// How many `workFilterOptions` resolutions this request has claimed
+    /// (`MET-WP10-FILTER-API-01` specification section 3.8).
+    ///
+    /// `Context` is built per request, so the counter never crosses requests.
+    pub(crate) work_filter_options_claims: AtomicUsize,
+    /// The kind registry the async job resolvers serve with
+    /// (THOTH-ASYNC-01-ENGINE-01B specification section 14.1).
+    ///
+    /// [`Context::new`] sets the empty production registry, so the engine is
+    /// inert; tests serve with their own through
+    /// [`Context::with_async_registry`]. There is no global switch.
+    pub(crate) async_registry: &'static AsyncJobRegistry,
+    /// This request's one async job claim (specification section 14.1).
+    ///
+    /// `Context` is built per request, so the memo never crosses requests.
+    pub(crate) async_job_claims: AsyncJobClaimMemo,
 }
 
 impl Context {
@@ -66,11 +175,80 @@ impl Context {
         cloudfront_client: Arc<CloudFrontClient>,
     ) -> Self {
         Self {
+            loaders: RequestLoaders::for_request(Arc::clone(&pool)),
+            ingest_db: Arc::clone(&pool),
             db: pool,
             user,
             s3_client,
             cloudfront_client,
+            metric_widget: crate::model::metric_widget::MetricWidgetSwitch::default(),
+            metric_widget_citations:
+                crate::model::metric_widget_citations::MetricWidgetCitationsSwitch::default(),
+            metric_month_serving: crate::model::metric_dashboard::MetricMonthServing::default(),
+            metric_citations_serving:
+                crate::model::metric_citation::MetricCitationsServing::default(),
+            identity: crate::identity::IdentityRuntime::default(),
+            metric_widget_claims: AtomicUsize::new(0),
+            work_filter_options_claims: AtomicUsize::new(0),
+            async_registry: &PRODUCTION_REGISTRY,
+            async_job_claims: AsyncJobClaimMemo::default(),
         }
+    }
+
+    /// Serve the metric-ingestion lifecycle resolvers from `pool` instead of
+    /// the ordinary pool.
+    pub fn with_ingest_pool(mut self, pool: Arc<PgPool>) -> Self {
+        self.ingest_db = pool;
+        self
+    }
+
+    /// Set whether the public `metricWidget` read is served.
+    pub fn with_metric_widget(
+        mut self,
+        switch: crate::model::metric_widget::MetricWidgetSwitch,
+    ) -> Self {
+        self.metric_widget = switch;
+        self
+    }
+
+    /// Set whether the public `metricWidgetCitations` read is served.
+    pub fn with_metric_widget_citations(
+        mut self,
+        switch: crate::model::metric_widget_citations::MetricWidgetCitationsSwitch,
+    ) -> Self {
+        self.metric_widget_citations = switch;
+        self
+    }
+
+    /// Set whether the two Metrics reads serve `MONTH` records.
+    pub fn with_metric_month_serving(
+        mut self,
+        month_serving: crate::model::metric_dashboard::MetricMonthServing,
+    ) -> Self {
+        self.metric_month_serving = month_serving;
+        self
+    }
+
+    /// Set whether `metricCitations` serves links.
+    pub fn with_metric_citations_serving(
+        mut self,
+        serving: crate::model::metric_citation::MetricCitationsServing,
+    ) -> Self {
+        self.metric_citations_serving = serving;
+        self
+    }
+
+    /// Set the identity administration settings and directory.
+    pub fn with_identity(mut self, identity: crate::identity::IdentityRuntime) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// Serve the async job resolvers with `registry` instead of the empty
+    /// production registry. Tests use it to inject their kinds.
+    pub fn with_async_registry(mut self, registry: &'static AsyncJobRegistry) -> Self {
+        self.async_registry = registry;
+        self
     }
 
     pub fn s3_client(&self) -> &S3Client {
@@ -88,6 +266,9 @@ impl PolicyContext for Context {
     }
     fn user(&self) -> Option<&IntrospectedUser> {
         self.user.as_ref()
+    }
+    fn package_rule(&self) -> crate::identity::PackageRule {
+        self.identity.package_rule()
     }
 }
 
@@ -295,15 +476,15 @@ impl Work {
     }
 
     #[graphql(description = "Date the work was published")]
-    pub fn publication_date(&self) -> Option<NaiveDate> {
-        self.publication_date
+    pub fn publication_date(&self) -> Option<Date> {
+        self.publication_date.map(Date::from)
     }
 
     #[graphql(
         description = "Date the work was withdrawn from publication. Only applies to out of print and withdrawn works."
     )]
-    pub fn withdrawn_date(&self) -> Option<NaiveDate> {
-        self.withdrawn_date
+    pub fn withdrawn_date(&self) -> Option<Date> {
+        self.withdrawn_date.map(Date::from)
     }
 
     #[graphql(description = "Place of publication of the work")]
@@ -1206,6 +1387,20 @@ impl Publisher {
         self.accessibility_report_url.as_ref()
     }
 
+    #[graphql(
+        description = "Public URL of the publisher's metrics dashboard, if one is set. Set by superusers only. A publisher may hold a URL whatever its package; holding one grants no access to metrics features, which come from the subscription package alone"
+    )]
+    pub fn metrics_dashboard_url(&self) -> Option<&String> {
+        self.metrics_dashboard_url.as_ref()
+    }
+
+    #[graphql(
+        description = "URL of the publisher's CMS, if one is set. Set by superusers only. Independent of the subscription package; consumers decide for which packages to show it"
+    )]
+    pub fn cms_url(&self) -> Option<&String> {
+        self.cms_url.as_ref()
+    }
+
     #[graphql(description = "Date and time at which the publisher record was created")]
     pub fn created_at(&self) -> Timestamp {
         self.created_at
@@ -1286,6 +1481,183 @@ impl Publisher {
             None,
         )
         .map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Get the distribution platforms currently enabled for this publisher. Retained disabled assignments are excluded"
+    )]
+    pub async fn distribution_platforms(
+        &self,
+        context: &Context,
+    ) -> FieldResult<Vec<PublisherDistributionPlatformAssignment>> {
+        // Loader-first (`ADR-0007` section 4.5): the publisher ID is already
+        // available on `self`, so the DataLoader key is registered at resolver
+        // entry with no unrelated awaited work before it. That is what keeps a
+        // sibling cohort in one dispatch opportunity and the field's SQL
+        // chunked and set-based rather than `1 + N`.
+        unpack_assignments(
+            context
+                .loaders
+                .publisher_distribution_platforms
+                .try_load(self.publisher_id)
+                .await,
+        )
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "A distribution platform to which a publisher's works may be distributed, with its code-owned metadata."
+)]
+impl DistributionPlatformOption {
+    #[graphql(description = "Stable code identifying the distribution platform")]
+    pub fn platform(&self) -> DistributionPlatform {
+        self.platform
+    }
+
+    #[graphql(description = "Human-readable name of the distribution platform")]
+    pub fn display_label(&self) -> String {
+        self.display_label.to_string()
+    }
+
+    #[graphql(
+        description = "Group of platforms whose assignments are enabled and disabled together, if any"
+    )]
+    pub fn linked_group(&self) -> Option<DistributionPlatformGroup> {
+        self.linked_group
+    }
+
+    #[graphql(
+        description = "How this platform is expected to receive a publisher's existing back catalogue"
+    )]
+    pub fn back_catalogue_behaviour(&self) -> BackCatalogueBehaviour {
+        self.back_catalogue_behaviour
+    }
+
+    #[graphql(
+        description = "Whether an assignment for this platform may currently be enabled for a publisher"
+    )]
+    pub fn assignable(&self) -> bool {
+        self.assignable
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "An enabled assignment of a publisher to a distribution platform."
+)]
+impl PublisherDistributionPlatformAssignment {
+    #[graphql(description = "Distribution platform enabled for the publisher")]
+    pub fn platform(&self) -> DistributionPlatform {
+        self.platform
+    }
+
+    #[graphql(
+        description = "Date and time at which the platform's current activation for this publisher began"
+    )]
+    pub fn enabled_at(&self) -> Timestamp {
+        self.enabled_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The desired service configuration of one publisher."
+)]
+impl PublisherServiceConfiguration {
+    #[graphql(description = "The publisher this configuration belongs to")]
+    pub fn publisher(&self) -> &Publisher {
+        &self.publisher
+    }
+
+    #[graphql(description = "Subscription package currently assigned to the publisher")]
+    pub fn subscription_package(&self) -> ThothPackage {
+        self.publisher.subscription_package
+    }
+
+    #[graphql(
+        description = "Capabilities the current subscription package grants this publisher, in canonical capability order. Derived from the package; a capability permits a feature but does not configure or activate it"
+    )]
+    pub fn effective_capabilities(&self) -> Vec<PublisherCapability> {
+        // Exactly `BE-01`'s code-owned mapping for the package on the same row
+        // that `subscriptionPackage` reports, in that `&'static` slice's order.
+        // No sort, no dedup, no filter, no second mapping, no persistence.
+        self.publisher.subscription_package.capabilities().to_vec()
+    }
+
+    #[graphql(
+        description = "Distribution platforms currently enabled for the publisher, in canonical platform order"
+    )]
+    pub async fn enabled_distribution_platforms(
+        &self,
+        context: &Context,
+    ) -> FieldResult<Vec<PublisherDistributionPlatformAssignment>> {
+        // Loader-first (`ADR-0007` section 4.5), reusing `BE-02`'s existing
+        // request-local `publisher_distribution_platforms` loader rather than
+        // introducing a second assignment loader: the publisher ID is already
+        // available on `self`, so the key is registered at resolver entry with
+        // no unrelated awaited work before `try_load`.
+        unpack_assignments(
+            context
+                .loaders
+                .publisher_distribution_platforms
+                .try_load(self.publisher_id())
+                .await,
+        )
+    }
+
+    #[graphql(
+        description = "Version token of this configuration; supply it as expectedUpdatedAt to replace the configuration"
+    )]
+    // The GraphQL field is `updatedAt` on the configuration type and must
+    // resolve to the **configuration** token, not to `publisher.updated_at`.
+    // Those two values are deliberately different and are not interchangeable
+    // in either direction (specification section 6.4 item 3), so clippy's
+    // getter-name heuristic is wrong here.
+    #[allow(clippy::misnamed_getters)]
+    pub fn updated_at(&self) -> Timestamp {
+        self.publisher.service_configuration_updated_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "A publisher's service configuration together with its latest change metadata."
+)]
+impl PublisherServiceConfigurationSummary {
+    #[graphql(description = "The publisher's desired service configuration")]
+    pub fn configuration(&self) -> &PublisherServiceConfiguration {
+        &self.configuration
+    }
+
+    #[graphql(
+        description = "Metadata of the most recent recorded configuration change, or null if none has been recorded"
+    )]
+    pub fn last_change(&self) -> Option<&PublisherServiceConfigurationChange> {
+        self.last_change.as_ref()
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "Metadata of one recorded service-configuration change. The before and after states themselves are not exposed."
+)]
+impl PublisherServiceConfigurationChange {
+    #[graphql(description = "When the change was committed")]
+    pub fn changed_at(&self) -> Timestamp {
+        self.changed_at
+    }
+
+    #[graphql(
+        description = "Identity that made the change: the account identifier for SUPERUSER_API, or the authorized control identity for a controlled backfill"
+    )]
+    pub fn actor(&self) -> &String {
+        &self.actor
+    }
+
+    #[graphql(description = "How the change entered the system")]
+    pub fn source(&self) -> PublisherServiceConfigurationSource {
+        self.source
     }
 }
 
@@ -2060,6 +2432,20 @@ impl Institution {
         self.ror.as_ref()
     }
 
+    #[graphql(
+        description = "Status of the ROR record named by `ror`. ACTIVE is the default, and is not evidence of anything when `ror` is null or has just changed; the next ROR sync corrects it."
+    )]
+    pub fn ror_status(&self) -> RorStatus {
+        self.ror_status
+    }
+
+    #[graphql(
+        description = "ROR ID of the single successor that ROR lists for an inactive or withdrawn record; null otherwise."
+    )]
+    pub fn ror_successor(&self) -> Option<&Ror> {
+        self.ror_successor.as_ref()
+    }
+
     #[graphql(description = "Date and time at which the institution record was created")]
     pub fn created_at(&self) -> Timestamp {
         self.created_at
@@ -2263,8 +2649,8 @@ impl AdditionalResource {
     }
 
     #[graphql(description = "Date associated with the additional resource")]
-    pub fn date(&self) -> Option<NaiveDate> {
-        self.date
+    pub fn date(&self) -> Option<Date> {
+        self.date.map(Date::from)
     }
 
     #[graphql(
@@ -2583,8 +2969,8 @@ impl BookReview {
     }
 
     #[graphql(description = "Publication date of the review")]
-    pub fn review_date(&self) -> Option<NaiveDate> {
-        self.review_date
+    pub fn review_date(&self) -> Option<Date> {
+        self.review_date.map(Date::from)
     }
 
     #[graphql(description = "Name of the journal where the review was published")]
@@ -2943,15 +3329,15 @@ impl Reference {
     #[graphql(
         description = "Publication date of the cited work. Day and month should be set to \"01\" when only the publication year is known."
     )]
-    pub fn publication_date(&self) -> Option<NaiveDate> {
-        self.publication_date
+    pub fn publication_date(&self) -> Option<Date> {
+        self.publication_date.map(Date::from)
     }
 
     #[graphql(
         description = "Date the cited work was accessed, when citing a website or online article."
     )]
-    pub fn retrieval_date(&self) -> Option<NaiveDate> {
-        self.retrieval_date
+    pub fn retrieval_date(&self) -> Option<Date> {
+        self.retrieval_date.map(Date::from)
     }
 
     #[graphql(description = "Timestamp of the creation of this record within Thoth.")]
@@ -3119,5 +3505,1273 @@ impl Contact {
     #[graphql(description = "Get the publisher to which this contact belongs")]
     pub fn publisher(&self, context: &Context) -> FieldResult<Publisher> {
         Publisher::from_id(&context.db, &self.publisher_id).map_err(Into::into)
+    }
+}
+
+// --------------------------------------------------------------------------
+// Metrics registry administration (`MET-WP1-12`)
+//
+// These three object types expose the persisted registry rows returned by the
+// protected SUPERUSER-only administration surface. They are reachable **only**
+// as the result of one of the six approved mutations or the three approved
+// administrative lookups, every one of which authorizes before touching the
+// database, and — for `MetricPlatform` and `MetricMeasure` — of the two
+// `METRICS_READ_SERVICE` registry lists `metricPlatforms` and `metricMeasures`
+// added by `MET-WP4-02`, which also authorize first. There is deliberately no
+// field on `Work`, on `Publisher` or on any other public type that navigates
+// into them, and no search, filter or pagination query.
+//
+// No object resolves a relation by issuing a further query. The mapping type
+// returns its foreign keys as plain identifiers rather than resolving them into
+// nested `MetricPlatform`/`MetricMeasure` objects, because such a field would
+// be an unauthorized second read path into the registry.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "A service on which measured activity occurred. Administered through the protected superuser-only metric platform operations"
+)]
+impl MetricPlatform {
+    #[graphql(description = "Thoth ID of the metric platform")]
+    pub fn platform_id(&self) -> Uuid {
+        self.platform_id
+    }
+
+    #[graphql(
+        description = "Stable code identifying the platform. Matched exactly: it is never trimmed, case-folded or otherwise normalised"
+    )]
+    pub fn code(&self) -> &String {
+        &self.code
+    }
+
+    #[graphql(description = "Human-readable name of the platform")]
+    pub fn display_name(&self) -> &String {
+        &self.display_name
+    }
+
+    #[graphql(description = "Who operates and controls the platform")]
+    pub fn ownership_class(&self) -> &MetricPlatformOwnershipClass {
+        &self.ownership_class
+    }
+
+    #[graphql(description = "Whether the platform is currently enabled")]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[graphql(description = "Optional public-facing description of the platform")]
+    pub fn public_description(&self) -> Option<&String> {
+        self.public_description.as_ref()
+    }
+
+    #[graphql(description = "Date and time at which the platform record was created")]
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+
+    #[graphql(description = "Date and time at which the platform record was last updated")]
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "A quantity that can be measured. Administered through the protected superuser-only metric measure operations"
+)]
+impl MetricMeasure {
+    #[graphql(description = "Thoth ID of the metric measure")]
+    pub fn measure_id(&self) -> Uuid {
+        self.measure_id
+    }
+
+    #[graphql(
+        description = "Stable code identifying the measure. Matched exactly: it is never trimmed, case-folded or otherwise normalised"
+    )]
+    pub fn code(&self) -> &String {
+        &self.code
+    }
+
+    #[graphql(description = "Human-readable name of the measure")]
+    pub fn display_name(&self) -> &String {
+        &self.display_name
+    }
+
+    #[graphql(description = "The semantic family of the measure")]
+    pub fn category(&self) -> &MetricMeasureCategory {
+        &self.category
+    }
+
+    #[graphql(description = "The unit in which the measure's values are expressed")]
+    pub fn unit(&self) -> &MetricMeasureUnit {
+        &self.unit
+    }
+
+    #[graphql(description = "Whether the measure may carry negative values")]
+    pub fn allow_negative(&self) -> bool {
+        self.allow_negative
+    }
+
+    #[graphql(description = "Whether the measure may be shown publicly")]
+    pub fn public_visibility(&self) -> bool {
+        self.public_visibility
+    }
+
+    #[graphql(description = "Whether the measure's values may be summed across time")]
+    pub fn additive_across_time(&self) -> bool {
+        self.additive_across_time
+    }
+
+    #[graphql(description = "Whether the measure's values may be summed across works")]
+    pub fn additive_across_works(&self) -> bool {
+        self.additive_across_works
+    }
+
+    #[graphql(description = "Definition of exactly what the measure counts")]
+    pub fn definition(&self) -> &String {
+        &self.definition
+    }
+
+    #[graphql(
+        description = "The measure's declared current baseline methodology, if any. This does not replace per-import or per-observation methodology provenance"
+    )]
+    pub fn methodology_version(&self) -> Option<&String> {
+        self.methodology_version.as_ref()
+    }
+
+    #[graphql(description = "Whether the measure is currently enabled")]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[graphql(description = "Date and time at which the measure record was created")]
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+
+    #[graphql(description = "Date and time at which the measure record was last updated")]
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "Which measure a platform supports, at which reporting grains and with which dimensions. Administered through the protected superuser-only metric platform measure operations"
+)]
+impl MetricPlatformMeasure {
+    #[graphql(description = "Thoth ID of the platform/measure mapping")]
+    pub fn platform_measure_id(&self) -> Uuid {
+        self.platform_measure_id
+    }
+
+    #[graphql(description = "Thoth ID of the mapped platform")]
+    pub fn platform_id(&self) -> Uuid {
+        self.platform_id
+    }
+
+    #[graphql(description = "Thoth ID of the mapped measure")]
+    pub fn measure_id(&self) -> Uuid {
+        self.measure_id
+    }
+
+    #[graphql(
+        description = "The distinct reporting grains at which the platform reports the measure, in their persisted order"
+    )]
+    pub fn supported_grains(&self) -> &Vec<MetricReportingGrain> {
+        &self.supported_grains
+    }
+
+    #[graphql(description = "Whether the platform reports the measure broken down by country")]
+    pub fn supports_country(&self) -> bool {
+        self.supports_country
+    }
+
+    #[graphql(description = "Whether the platform reports the measure broken down by institution")]
+    pub fn supports_institution(&self) -> bool {
+        self.supports_institution
+    }
+
+    #[graphql(description = "Whether the platform reports the measure broken down by publication")]
+    pub fn supports_publication(&self) -> bool {
+        self.supports_publication
+    }
+
+    #[graphql(
+        description = "Whether Thoth collects the measure directly from the platform. This is configuration only: changing it starts, stops and schedules nothing"
+    )]
+    pub fn direct_collection(&self) -> bool {
+        self.direct_collection
+    }
+
+    #[graphql(description = "Whether the mapping is currently enabled")]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+// --------------------------------------------------------------------------
+// Identifier-quarantine reconciliation (`MET-WP7-PREREQ-03`)
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "Aggregate-only result of one bounded unresolved-DOI reconciliation sweep"
+)]
+impl MetricIdentifierQuarantineReconciliationBatch {
+    #[graphql(description = "How many quarantine rows committed one reconciliation attempt")]
+    pub fn attempted(&self) -> i32 {
+        self.attempted
+    }
+
+    #[graphql(description = "How many attempted rows reached a terminal resolved state")]
+    pub fn resolved(&self) -> i32 {
+        self.resolved
+    }
+
+    #[graphql(description = "How many attempted rows remain pending because the DOI is unresolved")]
+    pub fn pending(&self) -> i32 {
+        self.pending
+    }
+
+    #[graphql(description = "How many attempted rows remain retryable in a blocked state")]
+    pub fn blocked(&self) -> i32 {
+        self.blocked
+    }
+}
+
+// --------------------------------------------------------------------------
+// Metrics rollup application (`MET-WP4-01`)
+//
+// These two object types are returned by the two protected
+// `METRICS_INGEST_SERVICE` rollup operations and by nothing else. There is
+// deliberately no field on `QueryRoot`, on `Work`, on `Publisher` or on any
+// other public type that navigates into rollup delta, projection or watermark
+// state: the coverage-aware Metrics read surface is a separate, separately
+// reviewed slice, and no read path may infer freshness from anything here.
+//
+// Both types render their durable progress positions as decimal **strings**.
+// GraphQL's built-in `Int` is 32-bit, so a 64-bit accounting position cannot
+// be carried by it without an eventual silent truncation, and a rollup
+// position is an ordering identity that must never be approximated.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One rollup delta granted by a claim, together with the batch claim it was granted under."
+)]
+impl MetricRollupDeltaClaim {
+    #[graphql(description = "Thoth ID of the claimed rollup delta")]
+    pub fn delta_id(&self) -> Uuid {
+        self.delta_id
+    }
+
+    #[graphql(
+        description = "The delta's immutable work-day progress position, as a decimal string. Positions are contiguous from 1 and are never reused"
+    )]
+    pub fn sequence(&self) -> String {
+        self.work_day_sequence.to_string()
+    }
+
+    #[graphql(
+        description = "Present this token to apply the batch. Every row of one claim carries the same token, and it is returned only here"
+    )]
+    pub fn claim_token(&self) -> Uuid {
+        self.claim_token
+    }
+
+    #[graphql(
+        description = "When this claim's lease expires. After that the batch is reclaimable and this token can no longer apply it"
+    )]
+    pub fn lease_expires_at(&self) -> Timestamp {
+        self.lease_expires_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The durable safe boundary of applied rollup progress."
+)]
+impl MetricRollupWatermark {
+    #[graphql(
+        description = "Every work-day rollup position up to and including this one has been applied, as a decimal string. It never moves backwards and never crosses an unapplied position"
+    )]
+    pub fn applied_through_sequence(&self) -> String {
+        self.applied_through_sequence.to_string()
+    }
+
+    #[graphql(
+        description = "When the current boundary was established. This is a fact about the boundary, not a claim that every canonical row has been projected"
+    )]
+    pub fn watermark_at(&self) -> Timestamp {
+        self.watermark_at
+    }
+}
+
+// --------------------------------------------------------------------------
+// Metrics monthly verification and rebuild (`MET-WP4-03A-OPS-02`)
+//
+// These three object types are returned by the two protected
+// `METRICS_INGEST_SERVICE` derived-state maintenance operations and by
+// nothing else. They carry bounded counts and frontier facts only: no
+// projection row, identity, value or mismatch detail is exposed, and no
+// field on `QueryRoot` or on any public type navigates into them.
+// `MET-WP4-03C-A` extends the verification to the six derived projection
+// families (four monthly, two yearly) with exactly two additive fields. Every 64-bit sequence, count
+// and watermark position is a decimal string for the same reason the rollup
+// types above use strings.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "Bounded verification counts for one derived rollup projection family, monthly or yearly: the rows the work-day projection implies, the rows the table holds, and how many logical identities are missing, extra or mismatched between them."
+)]
+impl MetricRollupMonthProjectionVerification {
+    #[graphql(
+        description = "How many rows the independently derived expected state contains, as a decimal string"
+    )]
+    pub fn expected_rows(&self) -> String {
+        self.expected_rows.to_string()
+    }
+
+    #[graphql(
+        description = "How many rows the projection table actually holds, as a decimal string"
+    )]
+    pub fn actual_rows(&self) -> String {
+        self.actual_rows.to_string()
+    }
+
+    #[graphql(
+        description = "Expected logical identities absent from the table, as a decimal string"
+    )]
+    pub fn missing_rows(&self) -> String {
+        self.missing_rows.to_string()
+    }
+
+    #[graphql(
+        description = "Table rows whose logical identity is absent from the expected state, as a decimal string"
+    )]
+    pub fn extra_rows(&self) -> String {
+        self.extra_rows.to_string()
+    }
+
+    #[graphql(
+        description = "Logical identities present on both sides whose value, dependency flag, ambiguity flag or watermark differs, as a decimal string"
+    )]
+    pub fn mismatched_rows(&self) -> String {
+        self.mismatched_rows.to_string()
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One coherent verification of the six derived rollup projection families (monthly total, monthly country, monthly institution, monthly ambiguity, yearly country, yearly institution) against the state independently derived from the work-day projection at one durable rollup frontier."
+)]
+impl MetricRollupMonthVerification {
+    #[graphql(
+        description = "The durable frontier W the verification was taken at, as a decimal string"
+    )]
+    pub fn applied_through_sequence(&self) -> String {
+        self.applied_through_sequence.to_string()
+    }
+
+    #[graphql(
+        description = "The next work-day position to be allocated, as a decimal string. nextSequence - 1 above appliedThroughSequence is ordinary pending rollup lag, not projection corruption"
+    )]
+    pub fn next_sequence(&self) -> String {
+        self.next_sequence.to_string()
+    }
+
+    #[graphql(description = "When the current frontier was established")]
+    pub fn watermark_at(&self) -> Timestamp {
+        self.watermark_at
+    }
+
+    #[graphql(
+        description = "The greatest work-day row watermark, as a decimal string, or null when the work-day projection is empty. It is never above the frontier in a returned verification"
+    )]
+    pub fn max_work_day_watermark(&self) -> Option<String> {
+        self.max_work_day_watermark
+            .map(|watermark| watermark.to_string())
+    }
+
+    #[graphql(description = "How many work-day projection rows exist, as a decimal string")]
+    pub fn work_day_row_count(&self) -> String {
+        self.work_day_row_count.to_string()
+    }
+
+    #[graphql(
+        description = "How many distinct (work, platform, measure, month) keys the work-day projection represents, as a decimal string"
+    )]
+    pub fn represented_month_key_count(&self) -> String {
+        self.represented_month_key_count.to_string()
+    }
+
+    #[graphql(
+        description = "Verification of the resolved monthly total projection (monthly family)"
+    )]
+    pub fn total(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.total
+    }
+
+    #[graphql(
+        description = "Verification of the resolved monthly per-country projection (monthly family)"
+    )]
+    pub fn country(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.country
+    }
+
+    #[graphql(
+        description = "Verification of the resolved monthly per-institution projection (monthly family)"
+    )]
+    pub fn institution(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.institution
+    }
+
+    #[graphql(description = "Verification of the sparse monthly ambiguity state (monthly family)")]
+    pub fn ambiguity(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.ambiguity
+    }
+
+    #[graphql(
+        description = "Verification of the derived yearly per-country projection (yearly family): calendar-year regrouping of the resolved monthly country rows, compared against the yearly state independently derived from the work-day projection"
+    )]
+    pub fn country_year(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.country_year
+    }
+
+    #[graphql(
+        description = "Verification of the derived yearly per-institution projection (yearly family): calendar-year regrouping of the resolved monthly institution rows, compared against the yearly state independently derived from the work-day projection"
+    )]
+    pub fn institution_year(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.institution_year
+    }
+
+    #[graphql(
+        description = "True only when all six projection families have zero missing, extra and mismatched rows and no derived monthly or yearly row is watermarked above the frontier"
+    )]
+    pub fn matches(&self) -> bool {
+        self.matches
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The receipt of one derived-projection rebuild request: the six-family verification the transaction committed with, and whether the four monthly and two yearly projection tables were replaced to reach it."
+)]
+impl MetricRollupMonthRebuildResult {
+    #[graphql(
+        description = "False when all six derived projection families were already exact at the pinned frontier and no projection replacement occurred; true when the four monthly and two yearly derived projection tables were replaced and the six-family verification was exact before commit"
+    )]
+    pub fn rebuilt(&self) -> bool {
+        self.rebuilt
+    }
+
+    #[graphql(
+        description = "The exact six-family verification, independently derived from the work-day projection, that the transaction committed with"
+    )]
+    pub fn verification(&self) -> &MetricRollupMonthVerification {
+        &self.verification
+    }
+}
+
+// --------------------------------------------------------------------------
+// Resumable monthly rebuild and paged verification (`MET-WP4-03A-OPS-03`)
+//
+// These object types are returned by the four protected
+// `METRICS_INGEST_SERVICE` run operations and by nothing else. They carry the
+// run's own id, counts, frontiers and timestamps only: no cursor, work,
+// platform, measure or principal identity, and no field on `QueryRoot` or on
+// any public type reaches them.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "Per-family verification counts of a resumable monthly rebuild run, one entry per derived rollup projection family, each summed over the run's verify pages."
+)]
+impl MetricRollupMonthRebuildFamilies {
+    #[graphql(description = "The monthly total family (metric_rollup_work_month)")]
+    pub fn total(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.total
+    }
+
+    #[graphql(description = "The monthly country family (metric_rollup_work_country_month)")]
+    pub fn country(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.country
+    }
+
+    #[graphql(
+        description = "The monthly institution family (metric_rollup_work_institution_month)"
+    )]
+    pub fn institution(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.institution
+    }
+
+    #[graphql(description = "The monthly ambiguity family (metric_rollup_work_month_ambiguity)")]
+    pub fn ambiguity(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.ambiguity
+    }
+
+    #[graphql(description = "The yearly country family (metric_rollup_work_country_year)")]
+    pub fn country_year(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.country_year
+    }
+
+    #[graphql(description = "The yearly institution family (metric_rollup_work_institution_year)")]
+    pub fn institution_year(&self) -> &MetricRollupMonthProjectionVerification {
+        &self.institution_year
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The progress of a REBUILD run's build phase: counts and the first and last durable rollup frontiers a committed build step saw."
+)]
+impl MetricRollupMonthRebuildBuildProgress {
+    #[graphql(description = "Committed build steps, as a decimal string")]
+    pub fn steps(&self) -> String {
+        self.steps.to_string()
+    }
+
+    #[graphql(
+        description = "Committed build steps that replaced their range because it was not exact, as a decimal string"
+    )]
+    pub fn replaced_steps(&self) -> String {
+        self.replaced_steps.to_string()
+    }
+
+    #[graphql(
+        description = "Units (work, calendar year) with work-day rows that committed build steps covered, as a decimal string"
+    )]
+    pub fn units(&self) -> String {
+        self.units.to_string()
+    }
+
+    #[graphql(description = "Month keys that committed build steps covered, as a decimal string")]
+    pub fn month_keys(&self) -> String {
+        self.month_keys.to_string()
+    }
+
+    #[graphql(
+        description = "Work-day rows that committed build steps covered, as a decimal string"
+    )]
+    pub fn work_day_rows(&self) -> String {
+        self.work_day_rows.to_string()
+    }
+
+    #[graphql(
+        description = "Missing rows the build steps' verifications found before replacing their ranges, summed over the six families, as a decimal string"
+    )]
+    pub fn found_missing_rows(&self) -> String {
+        self.found_missing_rows.to_string()
+    }
+
+    #[graphql(
+        description = "Extra rows the build steps' verifications found before replacing their ranges, summed over the six families, as a decimal string"
+    )]
+    pub fn found_extra_rows(&self) -> String {
+        self.found_extra_rows.to_string()
+    }
+
+    #[graphql(
+        description = "Mismatched rows the build steps' verifications found before replacing their ranges, summed over the six families, as a decimal string"
+    )]
+    pub fn found_mismatched_rows(&self) -> String {
+        self.found_mismatched_rows.to_string()
+    }
+
+    #[graphql(
+        description = "The durable rollup frontier the first committed build step saw, as a decimal string; null before the first step"
+    )]
+    pub fn first_applied_through_sequence(&self) -> Option<String> {
+        self.first_applied_through_sequence
+            .map(|sequence| sequence.to_string())
+    }
+
+    #[graphql(
+        description = "The durable rollup frontier the last committed build step saw, as a decimal string; null before the first step"
+    )]
+    pub fn last_applied_through_sequence(&self) -> Option<String> {
+        self.last_applied_through_sequence
+            .map(|sequence| sequence.to_string())
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The progress of a run's verify phase: counts, the first and last durable rollup frontiers a committed verify page saw, and the per-family counts summed over pages."
+)]
+impl MetricRollupMonthRebuildVerifyProgress {
+    #[graphql(description = "Committed verify pages, as a decimal string")]
+    pub fn pages(&self) -> String {
+        self.pages.to_string()
+    }
+
+    #[graphql(
+        description = "Units (work, calendar year) with work-day rows that committed verify pages covered, as a decimal string"
+    )]
+    pub fn units(&self) -> String {
+        self.units.to_string()
+    }
+
+    #[graphql(description = "Month keys that committed verify pages covered, as a decimal string")]
+    pub fn month_keys(&self) -> String {
+        self.month_keys.to_string()
+    }
+
+    #[graphql(
+        description = "Work-day rows that committed verify pages covered, as a decimal string"
+    )]
+    pub fn work_day_rows(&self) -> String {
+        self.work_day_rows.to_string()
+    }
+
+    #[graphql(
+        description = "The durable rollup frontier the first committed verify page saw, as a decimal string; null before the first page"
+    )]
+    pub fn first_applied_through_sequence(&self) -> Option<String> {
+        self.first_applied_through_sequence
+            .map(|sequence| sequence.to_string())
+    }
+
+    #[graphql(
+        description = "The durable rollup frontier the last committed verify page saw, as a decimal string; null before the first page"
+    )]
+    pub fn last_applied_through_sequence(&self) -> Option<String> {
+        self.last_applied_through_sequence
+            .map(|sequence| sequence.to_string())
+    }
+
+    #[graphql(
+        description = "True when both verify frontiers are set and equal: every committed page saw the same durable rollup frontier"
+    )]
+    pub fn single_frontier(&self) -> bool {
+        self.has_single_frontier()
+    }
+
+    #[graphql(
+        description = "The per-family counts of every committed verify page. The expected and actual row totals are sums over pages: when pages saw different frontiers, those sums are not a snapshot total"
+    )]
+    pub fn counts(&self) -> &MetricRollupMonthRebuildFamilies {
+        &self.counts
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One resumable monthly rebuild or verification run: its own id, mode, status, counts, frontiers and timestamps. No cursor, work, platform, measure or principal identity is exposed."
+)]
+impl MetricRollupMonthRebuildRun {
+    #[graphql(description = "The run's own id")]
+    pub fn run_id(&self) -> Uuid {
+        self.run_id
+    }
+
+    #[graphql(description = "Whether the run builds and then verifies, or only verifies")]
+    pub fn mode(&self) -> MetricRollupMonthRebuildMode {
+        self.mode
+    }
+
+    #[graphql(description = "The run's current status")]
+    pub fn status(&self) -> MetricRollupMonthRebuildStatus {
+        self.status
+    }
+
+    #[graphql(
+        description = "Committed build steps plus committed verify pages, as a decimal string. Pass it as expectedStepCount to advance the run"
+    )]
+    pub fn step_count(&self) -> String {
+        self.step_count.to_string()
+    }
+
+    #[graphql(
+        description = "An estimate of the current phase's position from 0 to 1000, derived from the leading bits of the cursor's work id: 0 when the phase has not committed a step or page yet, and 1000 at RECONCILED, VERIFIED and MISMATCHED. Never a count"
+    )]
+    pub fn position_permille(&self) -> i32 {
+        self.position_permille
+    }
+
+    #[graphql(description = "When the run was started")]
+    pub fn started_at(&self) -> Timestamp {
+        self.started_at
+    }
+
+    #[graphql(description = "When the run row last changed")]
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+
+    #[graphql(
+        description = "When a REBUILD run's build phase reached its end and verification began; null otherwise"
+    )]
+    pub fn build_completed_at(&self) -> Option<Timestamp> {
+        self.build_completed_at
+    }
+
+    #[graphql(
+        description = "When the run reached RECONCILED, VERIFIED or MISMATCHED, or was abandoned; null while it is open"
+    )]
+    pub fn completed_at(&self) -> Option<Timestamp> {
+        self.completed_at
+    }
+
+    #[graphql(
+        description = "The durable rollup frontier when the run was started, as a decimal string"
+    )]
+    pub fn start_applied_through_sequence(&self) -> String {
+        self.start_applied_through_sequence.to_string()
+    }
+
+    #[graphql(description = "The build phase's progress; null for a VERIFY run")]
+    pub fn build(&self) -> Option<&MetricRollupMonthRebuildBuildProgress> {
+        self.build.as_ref()
+    }
+
+    #[graphql(description = "The verify phase's progress")]
+    pub fn verify(&self) -> &MetricRollupMonthRebuildVerifyProgress {
+        &self.verify
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The answer to one advance request: whether this request committed a build step or a verify page, and the run as it now stands."
+)]
+impl MetricRollupMonthRebuildAdvance {
+    #[graphql(
+        description = "True when this request committed one step or page; false when the run was terminal or its step count was not the expected one, in which case nothing was written"
+    )]
+    pub fn advanced(&self) -> bool {
+        self.advanced
+    }
+
+    #[graphql(description = "The run as it now stands")]
+    pub fn run(&self) -> &MetricRollupMonthRebuildRun {
+        &self.run
+    }
+}
+
+// --------------------------------------------------------------------------
+// Metrics coverage-run verification and rebuild (`MET-WP4-03C-B1`)
+//
+// These three object types are returned by the two protected
+// `METRICS_INGEST_SERVICE` coverage-run maintenance operations and by
+// nothing else. They carry bounded per-account counts, the exclusive
+// ordering boundary of the next page and the complete-domain count and
+// fingerprint only: no run, stream identity, raw evidence row or mismatch
+// detail is exposed, and no field on `QueryRoot` or on any public type
+// navigates into them. The counts are GraphQL `Int` by the approved
+// contract (Amendment 5A section 11); a count that does not fit fails the
+// whole operation closed on the server instead of wrapping or truncating.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The independent verification of one source account's derived coverage runs: the runs the raw coverage and terminal import evidence imply, the runs the table holds, how many are missing, extra or mismatched between them, and how many structural violations the stored runs carry."
+)]
+impl MetricCoverageRunAccountVerification {
+    #[graphql(description = "The verified source account")]
+    pub fn source_account_id(&self) -> Uuid {
+        self.source_account_id
+    }
+
+    #[graphql(
+        description = "How many maximally coalesced runs the raw evidence implies for this account, derived independently of the writer"
+    )]
+    pub fn expected_rows(&self) -> i32 {
+        self.expected_rows
+    }
+
+    #[graphql(description = "How many runs the table holds for this account")]
+    pub fn actual_rows(&self) -> i32 {
+        self.actual_rows
+    }
+
+    #[graphql(description = "Expected runs with no stored run of the same stream and run start")]
+    pub fn missing_rows(&self) -> i32 {
+        self.missing_rows
+    }
+
+    #[graphql(description = "Stored runs with no expected run of the same stream and run start")]
+    pub fn extra_rows(&self) -> i32 {
+        self.extra_rows
+    }
+
+    #[graphql(
+        description = "Runs matched by stream and run start whose run end, coverage status, import status, country coverage or institution coverage differs"
+    )]
+    pub fn mismatched_rows(&self) -> i32 {
+        self.mismatched_rows
+    }
+
+    #[graphql(
+        description = "The additive count of structural violations over the stored runs: an invalid interval, a stream identity that no longer resolves to its canonical account, platform, publisher or measure, an overlap between adjacent runs of one stream, and two adjacent runs of one stream that should have been coalesced. Current account enablement, platform or expected publisher is never a structural violation"
+    )]
+    pub fn structural_violations(&self) -> i32 {
+        self.structural_violations
+    }
+
+    #[graphql(
+        description = "True exactly when missingRows, extraRows, mismatchedRows and structuralViolations are all zero"
+    )]
+    pub fn exact(&self) -> bool {
+        self.exact
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One page of the strictly ascending full-domain coverage-run verification, taken in one read-only repeatable-read snapshot together with the complete source-account domain's count and fingerprint."
+)]
+impl MetricCoverageRunVerificationPage {
+    #[graphql(
+        description = "The verified accounts of this page, in exact ascending source account ID order"
+    )]
+    pub fn accounts(&self) -> &[MetricCoverageRunAccountVerification] {
+        &self.accounts
+    }
+
+    #[graphql(
+        description = "The last returned source account ID when at least one further account follows it, to be passed as afterSourceAccountId for the next page; null when this page exhausts the domain or is empty"
+    )]
+    pub fn next_after_source_account_id(&self) -> Option<Uuid> {
+        self.next_after_source_account_id
+    }
+
+    #[graphql(
+        description = "How many source accounts the complete domain holds in this page's snapshot; identical on every page of one coherent traversal"
+    )]
+    pub fn domain_account_count(&self) -> i32 {
+        self.domain_account_count
+    }
+
+    #[graphql(
+        description = "Lowercase hexadecimal SHA-256 of the complete source-account domain in this page's snapshot: the line thoth-metric-coverage-run-domain/1, then every source account ID as canonical lowercase hyphenated text in ascending order, each line ending in one LF; identical on every page of one coherent traversal"
+    )]
+    pub fn domain_fingerprint(&self) -> &str {
+        &self.domain_fingerprint
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The receipt of one coverage-run rebuild request: whether the account's runs were replaced, and the exact independent verification the transaction committed with."
+)]
+impl MetricCoverageRunRebuildResult {
+    #[graphql(description = "The rebuilt source account")]
+    pub fn source_account_id(&self) -> Uuid {
+        self.source_account_id
+    }
+
+    #[graphql(
+        description = "False when the account's runs were already exact and nothing was written; true when they were replaced from raw evidence and independently verified exact in the same committed transaction"
+    )]
+    pub fn rebuilt(&self) -> bool {
+        self.rebuilt
+    }
+
+    #[graphql(description = "The exact independent verification the transaction committed with")]
+    pub fn verification(&self) -> &MetricCoverageRunAccountVerification {
+        &self.verification
+    }
+}
+
+// --------------------------------------------------------------------------
+// Metrics source administration (`MET-WP1-13`)
+//
+// Like the registry objects above, these two types are reachable only through
+// the protected superuser-only operations on `QueryRoot` and `MutationRoot`.
+// No object resolves a relation by issuing a further query: the account
+// returns its source, platform and publisher identity as plain identifiers,
+// never as nested `MetricSource`/`MetricPlatform`/`Publisher` objects, and it
+// exposes its configuration only through the closed typed
+// `MetricSourceAccountConfiguration`, never as raw JSON.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "An acquisition route through which metric data arrives. Administered through the protected superuser-only metric source operations"
+)]
+impl MetricSource {
+    #[graphql(description = "Thoth ID of the metric source")]
+    pub fn source_id(&self) -> Uuid {
+        self.source_id
+    }
+
+    #[graphql(
+        description = "Stable code identifying the source. Matched exactly: it is never trimmed, case-folded or otherwise normalised"
+    )]
+    pub fn code(&self) -> &String {
+        &self.code
+    }
+
+    #[graphql(description = "How metric data arrives from the source. Immutable after creation")]
+    pub fn acquisition_type(&self) -> &MetricSourceAcquisitionType {
+        &self.acquisition_type
+    }
+
+    #[graphql(
+        description = "The key of the Thoth-side driver for a DRIVER source, stored exactly as supplied; null for every other acquisition type. Immutable after creation"
+    )]
+    pub fn driver_key(&self) -> Option<&String> {
+        self.driver_key.as_ref()
+    }
+
+    #[graphql(description = "Whether the source is currently enabled")]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[graphql(description = "Default number of days to look back when collecting, if set")]
+    pub fn default_lookback_days(&self) -> Option<i32> {
+        self.default_lookback_days
+    }
+
+    #[graphql(
+        description = "Default number of days after a period before it is treated as final, if set"
+    )]
+    pub fn default_finalization_delay_days(&self) -> Option<i32> {
+        self.default_finalization_delay_days
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One concrete account or partition of a metric source, routed to the platform on which its activity was observed. Administered through the protected superuser-only metric source account operations"
+)]
+impl MetricSourceAccount {
+    #[graphql(description = "Thoth ID of the metric source account")]
+    pub fn source_account_id(&self) -> Uuid {
+        self.source_account_id
+    }
+
+    #[graphql(
+        description = "Globally unique stable code identifying the account. Matched exactly: it is never trimmed, case-folded or otherwise normalised"
+    )]
+    pub fn code(&self) -> &String {
+        &self.code
+    }
+
+    #[graphql(description = "Thoth ID of the account's metric source. Immutable")]
+    pub fn source_id(&self) -> Uuid {
+        self.source_id
+    }
+
+    #[graphql(
+        description = "Thoth ID of the platform on which the account's activity was observed. Immutable"
+    )]
+    pub fn platform_id(&self) -> Uuid {
+        self.platform_id
+    }
+
+    #[graphql(
+        description = "The source-side account or partition identifier, unique within the source. Immutable"
+    )]
+    pub fn external_key(&self) -> &String {
+        &self.external_key
+    }
+
+    #[graphql(
+        description = "Thoth ID of the publisher the account is expected to report for, if pinned. Immutable"
+    )]
+    pub fn expected_publisher_id(&self) -> Option<Uuid> {
+        self.expected_publisher_id
+    }
+
+    #[graphql(
+        description = "The account's closed typed configuration, decoded from its stored canonical value. A stored value outside the supported representations is never exposed"
+    )]
+    pub fn configuration(&self) -> FieldResult<MetricSourceAccountConfiguration> {
+        self.decoded_configuration()
+            .map_err(|error| thoth_errors::ThothError::from(error).into_field_error())
+    }
+
+    #[graphql(description = "Whether the account is currently enabled")]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[graphql(
+        description = "First day on which the account's coverage counts, if its window is bounded there. A window limits only which days the account's coverage counts for; it restricts no collection and never hides a value. Before this day the account is not required for coverage when another account of its publisher has started"
+    )]
+    pub fn window_start(&self) -> Option<Date> {
+        self.window_start.map(Date::from)
+    }
+
+    #[graphql(
+        description = "First day on which the account's coverage no longer counts, if its window is bounded there"
+    )]
+    pub fn window_end(&self) -> Option<Date> {
+        self.window_end.map(Date::from)
+    }
+
+    #[graphql(
+        description = "The account's succession label, if any. Accounts of one publisher and platform that share a label collect one source of traffic and stand in for each other inside their windows"
+    )]
+    pub fn succession(&self) -> Option<&String> {
+        self.succession.as_ref()
+    }
+}
+
+// --------------------------------------------------------------------------
+// Managed-DRIVER ingestion lifecycle (`MET-WP2-02`)
+//
+// These objects are returned only by the five protected
+// `METRICS_INGEST_SERVICE` lifecycle operations on `MutationRoot`, and no
+// public type navigates to them. They expose exactly the fields frozen by
+// Specification Amendments 2 and 3: the checkpoint never exposes its stored
+// claim token, cursor or error text, and the import never exposes its raw
+// evidence references, upstream identity, manifest, creator or counters. A
+// claim's token is returned once, on the claim itself.
+//
+// `MET-WP2-03` adds exactly two claim fields: the platform code copied from the
+// platform row the claim locked, and the typed period-manifest cursor decoded
+// under the claim's checkpoint lock. The two cursor objects are reachable only
+// through that claim field; the generic checkpoint object still exposes no
+// cursor.
+// --------------------------------------------------------------------------
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One source account unit claimed for managed DRIVER collection, with the lease that authorizes its lifecycle"
+)]
+impl MetricSourceUnitClaim {
+    #[graphql(description = "The claimed unit's metric source")]
+    pub fn source(&self) -> &MetricSource {
+        &self.source
+    }
+
+    #[graphql(description = "The claimed metric source account")]
+    pub fn source_account(&self) -> &MetricSourceAccount {
+        &self.source_account
+    }
+
+    #[graphql(description = "The claimed checkpoint, as it stands after the claim")]
+    pub fn checkpoint(&self) -> &MetricSourceCheckpoint {
+        &self.checkpoint
+    }
+
+    #[graphql(description = "The checkpoint partition. Always \"default\"; fixed by Thoth")]
+    pub fn partition_key(&self) -> &String {
+        &self.checkpoint.partition_key
+    }
+
+    #[graphql(
+        description = "Present this token to every later lifecycle operation on the unit. It is returned only here"
+    )]
+    pub fn lease_token(&self) -> Uuid {
+        self.lease_token
+    }
+
+    #[graphql(
+        description = "When the lease expires. After that the unit is reclaimable and this token authorizes nothing"
+    )]
+    pub fn lease_expires_at(&self) -> Timestamp {
+        self.lease_expires_at
+    }
+
+    #[graphql(
+        description = "Stable code of the claimed account's metric platform, copied from the enabled platform row the claim locked to decide eligibility"
+    )]
+    pub fn platform_code(&self) -> &String {
+        &self.platform_code
+    }
+
+    #[graphql(
+        description = "The source manifests the checkpoint has accepted, by period, as decoded when the claim was granted. Null when none has been accepted. A period that is absent is unknown, never unchanged"
+    )]
+    pub fn period_manifest_cursor(&self) -> Option<&MetricPeriodManifestCursor> {
+        self.period_manifest_cursor.as_ref()
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The source manifest digests one claimed checkpoint has accepted: at most 64 periods, oldest first"
+)]
+impl MetricPeriodManifestCursor {
+    #[graphql(description = "The cursor representation. Always \"thoth-period-manifest-cursor/1\"")]
+    pub fn schema_version(&self) -> &str {
+        PERIOD_MANIFEST_CURSOR_SCHEMA
+    }
+
+    #[graphql(description = "The retained periods, strictly ascending by periodStart")]
+    pub fn entries(&self) -> &[MetricPeriodManifestCursorEntry] {
+        self.retained_entries()
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The manifest digest accepted for one period"
+)]
+impl MetricPeriodManifestCursorEntry {
+    #[graphql(description = "First day of the period")]
+    pub fn period_start(&self) -> Date {
+        Date::from(self.period())
+    }
+
+    #[graphql(
+        description = "SHA-256 of the deterministic source manifest a successful import recorded for the period: 64 lowercase hexadecimal characters"
+    )]
+    pub fn manifest_digest(&self) -> &str {
+        self.digest()
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The collection progress of one metric source account partition"
+)]
+impl MetricSourceCheckpoint {
+    #[graphql(description = "Thoth ID of the checkpoint")]
+    pub fn source_checkpoint_id(&self) -> Uuid {
+        self.source_checkpoint_id
+    }
+
+    #[graphql(description = "Thoth ID of the checkpoint's metric source account")]
+    pub fn source_account_id(&self) -> Uuid {
+        self.source_account_id
+    }
+
+    #[graphql(description = "The checkpoint partition")]
+    pub fn partition_key(&self) -> &String {
+        &self.partition_key
+    }
+
+    #[graphql(description = "When a new import was last begun for the partition, if ever")]
+    pub fn last_discovered_at(&self) -> Option<Timestamp> {
+        self.last_discovered_at
+    }
+
+    #[graphql(
+        description = "Latest completion time of an import recorded on the partition, if any"
+    )]
+    pub fn last_completed_at(&self) -> Option<Timestamp> {
+        self.last_completed_at
+    }
+
+    #[graphql(
+        description = "Latest exclusive period end recorded as successfully and completely collected, if any. It never moves backwards"
+    )]
+    pub fn last_successful_period_end(&self) -> Option<Date> {
+        self.last_successful_period_end.map(Date::from)
+    }
+
+    #[graphql(description = "When the current lease expires, if the partition is leased")]
+    pub fn lease_expires_at(&self) -> Option<Timestamp> {
+        self.lease_expires_at
+    }
+
+    #[graphql(description = "When the checkpoint was last changed")]
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "One managed metric import"
+)]
+impl MetricImport {
+    #[graphql(description = "Thoth ID of the import")]
+    pub fn import_id(&self) -> Uuid {
+        self.import_id
+    }
+
+    #[graphql(description = "Thoth ID of the import's metric source account")]
+    pub fn source_account_id(&self) -> Uuid {
+        self.source_account_id
+    }
+
+    #[graphql(description = "Thoth ID of the publisher the import reports for, if any")]
+    pub fn publisher_id(&self) -> Option<Uuid> {
+        self.publisher_id
+    }
+
+    #[graphql(description = "First day of the import period, if any")]
+    pub fn period_start(&self) -> Option<Date> {
+        self.period_start.map(Date::from)
+    }
+
+    #[graphql(description = "Exclusive end of the import period, if any")]
+    pub fn period_end(&self) -> Option<Date> {
+        self.period_end.map(Date::from)
+    }
+
+    #[graphql(description = "The import's lifecycle state")]
+    pub fn status(&self) -> MetricImportStatus {
+        self.status
+    }
+
+    #[graphql(description = "When the import reached a terminal state, if it has")]
+    pub fn completed_at(&self) -> Option<Timestamp> {
+        self.completed_at
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The committed outcome of one metric ingestion batch"
+)]
+impl MetricBatchResult {
+    #[graphql(description = "Thoth ID of the committed batch")]
+    pub fn import_batch_id(&self) -> Uuid {
+        self.import_batch_id
+    }
+
+    #[graphql(description = "The deterministic hash of the batch request that committed it")]
+    pub fn request_hash(&self) -> &String {
+        &self.request_hash
+    }
+
+    #[graphql(
+        description = "Whether this outcome was read back from an already committed batch rather than written by this call"
+    )]
+    pub fn replayed(&self) -> bool {
+        self.replayed
+    }
+
+    #[graphql(description = "One result per submitted observation, in batch row order")]
+    pub fn rows(&self) -> &Vec<MetricIngestionRowResult> {
+        &self.rows
+    }
+}
+
+#[juniper::graphql_object(
+    Context = Context,
+    description = "The durable classification of one submitted observation"
+)]
+impl MetricIngestionRowResult {
+    #[graphql(description = "The observation's zero-based position in the batch")]
+    pub fn batch_row_index(&self) -> i32 {
+        self.batch_row_index
+    }
+
+    #[graphql(description = "How the observation related to canonical state")]
+    pub fn classification(&self) -> MetricRecordProvenanceClassification {
+        self.classification
+    }
+
+    #[graphql(
+        description = "The stable reason for a CONFLICT or REJECTED observation; null otherwise"
+    )]
+    pub fn reason_code(&self) -> Option<MetricIngestionErrorCode> {
+        self.reason_code
+    }
+
+    #[graphql(description = "Thoth ID of the canonical record the observation relates to, if any")]
+    pub fn record_id(&self) -> Option<Uuid> {
+        self.record_id
+    }
+
+    #[graphql(description = "The observation's canonical identity hash, if formed")]
+    pub fn identity_hash(&self) -> Option<&String> {
+        self.identity_hash.as_ref()
+    }
+
+    #[graphql(description = "The observation's canonical content hash, if formed")]
+    pub fn content_hash(&self) -> Option<&String> {
+        self.content_hash.as_ref()
     }
 }

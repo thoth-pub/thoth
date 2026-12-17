@@ -1,9 +1,9 @@
+use crate::model::Uuid;
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;
 use strum::Display;
 use strum::EnumString;
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::Orcid;
@@ -112,7 +112,7 @@ pub struct ContributorOrderBy {
 impl fmt::Display for Contributor {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         if let Some(orcid) = &self.orcid {
-            write!(f, "{} - {}", &self.full_name, orcid)
+            write!(f, "{} - {}", self.full_name, orcid)
         } else {
             write!(f, "{}", self.full_name)
         }

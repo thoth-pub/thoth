@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use thoth_errors::{ThothError, ThothResult};
-use uuid::Uuid;
 
 pub const DOI_DOMAIN: &str = "https://doi.org/";
 pub const ORCID_DOMAIN: &str = "https://orcid.org/";
 pub const ROR_DOMAIN: &str = "https://ror.org/";
 
+pub use api_scalars::{Date, Uuid};
 pub use country::CountryCode;
 
 #[cfg_attr(
@@ -107,31 +107,31 @@ impl Default for Timestamp {
 
 impl fmt::Display for Doi {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", &self.0.replace(DOI_DOMAIN, ""))
+        write!(f, "{}", self.0.replace(DOI_DOMAIN, ""))
     }
 }
 
 impl fmt::Display for Isbn {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", &self.0)
+        write!(f, "{}", self.0)
     }
 }
 
 impl fmt::Display for Orcid {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", &self.0.replace(ORCID_DOMAIN, ""))
+        write!(f, "{}", self.0.replace(ORCID_DOMAIN, ""))
     }
 }
 
 impl fmt::Display for Ror {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", &self.0.replace(ROR_DOMAIN, ""))
+        write!(f, "{}", self.0.replace(ROR_DOMAIN, ""))
     }
 }
 
 impl fmt::Display for Timestamp {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", &self.0.format("%F %T"))
+        write!(f, "{}", self.0.format("%F %T"))
     }
 }
 
@@ -424,7 +424,7 @@ macro_rules! publisher_id_impls {
             fn publisher_id(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<uuid::Uuid> {
+            ) -> $crate::model::ThothResult<$crate::model::Uuid> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -435,7 +435,7 @@ macro_rules! publisher_id_impls {
             fn publisher_id(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<uuid::Uuid> {
+            ) -> $crate::model::ThothResult<$crate::model::Uuid> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -446,7 +446,7 @@ macro_rules! publisher_id_impls {
             fn publisher_id(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<uuid::Uuid> {
+            ) -> $crate::model::ThothResult<$crate::model::Uuid> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -490,7 +490,7 @@ macro_rules! publisher_ids_impls {
             fn publisher_ids(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<Vec<uuid::Uuid>> {
+            ) -> $crate::model::ThothResult<Vec<$crate::model::Uuid>> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -501,7 +501,7 @@ macro_rules! publisher_ids_impls {
             fn publisher_ids(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<Vec<uuid::Uuid>> {
+            ) -> $crate::model::ThothResult<Vec<$crate::model::Uuid>> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -512,7 +512,7 @@ macro_rules! publisher_ids_impls {
             fn publisher_ids(
                 &self,
                 db: &$crate::db::PgPool,
-            ) -> $crate::model::ThothResult<Vec<uuid::Uuid>> {
+            ) -> $crate::model::ThothResult<Vec<$crate::model::Uuid>> {
                 let $s = self;
                 let $db = db;
                 $body
@@ -880,6 +880,9 @@ pub(crate) mod tests;
 pub mod r#abstract;
 pub mod additional_resource;
 pub mod affiliation;
+mod api_scalars;
+#[cfg(feature = "backend")]
+pub mod async_job;
 pub mod award;
 pub mod biography;
 pub mod book_review;
@@ -892,17 +895,65 @@ pub mod file;
 pub mod funding;
 pub mod imprint;
 pub mod institution;
+#[cfg(feature = "backend")]
+pub mod isbn_lookup;
 pub mod issue;
 pub mod language;
 pub mod locale;
 pub mod location;
+#[cfg(feature = "backend")]
+pub mod metric_citation;
+pub mod metric_coverage;
+#[cfg(feature = "backend")]
+pub mod metric_coverage_run;
+#[cfg(feature = "backend")]
+pub mod metric_dashboard;
+#[cfg(feature = "backend")]
+pub mod metric_data_version;
+pub mod metric_identifier_quarantine;
+pub mod metric_identifier_quarantine_reconciliation;
+pub mod metric_import;
+pub mod metric_import_batch;
+pub mod metric_import_error;
+#[cfg(feature = "backend")]
+pub mod metric_ingestion;
+#[cfg(feature = "backend")]
+pub mod metric_ingestion_lifecycle;
+pub mod metric_measure;
+#[cfg(feature = "backend")]
+pub mod metric_native_month;
+pub mod metric_operas_export;
+pub mod metric_operas_import;
+pub mod metric_operas_mapping;
+pub mod metric_platform;
+pub mod metric_platform_measure;
+pub mod metric_publisher_platform_approval;
+pub mod metric_reconciliation_issue;
+pub mod metric_reconciliation_run;
+pub mod metric_record;
+pub mod metric_record_provenance;
+pub mod metric_record_revision;
+pub mod metric_registry_history;
+pub mod metric_rollup_delta;
+pub mod metric_source;
+pub mod metric_source_account;
+pub mod metric_source_checkpoint;
+pub mod metric_source_registry_history;
+#[cfg(feature = "backend")]
+pub mod metric_widget;
+#[cfg(feature = "backend")]
+pub mod metric_widget_citations;
 pub mod price;
 pub mod publication;
 pub mod publisher;
+pub mod publisher_distribution_platform;
+pub mod publisher_service_configuration;
 pub mod reference;
 pub mod series;
 pub mod subject;
 pub mod title;
 pub mod work;
 pub mod work_featured_video;
+#[cfg(feature = "backend")]
+pub mod work_filter_options;
 pub mod work_relation;

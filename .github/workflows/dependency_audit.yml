@@ -1,0 +1,51 @@
+name: dependency-audit
+
+# Checks Cargo.lock against the RustSec advisory database.
+# Read-only: no secrets, no writes.
+
+on:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - '**/Cargo.toml'
+      - .cargo/audit.toml
+      - .github/workflows/dependency_audit.yml
+  schedule:
+    # Daily at 06:17 UTC. A scheduled run uses this file from the default
+    # branch and audits the lockfile of each branch in the matrix.
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pull requests and manual runs audit the checked-out ref only.
+        ref: ${{ github.event_name == 'schedule' && fromJSON('["master", "develop"]') || fromJSON('[""]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23-${{ runner.os }}
+      - name: Install cargo-audit
+        run: command -v cargo-audit || cargo install cargo-audit --version '^0.23' --locked
+      - name: Audit Cargo.lock
+        run: cargo audit

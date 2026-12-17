@@ -1,6 +1,7 @@
+use crate::model::Date;
+use crate::model::Uuid;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::graphql::types::inputs::Direction;
 use crate::model::{Doi, Orcid, Timestamp};
@@ -67,7 +68,7 @@ pub struct NewBookReview {
     pub reviewer_institution_id: Option<Uuid>,
     pub url: Option<String>,
     pub doi: Option<Doi>,
-    pub review_date: Option<NaiveDate>,
+    pub review_date: Option<Date>,
     pub journal_name: Option<String>,
     pub journal_volume: Option<String>,
     pub journal_number: Option<String>,
@@ -92,7 +93,7 @@ pub struct PatchBookReview {
     pub reviewer_institution_id: Option<Uuid>,
     pub url: Option<String>,
     pub doi: Option<Doi>,
-    pub review_date: Option<NaiveDate>,
+    pub review_date: Option<Date>,
     pub journal_name: Option<String>,
     pub journal_volume: Option<String>,
     pub journal_number: Option<String>,

@@ -1,6 +1,14 @@
-use juniper::FieldResult;
-use uuid::Uuid;
+use crate::model::Date;
+use crate::model::Uuid;
+use juniper::{FieldError, FieldResult};
 
+use crate::graphql::types::async_job::{
+    AsyncJob, AsyncJobClaimField, AsyncJobClaimInput, AsyncJobClaimResult, AsyncJobCommandInput,
+    AsyncJobCommandResult, AsyncJobLeaseRenewal, ClaimAsyncJobsInput, CompleteAsyncJobInput,
+    FailAsyncJobInput, MarkAsyncJobEffectConfirmedInput, RenewAsyncJobLeaseInput,
+    ResolveAsyncJobReconciliationAsStaffInput, ResolveAsyncJobReconciliationInput,
+    WaitAsyncJobInput,
+};
 use crate::graphql::Context;
 use crate::markup::{convert_to_jats, ConversionLimit, MarkupFormat};
 use crate::model::{
@@ -9,6 +17,13 @@ use crate::model::{
         PatchAdditionalResource, ResourceType,
     },
     affiliation::{Affiliation, AffiliationPolicy, NewAffiliation, PatchAffiliation},
+    async_job::{
+        cancel_job_command_on, claim_on, claim_reconciliation_on, complete_on,
+        executor::authorize_executor, fail_on, mark_effect_confirmed_on, mark_effect_started_on,
+        redact_job_diagnostics_command_on, release_on, renew_on, resolve_reconciliation_command_on,
+        resolve_reconciliation_on, retry_job_command_on, wait_on, with_engine_transaction,
+        StaffActor,
+    },
     award::{Award, AwardPolicy, NewAward, PatchAward},
     biography::{Biography, BiographyPolicy, NewBiography, PatchBiography},
     book_review::{BookReview, BookReviewPolicy, NewBookReview, PatchBookReview},
@@ -27,11 +42,75 @@ use crate::model::{
     issue::{Issue, IssuePolicy, NewIssue, PatchIssue},
     language::{Language, LanguagePolicy, NewLanguage, PatchLanguage},
     location::{Location, LocationPolicy, NewLocation, PatchLocation},
+    metric_citation::write::{
+        begin_citation_refresh, complete_citation_refresh, submit_citation_batch,
+        BeginCitationRefreshInput, CitationBatchResult, CitationRefresh,
+        CompleteCitationRefreshInput, SubmitCitationBatchInput,
+    },
+    metric_coverage_run::{
+        crud::rebuild_metric_coverage_runs, verification::verify_metric_coverage_runs,
+        MetricCoverageRunRebuildResult, MetricCoverageRunVerificationPage,
+    },
+    metric_identifier_quarantine_reconciliation::{
+        reconcile_metric_identifier_quarantine, MetricIdentifierQuarantineReconciliationBatch,
+    },
+    metric_import::MetricImport,
+    metric_ingestion_lifecycle::{
+        begin_metric_import, claim_metric_source_units, complete_metric_import,
+        ingest_metric_batch_under_claim, update_metric_source_checkpoint, BeginMetricImportInput,
+        ClaimMetricSourceUnitsInput, CompleteMetricImportInput, IngestMetricBatchInput,
+        MetricBatchResult, MetricSourceUnitClaim, UpdateMetricSourceCheckpointInput,
+    },
+    metric_measure::{
+        crud::{create_metric_measure, update_metric_measure},
+        MetricMeasure, NewMetricMeasure, PatchMetricMeasure,
+    },
+    metric_native_month::{recompute_metric_native_months, MetricNativeMonthRecomputeResult},
+    metric_platform::{
+        crud::{create_metric_platform, update_metric_platform},
+        MetricPlatform, NewMetricPlatform, PatchMetricPlatform,
+    },
+    metric_platform_measure::{
+        crud::{create_metric_platform_measure, update_metric_platform_measure},
+        MetricPlatformMeasure, NewMetricPlatformMeasure, PatchMetricPlatformMeasure,
+    },
+    metric_rollup_delta::{
+        crud::{
+            claim_metric_rollup_deltas, complete_metric_rollup_deltas, rebuild_metric_rollup_months,
+        },
+        rebuild_run::{
+            abandon_metric_rollup_month_rebuild, advance_metric_rollup_month_rebuild,
+            metric_rollup_month_rebuild_run, start_metric_rollup_month_rebuild,
+        },
+        verification::verify_metric_rollup_months,
+        AbandonMetricRollupMonthRebuildInput, AdvanceMetricRollupMonthRebuildInput,
+        CompleteMetricRollupDeltasInput, MetricRollupDeltaClaim, MetricRollupMonthRebuildAdvance,
+        MetricRollupMonthRebuildResult, MetricRollupMonthRebuildRun, MetricRollupMonthVerification,
+        MetricRollupWatermark, RebuildMetricRollupMonthsInput, StartMetricRollupMonthRebuildInput,
+    },
+    metric_source::{
+        crud::{create_metric_source, update_metric_source},
+        MetricSource, NewMetricSource, PatchMetricSource,
+    },
+    metric_source_account::{
+        crud::{
+            create_metric_source_account, update_metric_source_account,
+            update_metric_source_account_window,
+        },
+        MetricSourceAccount, MetricSourceAccountWindow, NewMetricSourceAccount,
+        PatchMetricSourceAccount,
+    },
+    metric_source_checkpoint::MetricSourceCheckpoint,
     price::{NewPrice, PatchPrice, Price, PricePolicy},
     publication::{
         NewPublication, PatchPublication, Publication, PublicationPolicy, PublicationProperties,
     },
     publisher::{NewPublisher, PatchPublisher, Publisher, PublisherPolicy},
+    publisher_service_configuration::{
+        crud::replace_publisher_service_configuration, PublisherServiceConfiguration,
+        PublisherServiceConfigurationSource, ReplacePublisherServiceConfigurationInput,
+        ServiceConfigurationWriteContext,
+    },
     r#abstract::{Abstract, AbstractPolicy, NewAbstract, PatchAbstract},
     reference::{NewReference, PatchReference, Reference, ReferencePolicy},
     series::{NewSeries, PatchSeries, Series, SeriesPolicy},
@@ -53,9 +132,249 @@ use crate::storage::{
     run_cleanup_plan_sync, temp_key, work_cleanup_plan, work_featured_video_cleanup_plan,
     StorageConfig,
 };
-use thoth_errors::ThothError;
+use juniper::IntoFieldError;
+use thoth_errors::{ThothError, ThothResult};
 
 pub struct MutationRoot;
+
+/// Authorize a service-configuration replacement, build its write context and
+/// delegate to the canonical coordinator.
+///
+/// The resolver's responsibilities are exactly these: authorize, build the write
+/// context, call the coordinator and map the result. Every read, validation,
+/// lock, write, version bump and audit insert belongs to the coordinator's
+/// single transaction.
+fn replace_service_configuration(
+    context: &Context,
+    data: &ReplacePublisherServiceConfigurationInput,
+) -> ThothResult<PublisherServiceConfiguration> {
+    // Superuser only, denied before the database is touched. There is no
+    // self-service configuration path in BE-03: every non-superuser is denied
+    // whatever publisher-scoped roles it holds for the target publisher.
+    context.require_superuser()?;
+    let write_context = ServiceConfigurationWriteContext {
+        source: PublisherServiceConfigurationSource::SuperuserApi,
+        actor: context.user_id()?,
+    };
+    replace_publisher_service_configuration(&context.db, &write_context, data)
+}
+
+/// Authorize one Metrics registry administration mutation and return the audit
+/// actor.
+///
+/// `MET-WP1-12`'s six registry mutations and three administrative lookups are
+/// SUPERUSER only. The check runs **before** the coordinator is called and
+/// therefore before any mutation-specific database read, row lock or write, so
+/// a denied request leaves both the canonical registry and the audit history
+/// untouched and writes nothing to roll back.
+///
+/// `SUPERUSER` is used here as the existing human/global administration
+/// boundary. Publisher users and admins are denied whatever roles they hold for
+/// whatever publisher, and machine roles — including `DISSEMINATION_WORKER` —
+/// are denied too: package capabilities do not substitute for global
+/// administration authority, and no Metrics machine role is introduced by this
+/// slice.
+///
+/// The returned actor is the authenticated principal's repository-authoritative
+/// user identity. It is derived, never accepted from the request, so the audit
+/// trail cannot be spoofed by a caller.
+fn authorize_metric_registry_admin(context: &Context) -> ThothResult<&str> {
+    context.require_superuser()?;
+    context.user_id()
+}
+
+/// Authorize one Metrics rollup application operation and return the claimant.
+///
+/// `MET-WP4-01`'s two operations require exactly `METRICS_INGEST_SERVICE`.
+/// The check runs **before** the coordinator is called, and therefore before
+/// any rollup-specific database read, row lock, claim or write, so a denied
+/// request leaves the deltas, the projection and the watermark untouched and
+/// writes nothing to roll back.
+///
+/// Nothing else satisfies it. `SUPERUSER` is not a machine-service shortcut,
+/// `METRICS_READ_SERVICE` reads and does not ingest, `DISSEMINATION_WORKER`
+/// belongs to Publisher Services, and publisher-scoped human roles and
+/// anonymous callers hold no Metrics authority at all — under `ADR-0008` none
+/// of them acquires this authority by implication, and no third Metrics
+/// service role is introduced.
+///
+/// The returned claimant is the authenticated principal's repository
+/// identity. It is derived, never accepted from the request, which is what
+/// makes `claimed_by` trustworthy enough to reject a foreign completion.
+fn authorize_metric_rollup_service(context: &Context) -> ThothResult<&str> {
+    context.require_metrics_ingest_service()?;
+    context.user_id()
+}
+
+/// Authorize one managed-DRIVER ingestion lifecycle operation.
+///
+/// `MET-WP2-02`'s five operations require exactly `METRICS_INGEST_SERVICE`,
+/// checked here **before** the lifecycle coordinator is called and therefore
+/// before any checkpoint, source, import, batch or coverage read, lock, claim
+/// or write. `SUPERUSER`, `METRICS_READ_SERVICE`, `DISSEMINATION_WORKER`,
+/// publisher-scoped human roles and anonymous callers do not satisfy it. The
+/// role authorizes the machine caller only: managed collection additionally
+/// requires the pinned publisher's `METRICS_COLLECT` capability, which the
+/// coordinator decides from canonical state.
+///
+/// The returned identity is the authenticated principal, recorded as an
+/// import's `created_by`; it is never accepted from the request.
+fn authorize_metric_ingestion_lifecycle(context: &Context) -> ThothResult<&str> {
+    context.require_metrics_ingest_service()?;
+    context.user_id()
+}
+
+/// Authorize and run one bounded identifier-quarantine reconciliation sweep.
+fn reconcile_identifier_quarantine(
+    context: &Context,
+    limit: i32,
+) -> ThothResult<MetricIdentifierQuarantineReconciliationBatch> {
+    let actor = authorize_metric_ingestion_lifecycle(context)?;
+    reconcile_metric_identifier_quarantine(&context.db, actor, limit)
+}
+
+/// Authorize a rollup claim and delegate to the frontier protocol.
+fn claim_rollup_deltas(context: &Context, limit: i32) -> ThothResult<Vec<MetricRollupDeltaClaim>> {
+    let claimant = authorize_metric_rollup_service(context)?;
+    claim_metric_rollup_deltas(&context.db, claimant, limit)
+}
+
+/// Authorize a rollup completion and delegate to the application transaction.
+///
+/// The resolver's whole responsibility is to authorize, derive the claimant
+/// and pass the token through. Every value, dimension, status transition and
+/// watermark advance is derived inside the coordinator's single transaction
+/// from durable state.
+fn complete_rollup_deltas(
+    context: &Context,
+    data: &CompleteMetricRollupDeltasInput,
+) -> ThothResult<MetricRollupWatermark> {
+    let claimant = authorize_metric_rollup_service(context)?;
+    complete_metric_rollup_deltas(&context.db, claimant, data.claim_token)
+}
+
+/// Authorize a monthly verification and delegate to the read-only snapshot.
+///
+/// `MET-WP4-03A-OPS-02` reuses exactly the rollup service boundary above:
+/// the check runs before the verifier is called, and therefore before any
+/// rollup-specific database read, so a denied request opens no transaction
+/// and reads no rollup state at all.
+fn verify_rollup_months(context: &Context) -> ThothResult<MetricRollupMonthVerification> {
+    authorize_metric_rollup_service(context)?;
+    verify_metric_rollup_months(&context.db)
+}
+
+/// Authorize a monthly rebuild and delegate to the self-verifying
+/// transaction.
+///
+/// The resolver authorizes and passes the caller's pinned frontier string
+/// through, nothing more. Its validation, the frontier comparison, the
+/// state-row lock, every derived row and both independent verifications
+/// happen inside the coordinator's single transaction.
+fn rebuild_rollup_months(
+    context: &Context,
+    data: &RebuildMetricRollupMonthsInput,
+) -> ThothResult<MetricRollupMonthRebuildResult> {
+    authorize_metric_rollup_service(context)?;
+    rebuild_metric_rollup_months(&context.db, &data.expected_applied_through_sequence)
+}
+
+/// Authorize one coverage-run maintenance operation.
+///
+/// `MET-WP4-03C-B1`'s two operations require exactly `METRICS_INGEST_SERVICE`,
+/// checked here **before** the H1 model is called and therefore before any
+/// coverage-run, coverage, import or account read, snapshot, lock or write.
+/// `SUPERUSER`, `METRICS_READ_SERVICE`, `DISSEMINATION_WORKER`,
+/// publisher-scoped human roles and anonymous callers do not satisfy it, and
+/// the denial is rendered by the repository's existing `NO_ACCESS` path, not
+/// by the H1-local error boundary.
+fn authorize_metric_coverage_run_maintenance(context: &Context) -> Result<(), FieldError> {
+    context
+        .require_metrics_ingest_service()
+        .map(|_| ())
+        .map_err(IntoFieldError::into_field_error)
+}
+
+/// Authorize a coverage-run verification page and delegate to the read-only
+/// snapshot. Every H1-local failure is mapped to its approved public
+/// classification by the model's own error boundary.
+fn verify_coverage_runs(
+    context: &Context,
+    after_source_account_id: Option<Uuid>,
+    limit: Option<i32>,
+) -> FieldResult<MetricCoverageRunVerificationPage> {
+    authorize_metric_coverage_run_maintenance(context)?;
+    verify_metric_coverage_runs(&context.db, after_source_account_id, limit)
+        .map_err(IntoFieldError::into_field_error)
+}
+
+/// Authorize a coverage-run rebuild and delegate to the self-verifying
+/// transaction. The resolver authorizes and passes the account identity
+/// through, nothing more.
+fn rebuild_coverage_runs(
+    context: &Context,
+    source_account_id: Uuid,
+) -> FieldResult<MetricCoverageRunRebuildResult> {
+    authorize_metric_coverage_run_maintenance(context)?;
+    rebuild_metric_coverage_runs(&context.db, source_account_id)
+        .map_err(IntoFieldError::into_field_error)
+}
+
+/// Authorize and run one async job claim (`THOTH-ASYNC-01-ENGINE-01B`
+/// specification section 14.1).
+///
+/// Authorization comes first, so a refused caller reaches neither the claim
+/// memo nor the engine. The executor's domain, risk class, capabilities and
+/// revision modes come from the executor map and its principal from the
+/// token; the request names only the executor, the kinds, their payload
+/// versions and the bounds. The claim then runs through the request's claim
+/// memo: the first claim field the executor runs claims, and every later
+/// claim field of the request answers from what it stored.
+fn run_async_job_claim(
+    context: &Context,
+    field: AsyncJobClaimField,
+    data: &ClaimAsyncJobsInput,
+) -> FieldResult<AsyncJobClaimResult> {
+    let (profile, principal) = authorize_executor(context)
+        .and_then(|profile| Ok((profile, context.user_id()?)))
+        .map_err(IntoFieldError::into_field_error)?;
+    context.async_job_claims.claim_once(field, data, || {
+        let executor = profile.executor(&data.claimed_by, principal);
+        data.claim_request()
+            .and_then(|request| {
+                with_engine_transaction(&context.db, |conn| match field {
+                    AsyncJobClaimField::Execution => {
+                        claim_on(conn, context.async_registry, &executor, request)
+                    }
+                    AsyncJobClaimField::Reconciliation => {
+                        claim_reconciliation_on(conn, context.async_registry, &executor, request)
+                    }
+                })
+            })
+            .map(AsyncJobClaimResult::from)
+            .map_err(IntoFieldError::into_field_error)
+    })
+}
+
+/// Authorize an async job operator command (`THOTH-ASYNC-01-ENGINE-01B`
+/// specification section 14.2) and build its staff actor.
+///
+/// Superuser only, refused before the engine runs: `DISSEMINATION_WORKER`,
+/// the Metrics machine roles and every publisher-scoped role are refused.
+/// The actor's principal is the authenticated user, never input, and the
+/// request ID is always present, so every command is idempotent.
+fn authorize_async_command(
+    context: &Context,
+    reason: &str,
+    request_id: Uuid,
+) -> ThothResult<StaffActor> {
+    context.require_superuser()?;
+    Ok(StaffActor {
+        principal: context.user_id()?.to_string(),
+        reason: reason.to_string(),
+        request_id: Some(request_id),
+    })
+}
 
 #[juniper::graphql_object(Context = Context)]
 impl MutationRoot {
@@ -75,6 +394,257 @@ impl MutationRoot {
     ) -> FieldResult<Publisher> {
         PublisherPolicy::can_create(context, &data, ())?;
         Publisher::create(&context.db, &data).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Replace a publisher's complete desired service configuration under optimistic concurrency control. Superuser only. Newly activating an AUTOMATIC_PUSH destination is rejected and rolls back in full, because automatic distribution is not available yet. No change creates a job, and this mutation performs no dissemination."
+    )]
+    fn replace_publisher_service_configuration(
+        context: &Context,
+        #[graphql(description = "Complete desired service configuration to store")]
+        data: ReplacePublisherServiceConfigurationInput,
+    ) -> FieldResult<PublisherServiceConfiguration> {
+        replace_service_configuration(context, &data).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Reconcile up to 50 due unresolved-DOI quarantine rows from current Thoth metadata. Requires exactly METRICS_INGEST_SERVICE. The caller supplies only a bounded limit; all row selection, retry state, authority, canonical identity and outcomes are server-owned."
+    )]
+    fn reconcile_metric_identifier_quarantine(
+        context: &Context,
+        #[graphql(description = "Maximum due quarantine rows to attempt, from 1 to 50 inclusive")]
+        limit: i32,
+    ) -> FieldResult<MetricIdentifierQuarantineReconciliationBatch> {
+        reconcile_identifier_quarantine(context, limit).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Claim the contiguous run of work-day rollup deltas that begins at the durable applied-through frontier, for up to 900 seconds. Requires the METRICS_INGEST_SERVICE role. The limit must be between 1 and 50 inclusive. Every returned row carries the same batch claim token. An empty result means the frontier is exhausted or is currently held by another live claim; the protocol never skips a held or missing position."
+    )]
+    fn claim_metric_rollup_deltas(
+        context: &Context,
+        #[graphql(
+            description = "How many consecutive work-day deltas to claim, from 1 to 50 inclusive. A value outside that range is rejected and claims nothing"
+        )]
+        limit: i32,
+    ) -> FieldResult<Vec<MetricRollupDeltaClaim>> {
+        claim_rollup_deltas(context, limit).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Apply one claimed rollup delta batch to the work-day projection and advance the durable watermark, in one transaction. Requires the METRICS_INGEST_SERVICE role. The batch is applied whole or not at all: any failure leaves the projection, every delta and the watermark unchanged. Repeating an already-applied token returns the current watermark without writing, so a completion that timed out after committing is safe to retry. A stale, foreign or reclaimed token changes nothing."
+    )]
+    fn complete_metric_rollup_deltas(
+        context: &Context,
+        #[graphql(description = "Which claimed rollup delta batch to apply")]
+        input: CompleteMetricRollupDeltasInput,
+    ) -> FieldResult<MetricRollupWatermark> {
+        complete_rollup_deltas(context, &input).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Verify the six derived rollup projection families (monthly total, monthly country, monthly institution, monthly ambiguity, yearly country, yearly institution) against the state independently derived from metric_rollup_work_day, in one read-only REPEATABLE READ snapshot. Requires the METRICS_INGEST_SERVICE role. Writes nothing and takes no row lock. Returns bounded counts per family and the frontier facts of the coherent snapshot; pending rollup lag above the frontier is reported as such and is not projection corruption. A mismatch never triggers a rebuild automatically."
+    )]
+    fn verify_metric_rollup_months(
+        context: &Context,
+    ) -> FieldResult<MetricRollupMonthVerification> {
+        verify_rollup_months(context).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Verify and, when required, rebuild all six derived rollup projection families from the work-day projection at the caller-pinned durable frontier, in one all-or-nothing transaction beneath the rollup state-row lock. Requires the METRICS_INGEST_SERVICE role. A frontier that no longer matches, a work-day row above the frontier, or more than 100000 represented month keys is rejected before any projection row is touched. State whose six families already verify exact is left untouched and returns rebuilt: false without projection writes. Otherwise exactly the four monthly and the two yearly tables are truncated, the monthly projections are replayed in chunks of at most 50 month keys, the yearly country and institution tables are then derived set-wise from the rebuilt monthly state, and all six families are independently verified again before commit; anything short of an exact match, any failure, and more than 120 seconds of server-side elapsed time roll the whole rebuild back. The frontier, the work-day projection, rollup deltas and canonical records are never modified. This is exceptional initial-population or repair maintenance, not a scheduled operation."
+    )]
+    fn rebuild_metric_rollup_months(
+        context: &Context,
+        #[graphql(description = "Which durable rollup frontier the rebuild is pinned to")]
+        input: RebuildMetricRollupMonthsInput,
+    ) -> FieldResult<MetricRollupMonthRebuildResult> {
+        rebuild_rollup_months(context, &input).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Start one resumable monthly rebuild run: REBUILD builds the six derived rollup projection families range by range and then verifies them page by page, VERIFY only verifies them and never writes a projection row. Requires the METRICS_INGEST_SERVICE role. The run records the durable rollup frontier at its start and its durable position. At most one run is open: starting while one is open fails METRIC_REBUILD_RUN_OPEN. The caller drives every step with advanceMetricRollupMonthRebuild; Thoth never advances a run on its own."
+    )]
+    fn start_metric_rollup_month_rebuild(
+        context: &Context,
+        #[graphql(description = "Which kind of run to start")]
+        input: StartMetricRollupMonthRebuildInput,
+    ) -> FieldResult<MetricRollupMonthRebuildRun> {
+        let started_by =
+            authorize_metric_rollup_service(context).map_err(IntoFieldError::into_field_error)?;
+        start_metric_rollup_month_rebuild(&context.db, &input, started_by)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Advance a resumable monthly rebuild run by one bounded step or page that commits on its own. Requires the METRICS_INGEST_SERVICE role. While BUILDING, a step verifies its range of units and, only if the range is not exact, replaces exactly that range with the rollup completion's own recomputation and verifies it again before commit; while VERIFYING, a page verifies its range in one snapshot and writes only the run. A step or page commits only while the run still has exactly expectedStepCount; a terminal or stale request returns advanced: false with the run unchanged, so a retry after a lost response is safe. METRIC_REBUILD_RETRYABLE means nothing was committed and the same request may be retried after a back-off; METRIC_REBUILD_BLOCKED means nothing was committed and the refusal will repeat until a separately authorized repair."
+    )]
+    fn advance_metric_rollup_month_rebuild(
+        context: &Context,
+        #[graphql(description = "Which run to advance, and the step count the caller last saw")]
+        input: AdvanceMetricRollupMonthRebuildInput,
+    ) -> FieldResult<MetricRollupMonthRebuildAdvance> {
+        authorize_metric_rollup_service(context).map_err(IntoFieldError::into_field_error)?;
+        advance_metric_rollup_month_rebuild(&context.db, &input)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Abandon an open resumable monthly rebuild run. Requires the METRICS_INGEST_SERVICE role. The run becomes ABANDONED and keeps its position, counters and frontiers; a terminal run is returned unchanged. The projection tables stay exactly as the committed steps left them, each committed range exact."
+    )]
+    fn abandon_metric_rollup_month_rebuild(
+        context: &Context,
+        #[graphql(description = "Which run to abandon")]
+        input: AbandonMetricRollupMonthRebuildInput,
+    ) -> FieldResult<MetricRollupMonthRebuildRun> {
+        authorize_metric_rollup_service(context).map_err(IntoFieldError::into_field_error)?;
+        abandon_metric_rollup_month_rebuild(&context.db, &input)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Read one resumable monthly rebuild run, read-only. Requires the METRICS_INGEST_SERVICE role. With a runId it returns that run, or null. Without one it returns the open run when one exists, otherwise the run with the greatest startedAt (set when the run was started), or null."
+    )]
+    fn metric_rollup_month_rebuild_run(
+        context: &Context,
+        #[graphql(
+            description = "The run to read; omit to read the open run, otherwise the latest run"
+        )]
+        run_id: Option<Uuid>,
+    ) -> FieldResult<Option<MetricRollupMonthRebuildRun>> {
+        authorize_metric_rollup_service(context).map_err(IntoFieldError::into_field_error)?;
+        metric_rollup_month_rebuild_run(&context.db, run_id)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Verify one strictly ascending page of source accounts' derived coverage runs against the runs independently derived from raw coverage and terminal import evidence, in one read-only repeatable-read snapshot. Requires the METRICS_INGEST_SERVICE role. Writes nothing and takes no row lock. afterSourceAccountId is an exclusive ordering boundary that need not name an existing account; omitting it starts at the beginning of the domain. The limit must be between 1 and 10 inclusive and is never clamped. Every page reports the complete source-account domain's count and fingerprint from its own snapshot, so one coherent full traversal sees the same two values on every page. Returns bounded counts only; a mismatch never triggers a rebuild by itself."
+    )]
+    fn verify_metric_coverage_runs(
+        context: &Context,
+        #[graphql(
+            description = "Return only source accounts whose ID is strictly greater than this one, in ascending order; omit to start at the beginning of the domain"
+        )]
+        after_source_account_id: Option<Uuid>,
+        #[graphql(
+            default = 10,
+            description = "How many source accounts to verify in this page, from 1 to 10 inclusive"
+        )]
+        limit: Option<i32>,
+    ) -> FieldResult<MetricCoverageRunVerificationPage> {
+        verify_coverage_runs(context, after_source_account_id, limit)
+    }
+
+    #[graphql(
+        description = "Verify and, only if not already exact, rebuild one source account's derived coverage runs from raw coverage and terminal import evidence, in one all-or-nothing read-committed transaction beneath the source account row lock that every import terminalization of that account also takes. Requires the METRICS_INGEST_SERVICE role. An unknown source account is rejected before anything is read. An account whose runs independently verify exact is left untouched and returns rebuilt: false. Otherwise its runs are replaced and independently verified again; anything short of an exact match and any failure roll the whole rebuild back. Raw coverage, import, checkpoint and account rows are never modified. This is exceptional initial-population or repair maintenance, not a scheduled operation."
+    )]
+    fn rebuild_metric_coverage_runs(
+        context: &Context,
+        #[graphql(description = "Which source account's coverage runs to verify and rebuild")]
+        source_account_id: Uuid,
+    ) -> FieldResult<MetricCoverageRunRebuildResult> {
+        rebuild_coverage_runs(context, source_account_id)
+    }
+
+    #[graphql(
+        description = "Claim up to 50 units of one managed DRIVER metric source, each leased under a fresh token. Requires the METRICS_INGEST_SERVICE role. A unit is one enabled, correctly configured source account whose publisher holds the METRICS_COLLECT capability; its default checkpoint is created on first claim. A unit already leased by a live claim is skipped. An empty result means nothing is claimable now."
+    )]
+    fn claim_metric_source_units(
+        context: &Context,
+        #[graphql(description = "Which source to claim units of, how many and for how long")]
+        input: ClaimMetricSourceUnitsInput,
+    ) -> FieldResult<Vec<MetricSourceUnitClaim>> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        claim_metric_source_units(&context.ingest_db, &input)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Record a terminal metric import on its claimed source account checkpoint and release the claim. Requires the METRICS_INGEST_SERVICE role. Successful period progress advances only for a COMPLETED import with at least one coverage assertion, all of which cover exactly the import period completely; it never moves backwards. Repeating the call after the claim was released returns the recorded checkpoint without writing."
+    )]
+    fn update_metric_source_checkpoint(
+        context: &Context,
+        #[graphql(description = "Which terminal import to record, and under which claim")]
+        input: UpdateMetricSourceCheckpointInput,
+    ) -> FieldResult<MetricSourceCheckpoint> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        update_metric_source_checkpoint(&context.ingest_db, &input)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Create, or return the existing, managed DRIVER metric import for one upstream report of a claimed source account. Requires the METRICS_INGEST_SERVICE role. The source account, publisher and platform come from canonical Thoth configuration, never from the caller. Repeating the same request returns the same import in its current state; a request for the same upstream report with different values changes nothing and is refused."
+    )]
+    fn begin_metric_import(
+        context: &Context,
+        #[graphql(description = "The import envelope, and the claim it is begun under")]
+        input: BeginMetricImportInput,
+    ) -> FieldResult<MetricImport> {
+        let actor = authorize_metric_ingestion_lifecycle(context)
+            .map_err(IntoFieldError::into_field_error)?;
+        begin_metric_import(&context.ingest_db, actor, &input)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Ingest one expected thoth-normalized-metrics/1 batch of a claimed metric import through the canonical ingestion coordinator. Requires the METRICS_INGEST_SERVICE role. Repeating a committed batch returns its committed outcome without writing again; reusing a batch key with a different payload is refused."
+    )]
+    fn ingest_metric_batch(
+        context: &Context,
+        #[graphql(description = "The batch, its import and the claim it is ingested under")]
+        input: IngestMetricBatchInput,
+    ) -> FieldResult<MetricBatchResult> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        ingest_metric_batch_under_claim(&context.ingest_db, &input)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Complete a claimed metric import once every expected batch is committed. Requires the METRICS_INGEST_SERVICE role. The terminal status is derived from the committed batch outcomes: COMPLETED when no observation was rejected or conflicting, otherwise COMPLETED_WITH_ERRORS. Repeating the call returns the terminal import unchanged."
+    )]
+    fn complete_metric_import(
+        context: &Context,
+        #[graphql(description = "Which import to complete, and under which claim")]
+        input: CompleteMetricImportInput,
+    ) -> FieldResult<MetricImport> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        complete_metric_import(&context.ingest_db, &input).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Begin, or return the running, citation refresh of a claimed citation source account. Requires the METRICS_INGEST_SERVICE role. A refresh still running under an earlier, expired claim is set FAILED first. Repeating the call under the same claim returns the same refresh."
+    )]
+    fn begin_citation_refresh(
+        context: &Context,
+        #[graphql(description = "The claimed source account and its lease token")]
+        input: BeginCitationRefreshInput,
+    ) -> FieldResult<CitationRefresh> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        begin_citation_refresh(&context.db, &input).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Commit one batch of a running citation refresh: at most 50 works, 2000 links and 1 MiB. Requires the METRICS_INGEST_SERVICE role. A batch only adds or updates links and never withdraws one. Repeating a committed batch returns its outcome; reusing a batch key with a different payload is refused."
+    )]
+    fn submit_citation_batch(
+        context: &Context,
+        #[graphql(description = "The batch, its refresh and the claim it is submitted under")]
+        input: SubmitCitationBatchInput,
+    ) -> FieldResult<CitationBatchResult> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        submit_citation_batch(&context.db, &input).map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Complete a running citation refresh. Requires the METRICS_INGEST_SERVICE role. All withdrawal happens here: for each work that was matched, fully enumerated and passes the server guard, active links not seen in this refresh are withdrawn. Releases the claim. A repeated call is refused as a stale claim."
+    )]
+    fn complete_citation_refresh(
+        context: &Context,
+        #[graphql(description = "Which refresh to complete, and under which claim")]
+        input: CompleteCitationRefreshInput,
+    ) -> FieldResult<CitationRefresh> {
+        authorize_metric_ingestion_lifecycle(context).map_err(IntoFieldError::into_field_error)?;
+        complete_citation_refresh(&context.db, &input).map_err(IntoFieldError::into_field_error)
     }
 
     #[graphql(description = "Create a new imprint with the specified values")]
@@ -206,7 +776,7 @@ impl MutationRoot {
         #[graphql(description = "Values for institution to be created")] data: NewInstitution,
     ) -> FieldResult<Institution> {
         InstitutionPolicy::can_create(context, &data, ())?;
-        Institution::create(&context.db, &data).map_err(Into::into)
+        Institution::create_with_history(context, &data).map_err(Into::into)
     }
 
     #[graphql(description = "Create a new funding with the specified values")]
@@ -392,8 +962,8 @@ impl MutationRoot {
                 || child.withdrawn_date != w.withdrawn_date
             {
                 let mut data: PatchWork = child.clone().into();
-                data.publication_date = w.publication_date;
-                data.withdrawn_date = w.withdrawn_date;
+                data.publication_date = w.publication_date.map(Into::into);
+                data.withdrawn_date = w.withdrawn_date.map(Into::into);
                 data.work_status = w.work_status;
                 child.update(context, &data)?;
             }
@@ -410,6 +980,39 @@ impl MutationRoot {
         PublisherPolicy::can_update(context, &publisher, &data, ())?;
 
         publisher.update(context, &data).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Set or clear the public URL of a publisher's metrics dashboard. Superuser only. Pass null to clear; leaving the argument out is the same as null. The URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters; it is stored exactly as given. Setting it does not grant the METRICS_DASHBOARD capability, which comes from the subscription package alone."
+    )]
+    fn set_publisher_metrics_dashboard_url(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+        #[graphql(description = "The dashboard URL, or null to clear it")]
+        metrics_dashboard_url: Option<String>,
+    ) -> FieldResult<Publisher> {
+        PublisherPolicy::can_set_metrics_dashboard_url(context)?;
+        let publisher: Publisher = context.load_current(&publisher_id)?;
+
+        publisher
+            .set_metrics_dashboard_url(context, metrics_dashboard_url.as_deref())
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Set or clear the URL of a publisher's CMS. Superuser only. Pass null to clear; leaving the argument out is the same as null. The URL must be an https URL with a host, no user information, no whitespace or control characters, and at most 2048 characters; it is stored exactly as given. Setting it does not depend on, or change, the subscription package."
+    )]
+    fn set_publisher_cms_url(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publisher")] publisher_id: Uuid,
+        #[graphql(description = "The CMS URL, or null to clear it")] cms_url: Option<String>,
+    ) -> FieldResult<Publisher> {
+        PublisherPolicy::can_set_cms_url(context)?;
+        let publisher: Publisher = context.load_current(&publisher_id)?;
+
+        publisher
+            .set_cms_url(context, cms_url.as_deref())
+            .map_err(IntoFieldError::into_field_error)
     }
 
     #[graphql(description = "Update an existing imprint with the specified values")]
@@ -1312,7 +1915,7 @@ impl MutationRoot {
     }
 
     #[graphql(
-        description = "Start uploading a front cover image for a given work. Returns an upload session ID, a presigned S3 PUT URL, and required PUT headers."
+        description = "Start uploading a front cover image for a given work. Front covers must be JPEG ('image/jpeg', '.jpg' or '.jpeg' filenames); the hosted cover is stored under a canonical '.jpg' key. Returns an upload session ID, a presigned S3 PUT URL, and required PUT headers."
     )]
     async fn init_frontcover_file_upload(
         context: &Context,
@@ -1471,6 +2074,13 @@ impl MutationRoot {
         };
 
         let canonical_key = file_upload.canonical_key(doi)?;
+        let cdn_url = build_cdn_url(&storage_config.cdn_domain, &canonical_key);
+
+        // Validate related metadata BEFORE the irreversible S3 copy and the file
+        // record insert. persist_file_record and sync_related_metadata are not in
+        // a single transaction, so letting sync_related_metadata fail here would
+        // leave an orphaned file record and final S3 object behind.
+        file_upload.precheck_related_metadata(context, &work, &cdn_url)?;
 
         copy_temp_object_to_final(
             s3_client,
@@ -1480,7 +2090,6 @@ impl MutationRoot {
         )
         .await?;
 
-        let cdn_url = build_cdn_url(&storage_config.cdn_domain, &canonical_key);
         let (file, old_object_key) = file_upload.persist_file_record(
             context,
             &canonical_key,
@@ -1522,5 +2131,467 @@ impl MutationRoot {
         ContactPolicy::can_delete(context, &contact)?;
 
         contact.delete(&context.db).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Create a new metric platform with the specified values. Superuser only. The code is stored exactly as supplied and becomes the platform's stable identifier. Records one before/after audit entry atomically with the creation. Creates no source, mapping or collection behaviour"
+    )]
+    fn create_metric_platform(
+        context: &Context,
+        #[graphql(description = "Values for metric platform to be created")]
+        data: NewMetricPlatform,
+    ) -> FieldResult<MetricPlatform> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| create_metric_platform(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Replace a metric platform's mutable values, selected by its exact stable code. Superuser only. This is a complete replacement of displayName, enabled and publicDescription, not a partial patch; the code and ownershipClass cannot be changed. A request that matches the stored values changes nothing, moves no timestamp and records no audit entry. Any real change records one before/after audit entry atomically"
+    )]
+    fn update_metric_platform(
+        context: &Context,
+        #[graphql(description = "Values for metric platform to be updated")]
+        data: PatchMetricPlatform,
+    ) -> FieldResult<MetricPlatform> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| update_metric_platform(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Create a new metric measure with the specified values. Superuser only. The code is stored exactly as supplied and becomes the measure's stable identifier. Records one before/after audit entry atomically with the creation"
+    )]
+    fn create_metric_measure(
+        context: &Context,
+        #[graphql(description = "Values for metric measure to be created")] data: NewMetricMeasure,
+    ) -> FieldResult<MetricMeasure> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| create_metric_measure(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Replace a metric measure's mutable values, selected by its exact stable code. Superuser only. This is a complete replacement of displayName, publicVisibility, definition, methodologyVersion and enabled, not a partial patch; the code and the canonical semantic values category, unit, allowNegative, additiveAcrossTime and additiveAcrossWorks cannot be changed. A request that matches the stored values changes nothing, moves no timestamp and records no audit entry"
+    )]
+    fn update_metric_measure(
+        context: &Context,
+        #[graphql(description = "Values for metric measure to be updated")]
+        data: PatchMetricMeasure,
+    ) -> FieldResult<MetricMeasure> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| update_metric_measure(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Create a new metric platform/measure mapping, referencing its platform and measure by their exact stable codes. Superuser only. Records one before/after audit entry atomically with the creation. Creating a mapping starts, schedules and enqueues no downstream activity of any kind"
+    )]
+    fn create_metric_platform_measure(
+        context: &Context,
+        #[graphql(description = "Values for metric platform/measure mapping to be created")]
+        data: NewMetricPlatformMeasure,
+    ) -> FieldResult<MetricPlatformMeasure> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| create_metric_platform_measure(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Replace a metric platform/measure mapping's mutable values, selected by the exact stable codes of its platform and measure. Superuser only. This is a complete replacement, not a partial patch; the mapped platform and measure cannot be changed. A request that matches the stored values changes nothing and records no audit entry. Changing directCollection enqueues, backfills and activates nothing"
+    )]
+    fn update_metric_platform_measure(
+        context: &Context,
+        #[graphql(description = "Values for metric platform/measure mapping to be updated")]
+        data: PatchMetricPlatformMeasure,
+    ) -> FieldResult<MetricPlatformMeasure> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| update_metric_platform_measure(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Create a new metric source with the specified values. Superuser only. The code and driverKey are stored exactly as supplied; a DRIVER source requires a non-blank driverKey and every other acquisition type requires none. Records one before/after audit entry atomically with the creation. Creates no account, driver, checkpoint or collection behaviour"
+    )]
+    fn create_metric_source(
+        context: &Context,
+        #[graphql(description = "Values for metric source to be created")] data: NewMetricSource,
+    ) -> FieldResult<MetricSource> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| create_metric_source(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Replace a metric source's mutable values, selected by its exact stable code. Superuser only. This is a complete replacement of enabled, defaultLookbackDays and defaultFinalizationDelayDays, not a partial patch; the code, acquisitionType and driverKey cannot be changed. A request that matches the stored values changes nothing and records no audit entry. Any real change records one before/after audit entry atomically"
+    )]
+    fn update_metric_source(
+        context: &Context,
+        #[graphql(description = "Values for metric source to be updated")] data: PatchMetricSource,
+    ) -> FieldResult<MetricSource> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| update_metric_source(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Create a new metric source account, referencing its source and platform by their exact stable codes and supplying its closed typed configuration. Superuser only. Records one before/after audit entry atomically with the creation. Creating an account starts, schedules and collects nothing"
+    )]
+    fn create_metric_source_account(
+        context: &Context,
+        #[graphql(description = "Values for metric source account to be created")]
+        data: NewMetricSourceAccount,
+    ) -> FieldResult<MetricSourceAccount> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| create_metric_source_account(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Replace a metric source account's mutable values, selected by its exact stable code. Superuser only. This is a complete replacement of configuration and enabled, not a partial patch; the code, source, platform, externalKey and expectedPublisherId cannot be changed. A request that matches the stored values changes nothing and records no audit entry. An account whose stored configuration is outside the supported representations is neither updated nor audited"
+    )]
+    fn update_metric_source_account(
+        context: &Context,
+        #[graphql(description = "Values for metric source account to be updated")]
+        data: PatchMetricSourceAccount,
+    ) -> FieldResult<MetricSourceAccount> {
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| update_metric_source_account(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Replace a metric source account's coverage window and succession, selected by its exact stable code. Superuser only. This is a complete replacement of windowStart, windowEnd and succession, where null clears one; the window runs from windowStart inclusive to windowEnd exclusive, and the account's coverage counts only inside it. A window alone never lowers what a day requires, except that an account whose window has not started yet, with no other account of its slot started, is not required while another account of its publisher has started (MET-WP4-NOT-STARTED-01), and accounts stand in for each other only inside a succession: a label that groups accounts of one publisher and platform only, asserting that they collect one source of traffic, so that on each day the members whose window contains it must together assert it. A request that matches the stored values changes nothing and records no audit entry, and any real change records one before/after audit entry atomically. An account whose stored configuration is outside the supported representations is neither updated nor audited"
+    )]
+    fn update_metric_source_account_window(
+        context: &Context,
+        #[graphql(description = "The exact stable code of the metric source account")] code: String,
+        #[graphql(
+            description = "The first day the account's coverage counts, inclusive, or null for no start"
+        )]
+        window_start: Option<Date>,
+        #[graphql(
+            description = "The day from which the account's coverage no longer counts, exclusive, or null for no end. It must be after windowStart"
+        )]
+        window_end: Option<Date>,
+        #[graphql(
+            description = "The account's succession: 1 to 64 lowercase letters, digits and single hyphens, shared only by accounts of one publisher and platform that collect one source of traffic, or null for none"
+        )]
+        succession: Option<String>,
+    ) -> FieldResult<MetricSourceAccount> {
+        let data = MetricSourceAccountWindow {
+            code,
+            window_start: window_start.map(Into::into),
+            window_end: window_end.map(Into::into),
+            succession,
+        };
+        authorize_metric_registry_admin(context)
+            .and_then(|actor| update_metric_source_account_window(&context.db, actor, &data))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Recompute the native-month projection of every work now under a publisher's imprints from its canonical records, in chunks of at most 50 works, each its own transaction. Superuser only. It changes no canonical record, is idempotent, and runs beside ingestion and reads; a chunk that fails leaves the earlier chunks committed and exact, and is retried by calling it again"
+    )]
+    fn recompute_metric_native_months(
+        context: &Context,
+        #[graphql(description = "The publisher whose works are recomputed")] publisher_id: Uuid,
+    ) -> FieldResult<MetricNativeMonthRecomputeResult> {
+        authorize_metric_registry_admin(context)
+            .and_then(|_| recompute_metric_native_months(&context.db, publisher_id))
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    // ----------------------------------------------------------------------
+    // Async job engine (`THOTH-ASYNC-01-ENGINE-01B`)
+    //
+    // Ten executor operations, each authorized through the executor map
+    // before the engine runs, and four operator commands, each superuser
+    // only. Every engine call runs in its own engine-owned READ COMMITTED
+    // transaction with the registry the `Context` carries.
+    // ----------------------------------------------------------------------
+
+    #[graphql(
+        description = "Claim ready async jobs of the requested kinds and payload versions. Requires the DISSEMINATION_WORKER role, and every requested kind this server knows must be one that role executes, or nothing is claimed. A request claims at most once: a later claim field with the same field name and arguments returns the same result, and any other is refused with ASYNC_JOB_DUPLICATE_CLAIM, so send a claim as the only field of its request"
+    )]
+    fn claim_async_jobs(
+        context: &Context,
+        #[graphql(
+            description = "The executor name, the kinds with their payload versions, and the bounds"
+        )]
+        input: ClaimAsyncJobsInput,
+    ) -> FieldResult<Option<AsyncJobClaimResult>> {
+        run_async_job_claim(context, AsyncJobClaimField::Execution, &input).map(Some)
+    }
+
+    #[graphql(
+        description = "Renew the lease of an execution or reconciliation claim. Requires the DISSEMINATION_WORKER role and the current claim token, and the lease must not have expired. The lease never passes the attempt's runtime deadline"
+    )]
+    fn renew_async_job_lease(
+        context: &Context,
+        #[graphql(description = "The claim and the requested lease")]
+        input: RenewAsyncJobLeaseInput,
+    ) -> FieldResult<AsyncJobLeaseRenewal> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    renew_on(conn, context.async_registry, &claim, input.lease_seconds)
+                })
+            })
+            .map(AsyncJobLeaseRenewal::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Record that a claimed job's external effect is starting. The kind's effect window must remain on both the lease and the attempt's runtime deadline. Requires the DISSEMINATION_WORKER role and the current claim token"
+    )]
+    fn mark_async_job_effect_started(
+        context: &Context,
+        #[graphql(description = "The claimed job and its claim token")] input: AsyncJobClaimInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    mark_effect_started_on(conn, context.async_registry, &claim)
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Record that the provider acknowledged a claimed job's external effect. Requires the DISSEMINATION_WORKER role and the current claim token"
+    )]
+    fn mark_async_job_effect_confirmed(
+        context: &Context,
+        #[graphql(description = "The claimed job, its claim token and the provider's reference")]
+        input: MarkAsyncJobEffectConfirmedInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    mark_effect_confirmed_on(
+                        conn,
+                        context.async_registry,
+                        &claim,
+                        input.provider_ref.as_deref(),
+                    )
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Checkpoint a claimed job and yield it until resumeAt, keeping its targets held. If the job's waiting deadline has passed, it moves to RECONCILIATION_REQUIRED or FAILED instead, as the returned status shows. Requires the DISSEMINATION_WORKER role and the current claim token"
+    )]
+    fn wait_async_job(
+        context: &Context,
+        #[graphql(
+            description = "The claimed job, its claim token, the checkpoint and when to resume"
+        )]
+        input: WaitAsyncJobInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    wait_on(conn, context.async_registry, &claim, input.wait_request())
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Complete a claimed job with its evidence. The returned status is SUCCEEDED, or RECONCILIATION_REQUIRED when evidence given after the effect started cannot be recorded. Requires the DISSEMINATION_WORKER role and the current claim token"
+    )]
+    fn complete_async_job(
+        context: &Context,
+        #[graphql(description = "The claimed job, its claim token, the outcome and the evidence")]
+        input: CompleteAsyncJobInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    complete_on(
+                        conn,
+                        context.async_registry,
+                        &claim,
+                        input.complete_request(),
+                    )
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Report a claimed job's failure. Before its effect started the job is retried or fails; after that it requires reconciliation, unless the absence of the effect is proven. Requires the DISSEMINATION_WORKER role and the current claim token"
+    )]
+    fn fail_async_job(
+        context: &Context,
+        #[graphql(description = "The claimed job, its claim token and the failure")]
+        input: FailAsyncJobInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    fail_on(conn, context.async_registry, &claim, input.fail_request())
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Yield a claimed job before its effect started, without using its retry budget. Requires the DISSEMINATION_WORKER role and the current claim token"
+    )]
+    fn release_async_job(
+        context: &Context,
+        #[graphql(description = "The claimed job and its claim token")] input: AsyncJobClaimInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    release_on(conn, context.async_registry, &claim)
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Claim async jobs that require reconciliation, as their reconciler. Requires the DISSEMINATION_WORKER role, and every requested kind this server knows must be one that role reconciles, or nothing is claimed. It shares the one claim a request may run with claimAsyncJobs"
+    )]
+    fn claim_async_job_reconciliations(
+        context: &Context,
+        #[graphql(
+            description = "The executor name, the kinds with their payload versions, and the bounds"
+        )]
+        input: ClaimAsyncJobsInput,
+    ) -> FieldResult<Option<AsyncJobClaimResult>> {
+        run_async_job_claim(context, AsyncJobClaimField::Reconciliation, &input).map(Some)
+    }
+
+    #[graphql(
+        description = "Resolve a claimed reconciliation with its evidence. An executor reconciler cannot accept a regression. Requires the DISSEMINATION_WORKER role and the current reconciliation claim token"
+    )]
+    fn resolve_async_job_reconciliation(
+        context: &Context,
+        #[graphql(description = "The claimed job, its claim token, the outcome and the evidence")]
+        input: ResolveAsyncJobReconciliationInput,
+    ) -> FieldResult<AsyncJob> {
+        authorize_executor(context)
+            .map(|profile| profile.worker_claim(input.async_job_id, input.claim_token))
+            .and_then(|claim| {
+                with_engine_transaction(&context.db, |conn| {
+                    resolve_reconciliation_on(
+                        conn,
+                        context.async_registry,
+                        &claim,
+                        input.resolution(),
+                    )
+                })
+            })
+            .map(AsyncJob::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Cancel an async job before its effect started, in the states its kind allows; a running or waiting job whose effect started is stopped and moves to RECONCILIATION_REQUIRED instead. Superuser only. The decision, a refusal included, is recorded and returned as data"
+    )]
+    fn cancel_async_job(
+        context: &Context,
+        #[graphql(description = "The job, the reason and the request ID")]
+        input: AsyncJobCommandInput,
+    ) -> FieldResult<AsyncJobCommandResult> {
+        authorize_async_command(context, &input.reason, input.request_id)
+            .and_then(|actor| {
+                with_engine_transaction(&context.db, |conn| {
+                    let command = cancel_job_command_on(
+                        conn,
+                        context.async_registry,
+                        &actor,
+                        input.async_job_id,
+                    )?;
+                    AsyncJobCommandResult::read(conn, command)
+                })
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Create a new job retrying a FAILED or CANCELLED async job that provably wrote no effect, once per job and only where its kind allows. Superuser only. The decision, a refusal included, is recorded and returned as data, with the new job when applied"
+    )]
+    fn retry_async_job(
+        context: &Context,
+        #[graphql(description = "The job, the reason and the request ID")]
+        input: AsyncJobCommandInput,
+    ) -> FieldResult<AsyncJobCommandResult> {
+        authorize_async_command(context, &input.reason, input.request_id)
+            .and_then(|actor| {
+                with_engine_transaction(&context.db, |conn| {
+                    let command = retry_job_command_on(
+                        conn,
+                        context.async_registry,
+                        &actor,
+                        input.async_job_id,
+                    )?;
+                    AsyncJobCommandResult::read(conn, command)
+                })
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Resolve an async job that requires reconciliation with one of its kind's staff outcomes and the evidence that outcome needs. Refused while an executor holds a live reconciliation claim. Superuser only. The decision, a refusal included, is recorded and returned as data"
+    )]
+    fn resolve_async_job_reconciliation_as_staff(
+        context: &Context,
+        #[graphql(
+            description = "The job, the outcome, its evidence, the reason and the request ID"
+        )]
+        input: ResolveAsyncJobReconciliationAsStaffInput,
+    ) -> FieldResult<AsyncJobCommandResult> {
+        authorize_async_command(context, &input.reason, input.request_id)
+            .and_then(|actor| {
+                with_engine_transaction(&context.db, |conn| {
+                    let command = resolve_reconciliation_command_on(
+                        conn,
+                        context.async_registry,
+                        &actor,
+                        input.async_job_id,
+                        input.resolution(),
+                    )?;
+                    AsyncJobCommandResult::read(conn, command)
+                })
+            })
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Erase an async job's recorded diagnostics: the error details, provider references and evidence of its finished attempts, and a finished job's provider reference and checkpoint. An open attempt is left unchanged. Superuser only. The decision is recorded and returned as data"
+    )]
+    fn redact_async_job_diagnostics(
+        context: &Context,
+        #[graphql(description = "The job, the reason and the request ID")]
+        input: AsyncJobCommandInput,
+    ) -> FieldResult<AsyncJobCommandResult> {
+        authorize_async_command(context, &input.reason, input.request_id)
+            .and_then(|actor| {
+                with_engine_transaction(&context.db, |conn| {
+                    let command =
+                        redact_job_diagnostics_command_on(conn, &actor, input.async_job_id)?;
+                    AsyncJobCommandResult::read(conn, command)
+                })
+            })
+            .map_err(IntoFieldError::into_field_error)
     }
 }
