@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
   - [744](https://github.com/thoth-pub/thoth/pull/744) - Accessibility reports can be uploaded as hosted files for a publication (`initA11yreportFileUpload`); the URL of a hosted file can no longer be edited by hand
+  - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
+
+### Changed
+  - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
 
 ### Fixed
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it

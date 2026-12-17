@@ -533,6 +533,13 @@ impl Work {
         self.license.as_ref()
     }
 
+    #[graphql(
+        description = "Whether the work's license is recognised as an open license (decided by the cc-license crate; a missing or unrecognised license is not open)"
+    )]
+    pub fn license_is_open(&self) -> bool {
+        crate::model::work::license_is_open(self.license.as_deref())
+    }
+
     #[graphql(description = "Copyright holder of the work")]
     pub fn copyright_holder(&self) -> Option<&String> {
         self.copyright_holder.as_ref()

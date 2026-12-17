@@ -358,7 +358,7 @@ impl Marc21Entry<Marc21RecordThoth> for Work {
         // 540 - license
         if let Some(license_url) = self.license.clone() {
             let license_text = match License::from_url(&license_url) {
-                Ok(license) => format!("The text of this book is licensed under a {} For more detailed information consult the publisher's website.", license.to_string()),
+                Ok(license) => format!("The text of this book is licensed under a {} For more detailed information consult the publisher's website.", license),
                 Err(_) => "The text of this book is licensed under a custom license. For more detailed information consult the publisher's website.".to_string(),
             };
             FieldRepr::from((b"540", "\\\\"))
