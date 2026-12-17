@@ -359,7 +359,7 @@ query OaiWorksQuery(
         limit: $limit,
         offset: $offset,
         publishers: $publishers,
-        workStatuses: [ACTIVE],
+        workStatuses: [ACTIVE, SUPERSEDED],
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: DESC}
     ) {
         ...Work
@@ -384,7 +384,7 @@ query OaiBooksQuery(
         limit: $limit,
         offset: $offset,
         publishers: $publishers,
-        workStatuses: [ACTIVE],
+        workStatuses: [ACTIVE, SUPERSEDED],
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: DESC}
     ) {
         ...Work
@@ -394,13 +394,13 @@ query OaiBooksQuery(
 query OaiWorkCountQuery(
     $publishers: [Uuid!]
 ) {
-    workCount(publishers: $publishers, workStatuses: [ACTIVE])
+    workCount(publishers: $publishers, workStatuses: [ACTIVE, SUPERSEDED])
 }
 
 query OaiBookCountQuery(
     $publishers: [Uuid!]
 ) {
-    bookCount(publishers: $publishers, workStatuses: [ACTIVE])
+    bookCount(publishers: $publishers, workStatuses: [ACTIVE, SUPERSEDED])
 }
 
 query OaiLatestWorksUpdatedQuery(
@@ -408,7 +408,7 @@ query OaiLatestWorksUpdatedQuery(
 ) {
     works(
         publishers: $publishers,
-        workStatuses: [ACTIVE],
+        workStatuses: [ACTIVE, SUPERSEDED],
         limit: 1,
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: DESC}
     ) {
@@ -421,7 +421,7 @@ query OaiEarliestWorksUpdatedQuery(
 ) {
     works(
         publishers: $publishers,
-        workStatuses: [ACTIVE],
+        workStatuses: [ACTIVE, SUPERSEDED],
         limit: 1,
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
     ) {

@@ -704,14 +704,14 @@ mod tests {
             .cloned()
     }
 
-    /// The active works of the listed publishers. As in Thoth's API, an
+    /// The active and superseded works of the listed publishers. As in Thoth's API, an
     /// absent, null or empty publisher list selects every publisher, so a
     /// request that forgets the gate leaks in these tests too.
     fn filter_works_by_publishers(state: &MockGraphqlState, variables: &Value) -> Vec<Value> {
         let active = state
             .works
             .iter()
-            .filter(|work| work["workStatus"] == "ACTIVE")
+            .filter(|work| work["workStatus"] == "ACTIVE" || work["workStatus"] == "SUPERSEDED")
             .cloned()
             .collect::<Vec<_>>();
         let ids = variables
@@ -2486,6 +2486,61 @@ mod tests {
         assert!(bodies[0].contains("<metadata>"), "{}", bodies[0]);
         assert!(bodies[0].contains("<datestamp>2024-02-01T00:00:00Z</datestamp>"));
         assert!(bodies[0].contains("<setSpec>open-access-press</setSpec>"));
+    }
+
+    #[actix_web::test]
+    async fn superseded_works_are_served_and_other_statuses_are_not() {
+        let statuses = [
+            ("ACTIVE", true),
+            ("SUPERSEDED", true),
+            ("WITHDRAWN", false),
+            ("FORTHCOMING", false),
+            ("POSTPONED_INDEFINITELY", false),
+            ("CANCELLED", false),
+        ];
+        let work_id = |index: usize| Uuid::from_u128(0x5000 + index as u128);
+        let state = || {
+            mock_graphql_state(
+                statuses
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (status, _))| {
+                        let mut work = make_work(
+                            work_id(index),
+                            "2024-02-01T00:00:00Z",
+                            PUBLISHER_NAME,
+                            true,
+                            true,
+                        );
+                        work["workStatus"] = json!(status);
+                        work
+                    })
+                    .collect(),
+            )
+        };
+
+        let lists = oai_bodies(
+            state(),
+            &[
+                "verb=ListIdentifiers&metadataPrefix=oai_dc",
+                "verb=ListRecords&metadataPrefix=oai_dc",
+            ],
+        )
+        .await;
+        for (index, (status, served)) in statuses.iter().enumerate() {
+            let identifier = OaiService::oai_identifier(work_id(index));
+            for body in &lists {
+                assert_eq!(body.contains(&identifier), *served, "{status}: {body}");
+            }
+            let query = format!("verb=GetRecord&metadataPrefix=oai_dc&identifier={identifier}");
+            let body = oai_bodies(state(), &[&query]).await.remove(0);
+            assert_eq!(body.contains("<metadata>"), *served, "{status}: {body}");
+            assert_eq!(
+                body.contains("<error code=\"idDoesNotExist\">"),
+                !*served,
+                "{status}: {body}"
+            );
+        }
     }
 
     #[actix_web::test]

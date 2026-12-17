@@ -177,7 +177,7 @@ impl OaiService {
     /// The exposed work behind an identifier.
     ///
     /// Fails with [`ThothError::EntityNotFound`] when the work does not
-    /// exist, is not active, or belongs to a publisher that is not exposed:
+    /// exist, is neither active nor superseded, or belongs to a publisher that is not exposed:
     /// the three are deliberately indistinguishable to a harvester.
     pub(crate) async fn get_exposed_work(&self, work_id: Uuid) -> ThothResult<ExposedWork> {
         let scope = self
@@ -185,7 +185,7 @@ impl OaiService {
             .get_oai_work_scope(work_id)
             .await
             .map_err(Self::missing_work_as_not_found)?;
-        if !scope.is_active {
+        if !scope.is_served {
             return Err(ThothError::EntityNotFound);
         }
         let publisher = self

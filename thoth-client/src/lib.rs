@@ -38,7 +38,9 @@ pub struct Publisher {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OaiWorkScope {
     pub publisher_id: Uuid,
-    pub is_active: bool,
+    /// Whether the work's status is one the repository serves: `ACTIVE` or
+    /// `SUPERSEDED` (a replaced edition is still published and citable).
+    pub is_served: bool,
     pub updated_at_with_relations: Timestamp,
 }
 
@@ -434,7 +436,11 @@ impl ThothClient {
         match response_body.data {
             Some(data) => Ok(OaiWorkScope {
                 publisher_id: data.work.imprint.publisher.publisher_id,
-                is_active: data.work.work_status == oai_work_scope_query::WorkStatus::ACTIVE,
+                is_served: matches!(
+                    data.work.work_status,
+                    oai_work_scope_query::WorkStatus::ACTIVE
+                        | oai_work_scope_query::WorkStatus::SUPERSEDED
+                ),
                 updated_at_with_relations: data.work.updated_at_with_relations,
             }),
             None => Err(ThothError::EntityNotFound),
