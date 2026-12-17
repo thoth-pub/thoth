@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
 
+### Fixed
+  - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
+
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
 ### Fixed
   - [1153](https://github.com/thoth-pub/thoth/issues/1153) - Metrics coverage no longer requires a publisher's account whose window has not started yet while another of its accounts has, so a second site's earlier days stop reading Unknown

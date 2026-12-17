@@ -663,6 +663,40 @@ mod tests {
     }
 
     #[test]
+    fn test_markdown_heading_keeps_text_after_it() {
+        let input = "Intro\n\n# Heading\n\nAfter the heading\n\n## Second\n\n- Item";
+        let output = convert_to_jats(
+            input.to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "<p>Intro</p><p><bold>Heading</bold></p><p>After the heading</p><p><bold>Second</bold></p><list list-type=\"bullet\"><list-item>Item</list-item></list>"
+        );
+    }
+
+    #[test]
+    fn test_markdown_heading_only_and_block_quote_keep_text() {
+        let output = convert_to_jats(
+            "# Only heading".to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert_eq!(output, "<p><bold>Only heading</bold></p>");
+
+        let output = convert_to_jats(
+            "> Quoted\n\nAfter".to_string(),
+            MarkupFormat::Markdown,
+            ConversionLimit::Abstract,
+        )
+        .unwrap();
+        assert!(output.contains("Quoted") && output.contains("After"));
+    }
+
+    #[test]
     fn test_plain_text_with_url() {
         let input = "Hello https://example.com world";
         let output = convert_to_jats(
