@@ -355,7 +355,7 @@ query OaiWorksQuery(
     $relationsLimit: Int!,
     $referencesLimit: Int!,
     $updatedAtWithRelations: TimeExpression,
-    $after: WorkCursor!
+    $after: WorkListPositionInput!
 ) {
     works(
         limit: $limit,
@@ -384,7 +384,7 @@ query OaiBooksQuery(
     $relationsLimit: Int!,
     $referencesLimit: Int!,
     $updatedAtWithRelations: TimeExpression,
-    $after: WorkCursor!
+    $after: WorkListPositionInput!
 ) {
     books(
         limit: $limit,

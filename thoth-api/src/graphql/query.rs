@@ -3,7 +3,7 @@ use juniper::{FieldError, FieldResult};
 
 use super::types::inputs::{
     ContributionOrderBy, FundingOrderBy, IssueOrderBy, LanguageOrderBy, PriceOrderBy,
-    SubjectOrderBy, TimeExpression, WorkCursor,
+    SubjectOrderBy, TimeExpression, WorkListPositionInput,
 };
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimInput, AsyncJobDetail, AsyncJobExecutorActivity, AsyncJobFilterInput,
@@ -159,7 +159,7 @@ impl QueryRoot {
         #[graphql(
             description = "If set, only shows the results that come after this position, ordered by updatedAtWithRelations and then workId, both ascending, whatever `order` says. Pass the values of the last work of a page to get the next page; unlike `offset`, this never skips a work when others are updated between pages"
         )]
-        after: Option<WorkCursor>,
+        after: Option<WorkListPositionInput>,
     ) -> FieldResult<Vec<Work>> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
@@ -322,7 +322,7 @@ impl QueryRoot {
         #[graphql(
             description = "If set, only shows the results that come after this position, ordered by updatedAtWithRelations and then workId, both ascending, whatever `order` says. Pass the values of the last work of a page to get the next page; unlike `offset`, this never skips a work when others are updated between pages"
         )]
-        after: Option<WorkCursor>,
+        after: Option<WorkListPositionInput>,
     ) -> FieldResult<Vec<Work>> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {

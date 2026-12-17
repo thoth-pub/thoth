@@ -336,7 +336,7 @@ impl ThothClient {
     ) -> ThothResult<Vec<Work>> {
         let mut variables: oai_works_query::Variables =
             WorksQueryVariables::new(publishers, limit, 0, parameters).into();
-        variables.after = oai_works_query::WorkCursor {
+        variables.after = oai_works_query::WorkListPositionInput {
             updated_at_with_relations: after.updated_at_with_relations,
             work_id: after.work_id,
         };
@@ -371,7 +371,7 @@ impl ThothClient {
     ) -> ThothResult<Vec<Work>> {
         let mut variables: oai_books_query::Variables =
             WorksQueryVariables::new(publishers, limit, 0, parameters).into();
-        variables.after = oai_books_query::WorkCursor {
+        variables.after = oai_books_query::WorkListPositionInput {
             updated_at_with_relations: after.updated_at_with_relations,
             work_id: after.work_id,
         };

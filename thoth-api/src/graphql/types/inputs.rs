@@ -153,7 +153,7 @@ impl Default for FundingOrderBy {
 #[graphql(
     description = "Position of one work in the list of works ordered by updatedAtWithRelations and then workId, both ascending. Take both values from the last work of one page to ask for the next page"
 )]
-pub struct WorkCursor {
+pub struct WorkListPositionInput {
     #[graphql(description = "The updatedAtWithRelations of the work at this position")]
     pub updated_at_with_relations: Timestamp,
     #[graphql(description = "The workId of the work at this position")]

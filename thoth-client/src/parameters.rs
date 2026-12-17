@@ -295,7 +295,7 @@ impl From<WorksQueryVariables> for oai_works_query::Variables {
             limit: v.limit,
             offset: v.offset,
             updated_at_with_relations: None,
-            after: oai_works_query::WorkCursor {
+            after: oai_works_query::WorkListPositionInput {
                 updated_at_with_relations: Default::default(),
                 work_id: Uuid::nil(),
             },
@@ -355,7 +355,7 @@ impl From<WorksQueryVariables> for oai_books_query::Variables {
             limit: v.limit,
             offset: v.offset,
             updated_at_with_relations: None,
-            after: oai_books_query::WorkCursor {
+            after: oai_books_query::WorkListPositionInput {
                 updated_at_with_relations: Default::default(),
                 work_id: Uuid::nil(),
             },
@@ -645,7 +645,7 @@ mod tests {
                 references_limit: FILTER_INCLUDE_NONE,
                 titles_limit: FILTER_INCLUDE_CANONICAL,
                 updated_at_with_relations: None,
-                after: oai_works_query::WorkCursor {
+                after: oai_works_query::WorkListPositionInput {
                     updated_at_with_relations: Default::default(),
                     work_id: Uuid::nil(),
                 },
@@ -678,7 +678,7 @@ mod tests {
                 references_limit: FILTER_INCLUDE_ALL,
                 titles_limit: FILTER_INCLUDE_ALL,
                 updated_at_with_relations: None,
-                after: oai_books_query::WorkCursor {
+                after: oai_books_query::WorkListPositionInput {
                     updated_at_with_relations: Default::default(),
                     work_id: Uuid::nil(),
                 },
