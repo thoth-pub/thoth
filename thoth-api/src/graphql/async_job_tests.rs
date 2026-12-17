@@ -3408,6 +3408,25 @@ fn sdl_chunk<'a>(sdl: &'a str, declaration: &str) -> &'a str {
     found[0]
 }
 
+/// Release R slice R1 adds its own emission control surface (events, not
+/// jobs); it has its own guard tests in `async_event`.
+fn is_release_r_emission(text: &str) -> bool {
+    [
+        "AsyncEmission",
+        "AsyncWorkEvents",
+        "SwitchAsync",
+        "RecordAsyncEmission",
+        "CloseAsyncEmission",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+        || text.contains("asyncSwitchEmission")
+        || text.contains("asyncRecordEmissionGap")
+        || text.contains("asyncCloseEmissionGap")
+        || text.contains("asyncReemitWorkEvents")
+        || text.contains("asyncEmissionState")
+}
+
 fn sha256(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
@@ -3417,7 +3436,7 @@ fn the_generated_sdl_declares_exactly_the_forty_new_async_job_types() {
     let sdl = sdl();
     let declared: BTreeSet<&str> = declaration_lines(&sdl)
         .into_iter()
-        .filter(|line| line.contains("Async"))
+        .filter(|line| line.contains("Async") && !is_release_r_emission(line))
         .collect();
     let expected: BTreeSet<&str> = NEW_DECLARATIONS.into_iter().collect();
     assert_eq!(expected.len(), 40);
@@ -3431,6 +3450,9 @@ fn every_new_root_field_names_an_async_job_and_no_other_root_field_does() {
     for root in ROOTS {
         for (_, line) in root_fields(&sdl, root) {
             let name = field_name(&line).to_string();
+            if is_release_r_emission(&line) {
+                continue;
+            }
             let stripped = without_strings(&line);
             let signature =
                 &stripped[stripped.find(name.as_str()).expect("the name") + name.len()..];
