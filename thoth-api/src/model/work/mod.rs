@@ -181,6 +181,7 @@ pub enum WorkField {
     UpdatedAtWithRelations,
 }
 
+#[cfg(feature = "backend")]
 /// Classify a licence URL with `cc-license`, the authority on supported licences.
 /// Thoth does not parse or normalise licence URLs itself.
 pub fn license_is_open(license: Option<&str>) -> bool {

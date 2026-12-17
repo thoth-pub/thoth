@@ -424,6 +424,16 @@ mod license_classification {
         assert!(!license_is_open(None));
         assert!(!license_is_open(Some("")));
         assert!(!license_is_open(Some("https://example.org/licence")));
+        // Rejected by cc-license: CC0 is only version 1.0, 9.9 is not a version.
+        assert!(!license_is_open(Some(
+            "https://creativecommons.org/publicdomain/zero/2.0/"
+        )));
+        assert!(!license_is_open(Some(
+            "https://creativecommons.org/licenses/by/9.9/"
+        )));
+        assert!(!license_is_open(Some(
+            " https://creativecommons.org/licenses/by/4.0/"
+        )));
         assert!(!license_is_open(Work::default().license.as_deref()));
     }
 
