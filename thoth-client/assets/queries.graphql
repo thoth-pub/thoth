@@ -454,6 +454,7 @@ query OaiWorkScopeQuery(
 ) {
     work(workId: $workId) {
         workStatus
+        licenseIsOpen
         updatedAtWithRelations
         imprint {
             publisher {

@@ -54,8 +54,8 @@ A missing licence is `NULL` and means no declared open licence/All Rights Reserv
 OAI-PMH is deferred.
 
 Since ADR-0004 amendment 1 (2026-12-16, issue #1165) a publisher must also
-have the `OAI_PMH` distribution platform enabled, and rules 1 and 3 below are
-implemented; rule 2 (open licence) still waits for `LIC-02`.
+have the `OAI_PMH` distribution platform enabled, and the three rules below
+are implemented (rule 2 through `Work.licenseIsOpen`, `LIC-02`, issue #1168).
 
 A work is eligible only when:
 

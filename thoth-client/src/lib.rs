@@ -51,6 +51,8 @@ pub enum OaiWorkStatus {
 pub struct OaiWorkScope {
     pub publisher_id: Uuid,
     pub status: OaiWorkStatus,
+    /// Whether Thoth recognises the work's licence as open (`licenseIsOpen`).
+    pub license_is_open: bool,
     pub updated_at_with_relations: Timestamp,
 }
 
@@ -488,7 +490,7 @@ impl ThothClient {
         }
     }
 
-    /// The publisher, status and datestamp of one work.
+    /// The publisher, status, licence openness and datestamp of one work.
     pub async fn get_oai_work_scope(&self, work_id: Uuid) -> ThothResult<OaiWorkScope> {
         let request_body =
             OaiWorkScopeQuery::build_query(oai_work_scope_query::Variables { work_id });
@@ -504,6 +506,7 @@ impl ThothClient {
                     oai_work_scope_query::WorkStatus::WITHDRAWN => OaiWorkStatus::Withdrawn,
                     _ => OaiWorkStatus::NotServed,
                 },
+                license_is_open: data.work.license_is_open,
                 updated_at_with_relations: data.work.updated_at_with_relations,
             }),
             None => Err(ThothError::EntityNotFound),

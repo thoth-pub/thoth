@@ -6,7 +6,7 @@ use std::{
 use oai_pmh::core::{DatestampWindow, MetadataPrefix};
 use quick_xml::{events::Event, Reader, Writer};
 use reqwest::Client;
-use thoth_api::model::Timestamp;
+use thoth_api::model::{work::license_is_open, Timestamp};
 use thoth_client::{OaiWorkCursor, OaiWorkStatus, Publisher, QueryParameters, ThothClient, Work};
 use thoth_errors::{ThothError, ThothResult};
 use uuid::Uuid;
@@ -246,10 +246,11 @@ impl OaiService {
     /// The exposed work behind an identifier.
     ///
     /// Fails with [`ThothError::EntityNotFound`] when the work does not
-    /// exist, has a status the repository does not serve, or belongs to a
-    /// publisher that is not exposed: the three are deliberately
-    /// indistinguishable to a harvester. A withdrawn work of an exposed
-    /// publisher is returned, marked deleted.
+    /// exist, has a status the repository does not serve, has no licence
+    /// Thoth recognises as open, or belongs to a publisher that is not
+    /// exposed: the four are deliberately indistinguishable to a harvester.
+    /// A withdrawn, openly licensed work of an exposed publisher is
+    /// returned, marked deleted.
     pub(crate) async fn get_exposed_work(&self, work_id: Uuid) -> ThothResult<ExposedWork> {
         let scope = self
             .thoth_client
@@ -261,6 +262,9 @@ impl OaiService {
             OaiWorkStatus::Withdrawn => true,
             OaiWorkStatus::NotServed => return Err(ThothError::EntityNotFound),
         };
+        if !scope.license_is_open {
+            return Err(ThothError::EntityNotFound);
+        }
         let publisher = self
             .exposed_publishers()
             .await?
@@ -315,7 +319,9 @@ impl OaiService {
             .await
     }
 
-    /// The number of records a list without a datestamp window holds, for
+    /// An upper bound of the number of records a list without a datestamp
+    /// window holds: it also counts the works a list leaves out for want of
+    /// an open licence, so the repository does not publish it as
     /// `completeListSize`. Paging does not depend on it.
     pub(crate) async fn list_source_count(
         &self,
@@ -334,6 +340,14 @@ impl OaiService {
         }
     }
 
+    /// One batch of a list: up to `limit` openly licensed works after
+    /// `after`, oldest change first.
+    ///
+    /// A work without a licence Thoth recognises as open is not in the
+    /// repository for any package, withdrawn or not, so it is left out here
+    /// and never reaches a header. The batch is topped up from the pages
+    /// that follow, because the OAI-PMH core reads a batch shorter than
+    /// `limit` as the end of the list.
     pub(crate) async fn list_source_batch(
         &self,
         metadata_prefix: MetadataPrefix,
@@ -346,32 +360,57 @@ impl OaiService {
         if publishers.is_empty() {
             return Ok(Vec::new());
         }
-        let publishers = Some(publishers);
-        let Some(read) = PageRead::new(window, after, chrono::Utc::now()) else {
+        let Some(mut read) = PageRead::new(window, after, chrono::Utc::now()) else {
             return Ok(Vec::new());
         };
-        let parameters = Self::query_parameters();
-        if metadata_prefix == MetadataPrefix::MarcXml {
-            self.thoth_client
-                .get_oai_books(
-                    publishers,
-                    limit,
-                    parameters,
-                    read.after,
-                    read.updated_before,
-                )
-                .await
-        } else {
-            self.thoth_client
-                .get_oai_works(
-                    publishers,
-                    limit,
-                    parameters,
-                    read.after,
-                    read.updated_before,
-                )
-                .await
+        let wanted = usize::try_from(limit).unwrap_or(0);
+        let mut batch: Vec<Work> = Vec::new();
+        while batch.len() < wanted {
+            let parameters = Self::query_parameters();
+            let page = if metadata_prefix == MetadataPrefix::MarcXml {
+                self.thoth_client
+                    .get_oai_books(
+                        Some(publishers.clone()),
+                        limit,
+                        parameters,
+                        read.after,
+                        read.updated_before,
+                    )
+                    .await?
+            } else {
+                self.thoth_client
+                    .get_oai_works(
+                        Some(publishers.clone()),
+                        limit,
+                        parameters,
+                        read.after,
+                        read.updated_before,
+                    )
+                    .await?
+            };
+            let page_len = page.len();
+            let Some(last) = page.last() else {
+                break;
+            };
+            let next = OaiWorkCursor {
+                updated_at_with_relations: last.updated_at_with_relations,
+                work_id: last.work_id,
+            };
+            batch.extend(
+                page.into_iter()
+                    .filter(|work| license_is_open(work.license.as_deref())),
+            );
+            // A page shorter than asked for is the last one; a page that
+            // does not move the position forward must not be read again.
+            if page_len < wanted || next <= read.after {
+                break;
+            }
+            read.after = next;
         }
+        // Works beyond `limit` are read again by the next batch, which
+        // starts after the last work kept here.
+        batch.truncate(wanted);
+        Ok(batch)
     }
 
     /// The position of a work in the repository's order, as a resumption

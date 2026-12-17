@@ -1311,6 +1311,13 @@ fn assert_work_resolvers(
     assert_eq!(work.audio_count(), work.audio_count.as_ref());
     assert_eq!(work.video_count(), work.video_count.as_ref());
     assert_eq!(work.license(), work.license.as_ref());
+    assert_eq!(
+        work.license_is_open(),
+        crate::model::work::license_is_open(work.license.as_deref())
+    );
+    let mut open_work = work.clone();
+    open_work.license = Some("https://creativecommons.org/licenses/by-nc-nd/4.0/".to_string());
+    assert!(open_work.license_is_open());
     assert_eq!(work.copyright_holder(), work.copyright_holder.as_ref());
     assert_eq!(work.landing_page(), work.landing_page.as_ref());
     assert_eq!(work.lccn(), work.lccn.as_ref());

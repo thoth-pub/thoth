@@ -305,8 +305,7 @@ impl OaiProvider for OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
-        // Only asked for `completeListSize`, which this repository omits
-        // whenever a datestamp window is given.
+        // Only asked for `completeListSize`, which this repository omits.
         _window: Option<&DatestampWindow>,
     ) -> Result<i64, ProviderError<Self::Error>> {
         self.list_source_count(metadata_prefix, set)
@@ -359,12 +358,15 @@ impl OaiProvider for OaiService {
         .map_err(ProviderError::Internal)
     }
 
+    // Thoth's API can count an exposed publisher's works, but not only the
+    // openly licensed ones, so any `completeListSize` would count works no
+    // list returns. The attribute is optional and is left out.
     fn include_complete_list_size(
         &self,
-        metadata_prefix: MetadataPrefix,
-        date_filter_active: bool,
+        _metadata_prefix: MetadataPrefix,
+        _date_filter_active: bool,
     ) -> bool {
-        metadata_prefix != MetadataPrefix::MarcXml && !date_filter_active
+        false
     }
 
     fn classify_internal_error(&self, error: &Self::Error) -> InternalErrorClass {
@@ -624,6 +626,9 @@ mod tests {
                             .expect("work publisher in the mock directory");
                         json!({ "data": { "work": {
                             "workStatus": work["workStatus"],
+                            "licenseIsOpen": thoth_api::model::work::license_is_open(
+                                work["license"].as_str()
+                            ),
                             "updatedAtWithRelations": work["updatedAtWithRelations"],
                             "imprint": { "publisher": { "publisherId": publisher_id } }
                         } } })
@@ -1810,7 +1815,7 @@ mod tests {
         let unfiltered_body =
             String::from_utf8(test::read_body(unfiltered_response).await.to_vec())
                 .expect("unfiltered body UTF-8");
-        assert!(unfiltered_body.contains("completeListSize=\"60\""));
+        assert!(!unfiltered_body.contains("completeListSize=\""));
 
         let legacy_token = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&json!({
@@ -2700,6 +2705,129 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn only_openly_licensed_works_are_in_the_repository() {
+        // (licence, status, in the repository)
+        let works = [
+            (
+                json!("https://creativecommons.org/licenses/by/4.0/"),
+                "ACTIVE",
+                true,
+            ),
+            (
+                json!("https://creativecommons.org/licenses/by-nc-nd/4.0/"),
+                "ACTIVE",
+                true,
+            ),
+            (
+                json!("https://creativecommons.org/publicdomain/zero/1.0/"),
+                "ACTIVE",
+                true,
+            ),
+            (
+                json!("https://creativecommons.org/licenses/by/4.0/"),
+                "WITHDRAWN",
+                true,
+            ),
+            (Value::Null, "ACTIVE", false),
+            (json!(""), "ACTIVE", false),
+            (
+                json!("https://example.org/all-rights-reserved"),
+                "ACTIVE",
+                false,
+            ),
+            (Value::Null, "SUPERSEDED", false),
+            // Never announced as deleted either: it was never a record.
+            (Value::Null, "WITHDRAWN", false),
+        ];
+        let work_id = |index: usize| Uuid::from_u128(0x5800 + index as u128);
+        let state = || {
+            mock_graphql_state(
+                works
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (license, status, _))| {
+                        let mut work = make_work(
+                            work_id(index),
+                            "2024-02-01T00:00:00Z",
+                            PUBLISHER_NAME,
+                            true,
+                            true,
+                        );
+                        work["license"] = license.clone();
+                        work["workStatus"] = json!(status);
+                        work
+                    })
+                    .collect(),
+            )
+        };
+
+        for prefix in ["oai_dc", "oai_openaire", "marcxml"] {
+            let identifiers = format!("verb=ListIdentifiers&metadataPrefix={prefix}");
+            let records = format!("verb=ListRecords&metadataPrefix={prefix}");
+            let lists = oai_bodies(state(), &[&identifiers, &records]).await;
+            for (index, (license, status, present)) in works.iter().enumerate() {
+                let identifier = OaiService::oai_identifier(work_id(index));
+                for body in &lists {
+                    assert_eq!(
+                        body.contains(&identifier),
+                        *present,
+                        "{prefix} {license} {status}: {body}"
+                    );
+                }
+                let get_record =
+                    format!("verb=GetRecord&metadataPrefix={prefix}&identifier={identifier}");
+                let formats = format!("verb=ListMetadataFormats&identifier={identifier}");
+                for body in oai_bodies(state(), &[&get_record, &formats]).await {
+                    assert_eq!(
+                        body.contains("<error code=\"idDoesNotExist\">"),
+                        !*present,
+                        "{prefix} {license} {status}: {body}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[actix_web::test]
+    async fn a_list_reads_past_works_without_an_open_licence() {
+        // More closed works than one page holds, in front of, between and
+        // after the open ones: every open work is still listed, once, and
+        // the list ends.
+        let total = (PAGE_LIMIT as usize) * 3 + 7;
+        let is_open = |index: usize| index % 40 == 39 || index >= total - 3;
+        let work_id = |index: usize| Uuid::from_u128(0x5900 + index as u128);
+        let works = (0..total)
+            .map(|index| {
+                let mut work = make_work(
+                    work_id(index),
+                    &format!("2024-03-01T00:{:02}:{:02}Z", index / 60, index % 60),
+                    PUBLISHER_NAME,
+                    true,
+                    true,
+                );
+                if !is_open(index) {
+                    work["license"] = Value::Null;
+                }
+                work
+            })
+            .collect();
+        let body = oai_bodies(
+            mock_graphql_state(works),
+            &["verb=ListIdentifiers&metadataPrefix=oai_dc"],
+        )
+        .await
+        .remove(0);
+        for index in 0..total {
+            assert_eq!(
+                count_occurrences(&body, &OaiService::oai_identifier(work_id(index))),
+                usize::from(is_open(index)),
+                "work {index}: {body}"
+            );
+        }
+        assert!(!body.contains("<resumptionToken"), "{body}");
+    }
+
+    #[actix_web::test]
     async fn a_withdrawn_work_is_announced_as_a_deleted_record() {
         let withdrawn_id = Uuid::from_u128(0x6000);
         let hidden_withdrawn_id = Uuid::from_u128(0x6001);
@@ -2833,7 +2961,7 @@ mod tests {
                 }
 
                 // One read, of the window alone, and no count: the list size
-                // is not reported for a window.
+                // is never reported.
                 let requests = requests.lock().expect("list requests").clone();
                 assert_eq!(requests.len(), 1, "{prefix} {arguments}: {requests:?}");
                 assert_eq!(requests[0]["after"], *after, "{prefix} {arguments}");
@@ -2850,7 +2978,7 @@ mod tests {
         }
 
         // With no window the list starts at the beginning, oldest first,
-        // and its size is counted once.
+        // and its size is never counted: no list size is reported.
         let state = state();
         let requests = state.list_requests.clone();
         let body = oai_bodies(state, &["verb=ListIdentifiers&metadataPrefix=oai_dc"])
@@ -2863,7 +2991,7 @@ mod tests {
         let (lists, counts): (Vec<&Value>, Vec<&Value>) = requests
             .iter()
             .partition(|variables| variables.get("limit").is_some());
-        assert_eq!((lists.len(), counts.len()), (1, 1), "{requests:?}");
+        assert_eq!((lists.len(), counts.len()), (1, 0), "{requests:?}");
         assert_eq!(lists[0]["after"], start);
         assert!(lists[0]["updatedAtWithRelations"].is_null());
     }
