@@ -294,6 +294,8 @@ impl From<WorksQueryVariables> for oai_works_query::Variables {
             publishers: v.publishers,
             limit: v.limit,
             offset: v.offset,
+            updated_at_with_relations: None,
+            direction: oai_works_query::Direction::DESC,
             abstracts_limit: if v.parameters.with_abstracts {
                 FILTER_INCLUDE_ALL
             } else {
@@ -349,6 +351,8 @@ impl From<WorksQueryVariables> for oai_books_query::Variables {
             publishers: v.publishers,
             limit: v.limit,
             offset: v.offset,
+            updated_at_with_relations: None,
+            direction: oai_books_query::Direction::DESC,
             abstracts_limit: if v.parameters.with_abstracts {
                 FILTER_INCLUDE_ALL
             } else {
@@ -634,6 +638,8 @@ mod tests {
                 relations_limit: FILTER_INCLUDE_NONE,
                 references_limit: FILTER_INCLUDE_NONE,
                 titles_limit: FILTER_INCLUDE_CANONICAL,
+                updated_at_with_relations: None,
+                direction: oai_works_query::Direction::DESC,
             }
         );
     }
@@ -662,6 +668,8 @@ mod tests {
                 relations_limit: FILTER_INCLUDE_ALL,
                 references_limit: FILTER_INCLUDE_ALL,
                 titles_limit: FILTER_INCLUDE_ALL,
+                updated_at_with_relations: None,
+                direction: oai_books_query::Direction::DESC,
             }
         );
     }

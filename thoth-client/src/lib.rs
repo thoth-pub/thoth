@@ -34,14 +34,47 @@ pub struct Publisher {
     pub publisher_name: String,
 }
 
+/// How the OAI-PMH repository treats a work, by its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OaiWorkStatus {
+    /// `ACTIVE` or `SUPERSEDED`: served as a record (a replaced edition is
+    /// still published and citable).
+    Live,
+    /// `WITHDRAWN`: announced as a deleted record.
+    Withdrawn,
+    /// Any other status: not in the repository.
+    NotServed,
+}
+
 /// What the OAI-PMH repository needs to decide whether one work is exposed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OaiWorkScope {
     pub publisher_id: Uuid,
-    /// Whether the work's status is one the repository serves: `ACTIVE` or
-    /// `SUPERSEDED` (a replaced edition is still published and citable).
-    pub is_served: bool,
+    pub status: OaiWorkStatus,
     pub updated_at_with_relations: Timestamp,
+}
+
+/// Narrows the OAI-PMH list queries by `updatedAtWithRelations`. Both bounds
+/// are strict, as the API's `TimeExpression` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OaiUpdatedFilter {
+    After(Timestamp),
+    Before(Timestamp),
+}
+
+macro_rules! oai_time_expression {
+    ($module:ident, $filter:expr) => {
+        $filter.map(|filter| match filter {
+            OaiUpdatedFilter::After(timestamp) => $module::TimeExpression {
+                timestamp,
+                expression: $module::Expression::GREATER_THAN,
+            },
+            OaiUpdatedFilter::Before(timestamp) => $module::TimeExpression {
+                timestamp,
+                expression: $module::Expression::LESS_THAN,
+            },
+        })
+    };
 }
 
 /// Maximum number of allowed request retries attempts.
@@ -290,15 +323,23 @@ impl ThothClient {
         }
     }
 
+    /// `updated` narrows the list, and `oldest_first` orders it by
+    /// ascending `updatedAtWithRelations` (the default is newest first).
     pub async fn get_oai_works(
         &self,
         publishers: Option<Vec<Uuid>>,
         limit: i64,
         offset: i64,
         parameters: QueryParameters,
+        updated: Option<OaiUpdatedFilter>,
+        oldest_first: bool,
     ) -> ThothResult<Vec<Work>> {
-        let variables: oai_works_query::Variables =
+        let mut variables: oai_works_query::Variables =
             WorksQueryVariables::new(publishers, limit, offset, parameters).into();
+        variables.updated_at_with_relations = oai_time_expression!(oai_works_query, updated);
+        if oldest_first {
+            variables.direction = oai_works_query::Direction::ASC;
+        }
         let request_body = OaiWorksQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_works_query::ResponseData> =
@@ -309,15 +350,23 @@ impl ThothClient {
         }
     }
 
+    /// `updated` narrows the list, and `oldest_first` orders it by
+    /// ascending `updatedAtWithRelations` (the default is newest first).
     pub async fn get_oai_books(
         &self,
         publishers: Option<Vec<Uuid>>,
         limit: i64,
         offset: i64,
         parameters: QueryParameters,
+        updated: Option<OaiUpdatedFilter>,
+        oldest_first: bool,
     ) -> ThothResult<Vec<Work>> {
-        let variables: oai_books_query::Variables =
+        let mut variables: oai_books_query::Variables =
             WorksQueryVariables::new(publishers, limit, offset, parameters).into();
+        variables.updated_at_with_relations = oai_time_expression!(oai_books_query, updated);
+        if oldest_first {
+            variables.direction = oai_books_query::Direction::ASC;
+        }
         let request_body = OaiBooksQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_books_query::ResponseData> =
@@ -328,8 +377,15 @@ impl ThothClient {
         }
     }
 
-    pub async fn get_oai_work_count(&self, publishers: Option<Vec<Uuid>>) -> ThothResult<i64> {
-        let variables = oai_work_count_query::Variables { publishers };
+    pub async fn get_oai_work_count(
+        &self,
+        publishers: Option<Vec<Uuid>>,
+        updated: Option<OaiUpdatedFilter>,
+    ) -> ThothResult<i64> {
+        let variables = oai_work_count_query::Variables {
+            publishers,
+            updated_at_with_relations: oai_time_expression!(oai_work_count_query, updated),
+        };
         let request_body = OaiWorkCountQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_work_count_query::ResponseData> =
@@ -340,8 +396,15 @@ impl ThothClient {
         }
     }
 
-    pub async fn get_oai_book_count(&self, publishers: Option<Vec<Uuid>>) -> ThothResult<i64> {
-        let variables = oai_book_count_query::Variables { publishers };
+    pub async fn get_oai_book_count(
+        &self,
+        publishers: Option<Vec<Uuid>>,
+        updated: Option<OaiUpdatedFilter>,
+    ) -> ThothResult<i64> {
+        let variables = oai_book_count_query::Variables {
+            publishers,
+            updated_at_with_relations: oai_time_expression!(oai_book_count_query, updated),
+        };
         let request_body = OaiBookCountQuery::build_query(variables);
         let res = self.post_request(&request_body).await.await?;
         let response_body: Response<oai_book_count_query::ResponseData> =
@@ -436,11 +499,12 @@ impl ThothClient {
         match response_body.data {
             Some(data) => Ok(OaiWorkScope {
                 publisher_id: data.work.imprint.publisher.publisher_id,
-                is_served: matches!(
-                    data.work.work_status,
+                status: match data.work.work_status {
                     oai_work_scope_query::WorkStatus::ACTIVE
-                        | oai_work_scope_query::WorkStatus::SUPERSEDED
-                ),
+                    | oai_work_scope_query::WorkStatus::SUPERSEDED => OaiWorkStatus::Live,
+                    oai_work_scope_query::WorkStatus::WITHDRAWN => OaiWorkStatus::Withdrawn,
+                    _ => OaiWorkStatus::NotServed,
+                },
                 updated_at_with_relations: data.work.updated_at_with_relations,
             }),
             None => Err(ThothError::EntityNotFound),

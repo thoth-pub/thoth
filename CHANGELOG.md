@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-  - [742](https://github.com/thoth-pub/thoth/pull/742) - Add an OAI-PMH repository (`thoth start oai-api`) serving active and superseded works as `oai_dc`, `oai_openaire` and `marcxml`, with the Dublin Core and OpenAIRE export specifications behind it
+  - [742](https://github.com/thoth-pub/thoth/pull/742) - Add an OAI-PMH repository (`thoth start oai-api`) serving active and superseded works as `oai_dc`, `oai_openaire` and `marcxml` and announcing withdrawn works as deleted records, with the Dublin Core and OpenAIRE export specifications behind it
   - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Expose a publisher over OAI-PMH only while its package grants `OAI_PMH` and it has the new `OAI_PMH` distribution platform enabled; add the public `oaiPmhPublishers` query
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
 ### Removed

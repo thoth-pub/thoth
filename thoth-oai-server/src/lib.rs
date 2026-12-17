@@ -9,8 +9,9 @@ use actix_web::{middleware::Logger, web, App, HttpRequest, HttpResponse, HttpSer
 use async_trait::async_trait;
 use oai_pmh::{
     core::{
-        IdentifyData, InternalErrorClass, MetadataPrefix, OaiProvider,
+        DatestampWindow, IdentifyData, InternalErrorClass, MetadataPrefix, OaiProvider,
         ProtocolError as CoreProtocolError, ProviderError, RecordHeader, SetRecord,
+        DELETED_RECORD_TRANSIENT,
     },
     transport::actix as oai_actix,
 };
@@ -18,7 +19,7 @@ use quick_xml::escape::escape;
 use service::{
     OaiService, ADMIN_EMAIL, EMPTY_REPOSITORY_DATESTAMP, RECORD_PREFIX, REPOSITORY_NAME, SAMPLE_ID,
 };
-use thoth_client::Work;
+use thoth_client::{Work, WorkStatus};
 use thoth_errors::ThothError;
 use uuid::Uuid;
 
@@ -154,6 +155,8 @@ fn header_from_work(work: &Work) -> RecordHeader {
         datestamp: OaiService::timestamp_xml(work.updated_at_with_relations),
         set_spec,
         about_xml: Vec::new(),
+        // A withdrawn work is announced as a deleted record.
+        deleted: matches!(work.work_status, WorkStatus::WITHDRAWN),
     }
 }
 
@@ -181,7 +184,11 @@ impl OaiProvider for OaiService {
             base_url: self.repository_url(),
             admin_email: ADMIN_EMAIL.to_string(),
             earliest_datestamp: earliest,
-            deleted_record: "no".to_string(),
+            // Withdrawn works are announced as deleted records. The
+            // repository keeps no memory of a work that was removed from
+            // Thoth altogether, or whose publisher is no longer exposed, so
+            // it cannot promise `persistent`.
+            deleted_record: DELETED_RECORD_TRANSIENT.to_string(),
             granularity: "YYYY-MM-DDThh:mm:ssZ".to_string(),
             compressions: vec!["gzip".to_string()],
             identifier_scheme: "oai".to_string(),
@@ -212,6 +219,11 @@ impl OaiProvider for OaiService {
                 .get_record(work_id)
                 .await
                 .map_err(|error| map_get_record_provider_error(MetadataPrefix::OaiDc, error))?;
+            // A deleted record has no metadata to check: it is reported for
+            // every format, as the list verbs do.
+            if work.deleted {
+                return Ok(prefixes);
+            }
             prefixes.clear();
             for prefix in [
                 MetadataPrefix::OaiDc,
@@ -271,6 +283,7 @@ impl OaiProvider for OaiService {
             datestamp: OaiService::timestamp_xml(work.datestamp),
             set_spec: work.set_spec,
             about_xml: Vec::new(),
+            deleted: work.deleted,
         })
     }
 
@@ -292,8 +305,9 @@ impl OaiProvider for OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
+        window: Option<&DatestampWindow>,
     ) -> Result<i64, ProviderError<Self::Error>> {
-        self.list_source_count(metadata_prefix, set)
+        self.list_source_count(metadata_prefix, set, window)
             .await
             .map_err(map_list_source_provider_error)
     }
@@ -302,10 +316,11 @@ impl OaiProvider for OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
+        window: Option<&DatestampWindow>,
         offset: i64,
         limit: i64,
     ) -> Result<Vec<Self::ListEntry>, ProviderError<Self::Error>> {
-        self.list_source_batch(metadata_prefix, set, offset, limit)
+        self.list_source_batch(metadata_prefix, set, window, offset, limit)
             .await
             .map_err(map_list_source_provider_error)
     }
@@ -447,6 +462,8 @@ mod tests {
         publishers: Vec<Value>,
         /// Every publisher, exposed or not: resolves a work's publisher.
         directory: Vec<Value>,
+        /// The variables of every list and count query received.
+        list_requests: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     }
 
     #[derive(Clone, Default)]
@@ -600,19 +617,23 @@ mod tests {
                 }
             }
             Some("OaiWorkCountQuery") => {
+                record_list_request(&state, &variables);
                 let works = filter_works_by_publishers(&state, &variables);
                 json!({ "data": { "workCount": works.len() as i64 } })
             }
             Some("OaiBookCountQuery") => {
+                record_list_request(&state, &variables);
                 let works = filter_works_by_publishers(&state, &variables);
                 json!({ "data": { "bookCount": works.len() as i64 } })
             }
             Some("OaiWorksQuery") => {
+                record_list_request(&state, &variables);
                 let works =
                     paginate_works(filter_works_by_publishers(&state, &variables), &variables);
                 json!({ "data": { "works": works } })
             }
             Some("OaiBooksQuery") => {
+                record_list_request(&state, &variables);
                 let works =
                     paginate_works(filter_works_by_publishers(&state, &variables), &variables);
                 json!({ "data": { "books": works } })
@@ -704,14 +725,50 @@ mod tests {
             .cloned()
     }
 
-    /// The active and superseded works of the listed publishers. As in Thoth's API, an
+    fn record_list_request(state: &MockGraphqlState, variables: &Value) {
+        state
+            .list_requests
+            .lock()
+            .expect("list requests")
+            .push(variables.clone());
+    }
+
+    /// Whether a work passes the query's `updatedAtWithRelations` filter,
+    /// which is one strict bound, as in Thoth's API.
+    fn matches_updated_filter(work: &Value, variables: &Value) -> bool {
+        let Some(filter) = variables
+            .get("updatedAtWithRelations")
+            .filter(|filter| !filter.is_null())
+        else {
+            return true;
+        };
+        let parse = |value: &Value| {
+            chrono::DateTime::parse_from_rfc3339(value.as_str().expect("timestamp"))
+                .expect("RFC 3339 timestamp")
+        };
+        let updated = parse(&work["updatedAtWithRelations"]);
+        let bound = parse(&filter["timestamp"]);
+        match filter["expression"].as_str() {
+            Some("GREATER_THAN") => updated > bound,
+            Some("LESS_THAN") => updated < bound,
+            other => panic!("unexpected expression {other:?}"),
+        }
+    }
+
+    /// The active, superseded and withdrawn works of the listed publishers,
+    /// newest first. As in Thoth's API, an
     /// absent, null or empty publisher list selects every publisher, so a
     /// request that forgets the gate leaks in these tests too.
     fn filter_works_by_publishers(state: &MockGraphqlState, variables: &Value) -> Vec<Value> {
         let active = state
             .works
             .iter()
-            .filter(|work| work["workStatus"] == "ACTIVE" || work["workStatus"] == "SUPERSEDED")
+            .filter(|work| {
+                ["ACTIVE", "SUPERSEDED", "WITHDRAWN"]
+                    .iter()
+                    .any(|status| work["workStatus"] == *status)
+            })
+            .filter(|work| matches_updated_filter(work, variables))
             .cloned()
             .collect::<Vec<_>>();
         let ids = variables
@@ -748,7 +805,10 @@ mod tests {
             .collect()
     }
 
-    fn paginate_works(works: Vec<Value>, variables: &Value) -> Vec<Value> {
+    fn paginate_works(mut works: Vec<Value>, variables: &Value) -> Vec<Value> {
+        if variables.get("direction").and_then(Value::as_str) == Some("ASC") {
+            works.reverse();
+        }
         let offset = variables.get("offset").and_then(Value::as_i64).unwrap_or(0);
         let limit = variables
             .get("limit")
@@ -781,6 +841,7 @@ mod tests {
             works,
             directory: publishers.clone(),
             publishers,
+            list_requests: Default::default(),
         }
     }
 
@@ -2489,14 +2550,15 @@ mod tests {
     }
 
     #[actix_web::test]
-    async fn superseded_works_are_served_and_other_statuses_are_not() {
+    async fn each_work_status_is_served_deleted_or_absent() {
+        // (status, in the repository, served with metadata)
         let statuses = [
-            ("ACTIVE", true),
-            ("SUPERSEDED", true),
-            ("WITHDRAWN", false),
-            ("FORTHCOMING", false),
-            ("POSTPONED_INDEFINITELY", false),
-            ("CANCELLED", false),
+            ("ACTIVE", true, true),
+            ("SUPERSEDED", true, true),
+            ("WITHDRAWN", true, false),
+            ("FORTHCOMING", false, false),
+            ("POSTPONED_INDEFINITELY", false, false),
+            ("CANCELLED", false, false),
         ];
         let work_id = |index: usize| Uuid::from_u128(0x5000 + index as u128);
         let state = || {
@@ -2504,7 +2566,7 @@ mod tests {
                 statuses
                     .iter()
                     .enumerate()
-                    .map(|(index, (status, _))| {
+                    .map(|(index, (status, _, _))| {
                         let mut work = make_work(
                             work_id(index),
                             "2024-02-01T00:00:00Z",
@@ -2527,19 +2589,211 @@ mod tests {
             ],
         )
         .await;
-        for (index, (status, served)) in statuses.iter().enumerate() {
+        for (index, (status, present, served)) in statuses.iter().enumerate() {
             let identifier = OaiService::oai_identifier(work_id(index));
+            let deleted_header =
+                format!("<header status=\"deleted\"><identifier>{identifier}</identifier>");
             for body in &lists {
-                assert_eq!(body.contains(&identifier), *served, "{status}: {body}");
+                assert_eq!(body.contains(&identifier), *present, "{status}: {body}");
+                assert_eq!(
+                    body.contains(&deleted_header),
+                    *present && !*served,
+                    "{status}: {body}"
+                );
             }
             let query = format!("verb=GetRecord&metadataPrefix=oai_dc&identifier={identifier}");
             let body = oai_bodies(state(), &[&query]).await.remove(0);
             assert_eq!(body.contains("<metadata>"), *served, "{status}: {body}");
             assert_eq!(
-                body.contains("<error code=\"idDoesNotExist\">"),
-                !*served,
+                body.contains(&deleted_header),
+                *present && !*served,
                 "{status}: {body}"
             );
+            assert_eq!(
+                body.contains("<error code=\"idDoesNotExist\">"),
+                !*present,
+                "{status}: {body}"
+            );
+        }
+        // Two live records carry metadata; the withdrawn one carries none.
+        assert_eq!(
+            count_occurrences(&lists[1], "<metadata>"),
+            2,
+            "{}",
+            lists[1]
+        );
+        assert_eq!(count_occurrences(&lists[1], "<record>"), 3, "{}", lists[1]);
+    }
+
+    #[actix_web::test]
+    async fn a_withdrawn_work_is_announced_as_a_deleted_record() {
+        let withdrawn_id = Uuid::from_u128(0x6000);
+        let hidden_withdrawn_id = Uuid::from_u128(0x6001);
+        let state = || {
+            let mut withdrawn = make_work(
+                withdrawn_id,
+                "2024-05-01T08:30:00.250Z",
+                PUBLISHER_NAME,
+                true,
+                true,
+            );
+            withdrawn["workStatus"] = json!("WITHDRAWN");
+            let mut hidden = make_work(
+                hidden_withdrawn_id,
+                "2024-05-02T00:00:00Z",
+                HIDDEN_PUBLISHER_NAME,
+                true,
+                true,
+            );
+            hidden["workStatus"] = json!("WITHDRAWN");
+            let mut state = mock_graphql_state(vec![withdrawn, hidden]);
+            state.directory.push(json!({
+                "publisherId": HIDDEN_PUBLISHER_ID,
+                "publisherName": HIDDEN_PUBLISHER_NAME,
+            }));
+            state
+        };
+        let identifier = OaiService::oai_identifier(withdrawn_id);
+        let hidden = OaiService::oai_identifier(hidden_withdrawn_id);
+        // The deletion is dated by the work's last change, in whole seconds.
+        let header = format!(
+            "<header status=\"deleted\"><identifier>{identifier}</identifier><datestamp>2024-05-01T08:30:00Z</datestamp><setSpec>open-access-press</setSpec></header>"
+        );
+
+        for prefix in ["oai_dc", "oai_openaire", "marcxml"] {
+            let identifiers = format!("verb=ListIdentifiers&metadataPrefix={prefix}");
+            let records = format!("verb=ListRecords&metadataPrefix={prefix}");
+            let get_record =
+                format!("verb=GetRecord&metadataPrefix={prefix}&identifier={identifier}");
+            let get_hidden = format!("verb=GetRecord&metadataPrefix={prefix}&identifier={hidden}");
+            let bodies =
+                oai_bodies(state(), &[&identifiers, &records, &get_record, &get_hidden]).await;
+            for body in &bodies[..3] {
+                assert!(body.contains(&header), "{prefix}: {body}");
+                assert!(!body.contains("<metadata>"), "{prefix}: {body}");
+                assert!(!body.contains(&hidden), "{prefix}: {body}");
+            }
+            // A withdrawn work of a publisher that is not exposed is not
+            // announced at all.
+            assert!(
+                bodies[3].contains("<error code=\"idDoesNotExist\">"),
+                "{prefix}: {}",
+                bodies[3]
+            );
+        }
+
+        let formats = format!("verb=ListMetadataFormats&identifier={identifier}");
+        let bodies = oai_bodies(state(), &[&formats, "verb=Identify"]).await;
+        assert_eq!(
+            count_occurrences(&bodies[0], "<metadataPrefix>"),
+            3,
+            "{}",
+            bodies[0]
+        );
+        assert!(
+            bodies[1].contains("<deletedRecord>transient</deletedRecord>"),
+            "{}",
+            bodies[1]
+        );
+        // The earliest datestamp covers deleted records too.
+        assert!(
+            bodies[1].contains("<earliestDatestamp>2024-05-01T08:30:00Z</earliestDatestamp>"),
+            "{}",
+            bodies[1]
+        );
+    }
+
+    #[actix_web::test]
+    async fn a_datestamp_window_is_filtered_by_thoths_api() {
+        let work_id = |day: u32| Uuid::from_u128(0x7000 + day as u128);
+        let state = || {
+            mock_graphql_state(
+                (1..=9)
+                    .map(|day| {
+                        make_work(
+                            work_id(day),
+                            &format!("2024-03-0{day}T12:00:00.500Z"),
+                            PUBLISHER_NAME,
+                            true,
+                            true,
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        // (query, days listed, filter sent, direction sent, counts asked)
+        let cases = [
+            (
+                "from=2024-03-07",
+                7..=9,
+                json!({"timestamp": "2024-03-06T23:59:59Z", "expression": "GREATER_THAN"}),
+                "DESC",
+                1,
+            ),
+            (
+                "until=2024-03-02",
+                1..=2,
+                json!({"timestamp": "2024-03-03T00:00:00Z", "expression": "LESS_THAN"}),
+                "DESC",
+                1,
+            ),
+            (
+                "from=2024-03-03T12:00:00Z&until=2024-03-05T12:00:00Z",
+                3..=5,
+                json!({"timestamp": "2024-03-03T11:59:59Z", "expression": "GREATER_THAN"}),
+                "ASC",
+                2,
+            ),
+        ];
+        for (arguments, days, filter, direction, counts) in cases {
+            let state = state();
+            let requests = state.list_requests.clone();
+            let query = format!("verb=ListIdentifiers&metadataPrefix=oai_dc&{arguments}");
+            let body = oai_bodies(state, &[&query]).await.remove(0);
+            for day in 1..=9 {
+                assert_eq!(
+                    body.contains(&OaiService::oai_identifier(work_id(day))),
+                    days.contains(&day),
+                    "{arguments}, day {day}: {body}"
+                );
+            }
+
+            let requests = requests.lock().expect("list requests").clone();
+            let lists: Vec<&Value> = requests
+                .iter()
+                .filter(|variables| variables.get("limit").is_some())
+                .collect();
+            assert!(!lists.is_empty(), "{arguments}");
+            for variables in &lists {
+                assert_eq!(variables["updatedAtWithRelations"], filter, "{arguments}");
+                assert_eq!(variables["direction"], direction, "{arguments}");
+                // Only the window was read: nothing was paged past it.
+                assert_eq!(variables["offset"], 0, "{arguments}");
+            }
+            assert_eq!(requests.len() - lists.len(), counts, "{arguments}");
+            // Every count is narrowed too, and never to "everything".
+            for variables in requests.iter().filter(|v| v.get("limit").is_none()) {
+                assert!(
+                    variables["updatedAtWithRelations"].is_object(),
+                    "{arguments}"
+                );
+                assert_eq!(
+                    variables["publishers"],
+                    json!([PUBLISHER_ID]),
+                    "{arguments}"
+                );
+            }
+        }
+
+        // With no window nothing is filtered and the newest record is first.
+        let state = state();
+        let requests = state.list_requests.clone();
+        oai_bodies(state, &["verb=ListIdentifiers&metadataPrefix=oai_dc"]).await;
+        for variables in requests.lock().expect("list requests").iter() {
+            assert!(variables["updatedAtWithRelations"].is_null());
+            if variables.get("limit").is_some() {
+                assert_eq!(variables["direction"], "DESC");
+            }
         }
     }
 

@@ -3,11 +3,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use oai_pmh::core::MetadataPrefix;
+use oai_pmh::core::{DatestampWindow, MetadataPrefix};
 use quick_xml::{events::Event, Reader, Writer};
 use reqwest::Client;
 use thoth_api::model::Timestamp;
-use thoth_client::{Publisher, QueryParameters, ThothClient, Work};
+use thoth_client::{
+    OaiUpdatedFilter, OaiWorkStatus, Publisher, QueryParameters, ThothClient, Work,
+};
 use thoth_errors::{ThothError, ThothResult};
 use uuid::Uuid;
 
@@ -103,6 +105,66 @@ pub(crate) struct SetRecord {
 pub(crate) struct ExposedWork {
     pub set_spec: String,
     pub datestamp: Timestamp,
+    /// The work is withdrawn: the repository announces it as a deleted
+    /// record and serves no metadata for it.
+    pub deleted: bool,
+}
+
+/// How one datestamp window is read from Thoth's API, whose time filter
+/// takes a single strict bound.
+///
+/// The bounds are widened by a second, because a datestamp is a work's
+/// update time cut to whole seconds. The result may hold a few records just
+/// outside the window; the OAI-PMH core checks every header again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowRead {
+    /// The filter of the list, and of its count.
+    filter: Option<OaiUpdatedFilter>,
+    /// Read oldest first. Only then are the first records of the list the
+    /// ones inside a window that has both bounds.
+    oldest_first: bool,
+    /// With both bounds: the records after the window, which the count
+    /// leaves out and the list reaches last.
+    beyond: Option<OaiUpdatedFilter>,
+}
+
+impl WindowRead {
+    fn new(window: Option<&DatestampWindow>) -> ThothResult<Self> {
+        let second = std::time::Duration::from_secs(1);
+        let timestamp = |value: chrono::DateTime<chrono::Utc>| {
+            Timestamp::parse_from_rfc3339(&value.to_rfc3339())
+        };
+        let after = window
+            .and_then(|window| window.from)
+            .map(|from| timestamp(from - second).map(OaiUpdatedFilter::After))
+            .transpose()?;
+        let until = window
+            .and_then(|window| window.until)
+            .map(|until| timestamp(until + second))
+            .transpose()?;
+        Ok(match (after, until) {
+            (None, None) => Self {
+                filter: None,
+                oldest_first: false,
+                beyond: None,
+            },
+            (Some(after), None) => Self {
+                filter: Some(after),
+                oldest_first: false,
+                beyond: None,
+            },
+            (None, Some(until)) => Self {
+                filter: Some(OaiUpdatedFilter::Before(until)),
+                oldest_first: false,
+                beyond: None,
+            },
+            (Some(after), Some(until)) => Self {
+                filter: Some(after),
+                oldest_first: true,
+                beyond: Some(OaiUpdatedFilter::After(until)),
+            },
+        })
+    }
 }
 
 impl OaiService {
@@ -177,17 +239,21 @@ impl OaiService {
     /// The exposed work behind an identifier.
     ///
     /// Fails with [`ThothError::EntityNotFound`] when the work does not
-    /// exist, is neither active nor superseded, or belongs to a publisher that is not exposed:
-    /// the three are deliberately indistinguishable to a harvester.
+    /// exist, has a status the repository does not serve, or belongs to a
+    /// publisher that is not exposed: the three are deliberately
+    /// indistinguishable to a harvester. A withdrawn work of an exposed
+    /// publisher is returned, marked deleted.
     pub(crate) async fn get_exposed_work(&self, work_id: Uuid) -> ThothResult<ExposedWork> {
         let scope = self
             .thoth_client
             .get_oai_work_scope(work_id)
             .await
             .map_err(Self::missing_work_as_not_found)?;
-        if !scope.is_served {
-            return Err(ThothError::EntityNotFound);
-        }
+        let deleted = match scope.status {
+            OaiWorkStatus::Live => false,
+            OaiWorkStatus::Withdrawn => true,
+            OaiWorkStatus::NotServed => return Err(ThothError::EntityNotFound),
+        };
         let publisher = self
             .exposed_publishers()
             .await?
@@ -197,6 +263,7 @@ impl OaiService {
         Ok(ExposedWork {
             set_spec: Self::set_spec(&publisher.publisher_name),
             datestamp: scope.updated_at_with_relations,
+            deleted,
         })
     }
 
@@ -234,6 +301,9 @@ impl OaiService {
             return Ok(record);
         }
         let work = self.get_exposed_work(work_id).await?;
+        if work.deleted {
+            return Err(ThothError::EntityNotFound);
+        }
         self.get_metadata(work_id, work.datestamp, metadata_prefix)
             .await
     }
@@ -242,16 +312,40 @@ impl OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set_spec: Option<&str>,
+        window: Option<&DatestampWindow>,
     ) -> ThothResult<i64> {
         let publishers = self.exposed_publisher_ids(set_spec).await?;
         if publishers.is_empty() {
             return Ok(0);
         }
+        let read = WindowRead::new(window)?;
+        let count = self
+            .source_count(metadata_prefix, publishers.clone(), read.filter)
+            .await?;
+        let Some(beyond) = read.beyond else {
+            return Ok(count);
+        };
+        let beyond = self
+            .source_count(metadata_prefix, publishers, Some(beyond))
+            .await?;
+        Ok((count - beyond).max(0))
+    }
+
+    async fn source_count(
+        &self,
+        metadata_prefix: MetadataPrefix,
+        publishers: Vec<Uuid>,
+        filter: Option<OaiUpdatedFilter>,
+    ) -> ThothResult<i64> {
         let publishers = Some(publishers);
         if metadata_prefix == MetadataPrefix::MarcXml {
-            self.thoth_client.get_oai_book_count(publishers).await
+            self.thoth_client
+                .get_oai_book_count(publishers, filter)
+                .await
         } else {
-            self.thoth_client.get_oai_work_count(publishers).await
+            self.thoth_client
+                .get_oai_work_count(publishers, filter)
+                .await
         }
     }
 
@@ -259,6 +353,7 @@ impl OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set_spec: Option<&str>,
+        window: Option<&DatestampWindow>,
         offset: i64,
         limit: i64,
     ) -> ThothResult<Vec<Work>> {
@@ -267,13 +362,29 @@ impl OaiService {
             return Ok(Vec::new());
         }
         let publishers = Some(publishers);
+        let read = WindowRead::new(window)?;
+        let parameters = Self::query_parameters();
         if metadata_prefix == MetadataPrefix::MarcXml {
             self.thoth_client
-                .get_oai_books(publishers, limit, offset, Self::query_parameters())
+                .get_oai_books(
+                    publishers,
+                    limit,
+                    offset,
+                    parameters,
+                    read.filter,
+                    read.oldest_first,
+                )
                 .await
         } else {
             self.thoth_client
-                .get_oai_works(publishers, limit, offset, Self::query_parameters())
+                .get_oai_works(
+                    publishers,
+                    limit,
+                    offset,
+                    parameters,
+                    read.filter,
+                    read.oldest_first,
+                )
                 .await
         }
     }
@@ -396,8 +507,14 @@ impl OaiService {
             .and_then(|value| Uuid::parse_str(value).map_err(|_| ThothError::InvalidUuid))
     }
 
+    /// A datestamp in the repository's granularity: whole seconds, UTC.
+    /// A fraction of a second is cut, never rounded.
     pub(crate) fn timestamp_xml(timestamp: Timestamp) -> String {
-        timestamp.to_rfc3339().replace("+00:00", "Z")
+        let value = timestamp.to_rfc3339().replace("+00:00", "Z");
+        match (value.find('.'), value.strip_suffix('Z')) {
+            (Some(fraction), Some(_)) => format!("{}Z", &value[..fraction]),
+            _ => value,
+        }
     }
 
     /// The set specification of a publisher: its name reduced to lower-case
@@ -724,6 +841,73 @@ mod tests {
         }
         assert_eq!(cache.entries.len(), DELEGATED_RECORD_CACHE_LIMIT);
         assert!(cache.get_any(&(Uuid::from_u128(0), "oai_dc")).is_none());
+    }
+
+    #[test]
+    fn datestamps_are_cut_to_whole_seconds() {
+        let stamp =
+            |value| OaiService::timestamp_xml(Timestamp::parse_from_rfc3339(value).unwrap());
+        assert_eq!(stamp("2024-01-01T10:00:00Z"), "2024-01-01T10:00:00Z");
+        assert_eq!(stamp("2024-01-01T10:00:00.987654Z"), "2024-01-01T10:00:00Z");
+        assert_eq!(stamp("2024-01-01T12:00:00.5+02:00"), "2024-01-01T10:00:00Z");
+    }
+
+    #[test]
+    fn a_datestamp_window_is_read_with_one_widened_bound() {
+        let at = |value: &str| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .to_utc()
+        };
+        let stamp = |value| Timestamp::parse_from_rfc3339(value).unwrap();
+        let from = at("2024-01-10T00:00:00Z");
+        let until = at("2024-01-20T23:59:59Z");
+        let after = OaiUpdatedFilter::After(stamp("2024-01-09T23:59:59Z"));
+
+        assert_eq!(
+            WindowRead::new(None).unwrap(),
+            WindowRead {
+                filter: None,
+                oldest_first: false,
+                beyond: None
+            }
+        );
+        assert_eq!(
+            WindowRead::new(Some(&DatestampWindow {
+                from: Some(from),
+                until: None
+            }))
+            .unwrap(),
+            WindowRead {
+                filter: Some(after),
+                oldest_first: false,
+                beyond: None
+            }
+        );
+        assert_eq!(
+            WindowRead::new(Some(&DatestampWindow {
+                from: None,
+                until: Some(until)
+            }))
+            .unwrap(),
+            WindowRead {
+                filter: Some(OaiUpdatedFilter::Before(stamp("2024-01-21T00:00:00Z"))),
+                oldest_first: false,
+                beyond: None
+            }
+        );
+        assert_eq!(
+            WindowRead::new(Some(&DatestampWindow {
+                from: Some(from),
+                until: Some(until)
+            }))
+            .unwrap(),
+            WindowRead {
+                filter: Some(after),
+                oldest_first: true,
+                beyond: Some(OaiUpdatedFilter::After(stamp("2024-01-21T00:00:00Z")))
+            }
+        );
     }
 
     #[test]

@@ -16,13 +16,14 @@ actix-cors = "0.7.1"
 actix-web = "4.10"
 async-trait = "0.1.89"
 env_logger = "0.11.7"
-oai-pmh = { package = "oai-pmh-rs", version = "0.2.0", features = ["actix"] }
+# Until oai-pmh-rs 0.3.0 is on crates.io (deleted records, datestamp window).
+oai-pmh = { package = "oai-pmh-rs", git = "https://github.com/thoth-pub/oai-pmh-rs", rev = "76df603ae64f6875a687b953846a80265f6e0243", features = ["actix"] }
 quick-xml = "0.39"
+chrono = "0.4.45"
 reqwest = { version = "0.13", features = ["json"] }
 uuid = { version = "1.16.0", features = ["serde"] }
 
 [dev-dependencies]
 base64 = "0.22.1"
-chrono = { version = "0.4.40", features = ["serde"] }
 flate2 = "1.1.1"
 serde_json = "1.0"
