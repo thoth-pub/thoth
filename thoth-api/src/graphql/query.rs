@@ -65,6 +65,10 @@ use crate::model::{
     metric_widget::{
         metric_widget_with_month_serving as read_metric_widget, MetricWidget, MetricWidgetInput,
     },
+    metric_widget_citations::{
+        metric_widget_citations as read_metric_widget_citations, MetricWidgetCitations,
+        MetricWidgetCitationsInput,
+    },
     price::{CurrencyCode, Price},
     publication::{Publication, PublicationOrderBy, PublicationType},
     publisher::{Publisher, PublisherOrderBy, ThothPackage},
@@ -2457,6 +2461,26 @@ impl QueryRoot {
             &context.db,
             context.metric_widget,
             context.metric_month_serving,
+            &context.metric_widget_claims,
+            &input,
+        )
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(
+        description = "Public, read-only citations of one work and, optionally, its listed child works, for the embeddable Metrics widget. No login is needed. Served only while the server enables both the metric widget and its citations read, and only for works whose publisher is entitled to the Metrics widget. Pages of at most 50 links, newest first; the totals come with the first page only. Counts as the one metric widget field of a request"
+    )]
+    fn metric_widget_citations(
+        context: &Context,
+        #[graphql(
+            description = "The work, optional listed child works, page size and where to resume"
+        )]
+        input: MetricWidgetCitationsInput,
+    ) -> FieldResult<MetricWidgetCitations> {
+        read_metric_widget_citations(
+            &context.db,
+            context.metric_widget,
+            context.metric_widget_citations,
             &context.metric_widget_claims,
             &input,
         )

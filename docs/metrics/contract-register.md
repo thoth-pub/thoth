@@ -3793,6 +3793,18 @@ Scope boundaries a consumer must not infer:
   data are served, and the protected read service of sections 4.1 and 4.2 is
   unchanged.
 
+### 4.5 Public widget citations read (`WIDGET-CITATIONS-01`, proposed)
+
+Under [`ADR-0021`](../engineering/decisions/ADR-0021-public-widget-citations.md) and issue #1158 (spec R2), a second public read, `metricWidgetCitations`, sits beside `metricWidget`. It is implemented (stage T1) and refused while `THOTH_METRIC_WIDGET_CITATIONS` is `OFF`, its default.
+
+Input `MetricWidgetCitationsInput`: `doi: Doi!`, `chapterDois: [Doi!]` (omitted or empty means the work only; at most 500; refused for a chapter), `first: Int` (1 to 50, default 20) and `after: String` (the previous `pageInfo.endCursor`, valid only for the same `doi` and `chapterDois`). Result `MetricWidgetCitations`: `linkCount`, `lastRefreshedAt` and `byCitingYear` (first page only; on a later page `linkCount` is 0), `links` (newest citing work first; each with `linkId`, `citingTitle`, `citingDoi`, `citingType`, `citingPublicationYear`, `citingPublicationDate`, `citingVenue`, `citingAuthors` (at most 5 names and the total), `citingUrl` (https without credentials, else null) and `citedWork { doi fullTitle }`) and `pageInfo { hasNextPage endCursor }`. No source name, first-seen time or match counts are returned. Refusals reuse the `metricWidget` codes: `METRIC_WIDGET_UNAVAILABLE` (switch off, unknown work, unentitled publisher, more than one citing source holding data), `METRIC_WIDGET_BUSY` (its own single slot is taken or the 10 s deadline passed) and `METRIC_QUERY_INVALID` / `METRIC_QUERY_LIMIT_EXCEEDED` for input. It counts as the one widget field of a request, in both orders with `metricWidget`.
+
+| `THOTH_METRIC_WIDGET` | `THOTH_METRIC_WIDGET_CITATIONS` | `THOTH_METRIC_CITATIONS_SERVING` | `metricWidget` | `metricWidgetCitations` | `metricCitations`, `metricCitedWorks` (role required) |
+|---|---|---|---|---|---|
+| OFF | any | any | refused | refused | per its own switch |
+| ON | OFF | any | served | refused | per its own switch |
+| ON | ON | any | served | served | per its own switch |
+
 ## 5. Publisher import
 
 Flow: initialize private upload, direct browser upload, complete/queue, Sphinx claim/normalize, Thoth validate/commit, Sphinx complete, app reads result.

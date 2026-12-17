@@ -1149,8 +1149,8 @@ fn the_sdl_declares_exactly_the_approved_read_contract() {
         })
         .count();
     assert_eq!(
-        read_fields, 4,
-        "exactly the three MOM-1 read operations and the public metricWidget read"
+        read_fields, 5,
+        "exactly the three MOM-1 read operations and the two public widget reads"
     );
 
     for (declaration, expected) in [
