@@ -3417,6 +3417,10 @@ fn is_release_r_emission(text: &str) -> bool {
         "SwitchAsync",
         "RecordAsyncEmission",
         "CloseAsyncEmission",
+        "AsyncRoute",
+        "CreateAsyncRoute",
+        "RegisterAsyncRoute",
+        "WithdrawAsyncRoute",
     ]
     .iter()
     .any(|marker| text.contains(marker))
@@ -3425,6 +3429,17 @@ fn is_release_r_emission(text: &str) -> bool {
         || text.contains("asyncCloseEmissionGap")
         || text.contains("asyncReemitWorkEvents")
         || text.contains("asyncEmissionState")
+        || [
+            "asyncRegisterRoute",
+            "asyncCreateRouteRevision",
+            "asyncOpenRouteEpoch",
+            "asyncCloseRouteEpoch",
+            "asyncTransitionRouteEpoch",
+            "asyncWithdrawRouteRevision",
+            "asyncRetireRoute",
+        ]
+        .iter()
+        .any(|name| text.contains(name))
 }
 
 fn sha256(text: &str) -> String {

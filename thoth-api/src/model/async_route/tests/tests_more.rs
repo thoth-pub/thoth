@@ -15,7 +15,10 @@ use super::*;
 fn m_bounds_values_and_backoff() {
     assert_eq!(CONTROL_ATTEMPTS, 5);
     assert_eq!(PAIR_ATTEMPTS, 3);
-    assert_eq!(BACKOFF_MS, [(100, 200), (200, 400), (400, 800), (800, 1600)]);
+    assert_eq!(
+        BACKOFF_MS,
+        [(100, 200), (200, 400), (400, 800), (800, 1600)]
+    );
     let total_low: u64 = BACKOFF_MS.iter().map(|(low, _)| low).sum();
     let total_high: u64 = BACKOFF_MS.iter().map(|(_, high)| high).sum();
     assert_eq!((total_low, total_high), (1500, 3000), "1.5 s to 3 s in all");
@@ -49,17 +52,38 @@ fn m_control_classify_batch_and_backlog_bounds() {
         )
         .unwrap();
     let revision = revision_of(&s.pool, "route.bound", "TEST_EVENT_A", &[1, 2], "job_a");
-    let refused = commands::withdraw_revision(&s.pool, &fresh(), "route.bound", revision, &serde_json::json!([])).unwrap();
+    let refused = commands::withdraw_revision(
+        &s.pool,
+        &fresh(),
+        "route.bound",
+        revision,
+        &serde_json::json!([]),
+    )
+    .unwrap();
     assert_eq!(code(&refused), "REFUSED:ROUTE_CLASSIFICATION_BACKLOG");
     assert_eq!(refused.retryable, Some(true));
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_pair"), 0, "refused before classifying");
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_pair"
+        ),
+        0,
+        "refused before classifying"
+    );
     // the detector drains part of it; at 2,000 the control classifies it in batches of 200
     s.connection
         .batch_execute("DELETE FROM async_event_inbox WHERE event_id IN (SELECT event_id FROM async_event_inbox LIMIT 1)")
         .unwrap_err();
     let first = detector::run_once(&s.pool, "w").unwrap();
     assert_eq!(first.pairs_classified, 2001);
-    let ok = commands::withdraw_revision(&s.pool, &fresh(), "route.bound", revision, &serde_json::json!([])).unwrap();
+    let ok = commands::withdraw_revision(
+        &s.pool,
+        &fresh(),
+        "route.bound",
+        revision,
+        &serde_json::json!([]),
+    )
+    .unwrap();
     assert_eq!(code(&ok), "APPLIED:OK");
 }
 
@@ -68,9 +92,18 @@ fn m_event_outside_emission_set_is_fail_safe() {
     let mut s = setup();
     open_route(&mut s, "route.fs", &[1, 2]);
     let outside = emit(&mut s.connection, "TEST_EVENT_A", 3);
-    assert_eq!(classification(&mut s.connection, &outside, "route.fs"), "MISMATCH");
+    assert_eq!(
+        classification(&mut s.connection, &outside, "route.fs"),
+        "MISMATCH"
+    );
     detector::run_once(&s.pool, "w").unwrap();
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"), 1);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"
+        ),
+        1
+    );
 }
 
 #[test]
@@ -78,9 +111,17 @@ fn m_open_refused_while_emit_trigger_disabled() {
     let mut s = setup();
     register(&s.pool, "route.trig");
     let revision = revision_of(&s.pool, "route.trig", "TEST_EVENT_A", &[1], "job_a");
-    s.connection.batch_execute("ALTER TABLE async_event_inbox DISABLE TRIGGER async_event_inbox_delete_guard").unwrap();
+    s.connection
+        .batch_execute(
+            "ALTER TABLE async_event_inbox DISABLE TRIGGER async_event_inbox_delete_guard",
+        )
+        .unwrap();
     let out = open(&s.pool, "route.trig", revision);
-    s.connection.batch_execute("ALTER TABLE async_event_inbox ENABLE TRIGGER async_event_inbox_delete_guard").unwrap();
+    s.connection
+        .batch_execute(
+            "ALTER TABLE async_event_inbox ENABLE TRIGGER async_event_inbox_delete_guard",
+        )
+        .unwrap();
     assert_eq!(code(&out), "REFUSED:EMISSION_TRIGGER_DISABLED");
     assert_eq!(code(&open(&s.pool, "route.trig", revision)), "APPLIED:OK");
 }
@@ -90,7 +131,12 @@ fn m_installed_check_covers_event_and_inbox_triggers() {
     let mut s = setup();
     open_route(&mut s, "route.inst", &[1]);
     let installed = |c: &mut diesel::PgConnection| {
-        lines(c, "SELECT async_event_emitter_installed('TEST_EVENT_A')::text AS line").pop().unwrap()
+        lines(
+            c,
+            "SELECT async_event_emitter_installed('TEST_EVENT_A')::text AS line",
+        )
+        .pop()
+        .unwrap()
     };
     assert_eq!(installed(&mut s.connection), "true");
     for (table, trigger) in [
@@ -100,13 +146,24 @@ fn m_installed_check_covers_event_and_inbox_triggers() {
         ("async_event_inbox", "async_event_inbox_delete_guard"),
         ("async_event_inbox", "async_event_inbox_update_guard"),
     ] {
-        s.connection.batch_execute(&format!("ALTER TABLE {table} DISABLE TRIGGER {trigger}")).unwrap();
+        s.connection
+            .batch_execute(&format!("ALTER TABLE {table} DISABLE TRIGGER {trigger}"))
+            .unwrap();
         assert_eq!(installed(&mut s.connection), "false", "{trigger}");
         // a withdrawal needs the event-table half, so it refuses too
         let revision = revision_of(&s.pool, "route.inst", "TEST_EVENT_A", &[1, 2], "job_a");
-        let out = commands::withdraw_revision(&s.pool, &fresh(), "route.inst", revision, &serde_json::json!([])).unwrap();
+        let out = commands::withdraw_revision(
+            &s.pool,
+            &fresh(),
+            "route.inst",
+            revision,
+            &serde_json::json!([]),
+        )
+        .unwrap();
         assert_eq!(code(&out), "REFUSED:EMISSION_TRIGGER_DISABLED", "{trigger}");
-        s.connection.batch_execute(&format!("ALTER TABLE {table} ENABLE TRIGGER {trigger}")).unwrap();
+        s.connection
+            .batch_execute(&format!("ALTER TABLE {table} ENABLE TRIGGER {trigger}"))
+            .unwrap();
     }
     assert_eq!(installed(&mut s.connection), "true");
 }
@@ -121,10 +178,19 @@ fn m_strand_scan_ignores_materializer_availability() {
         let other = revision_of(&s.pool, "route.avail", "TEST_EVENT_A", &[2], "job_none");
         detector::run_once(&s.pool, "w").unwrap();
         if !available {
-            s.connection.batch_execute("DELETE FROM async_materializer_poll").unwrap();
+            s.connection
+                .batch_execute("DELETE FROM async_materializer_poll")
+                .unwrap();
         }
         // `other` has no declared materializer in either run; availability never changes the answer
-        let out = commands::withdraw_revision(&s.pool, &fresh(), "route.avail", only, &serde_json::json!([])).unwrap();
+        let out = commands::withdraw_revision(
+            &s.pool,
+            &fresh(),
+            "route.avail",
+            only,
+            &serde_json::json!([]),
+        )
+        .unwrap();
         assert_eq!(code(&out), "APPLIED:OK", "available={available}");
         let _ = other;
     }
@@ -135,11 +201,23 @@ fn m_switch_stop_refused_with_open_epoch_unless_gap_authority() {
     let mut s = setup();
     open_route(&mut s, "route.stop", &[1]);
     let stop = |s: &mut Setup, gap: Option<&str>| {
-        crate::model::async_event::commands::switch_emission(&s.pool, &fresh(), &["TEST_EVENT_A".to_string()], false, gap)
-            .unwrap()
+        crate::model::async_event::commands::switch_emission(
+            &s.pool,
+            &fresh(),
+            &["TEST_EVENT_A".to_string()],
+            false,
+            gap,
+        )
+        .unwrap()
     };
     assert_eq!(code(&stop(&mut s, None)), "REFUSED:EMISSION_EPOCH_OPEN");
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_emission_gap"), 0);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_emission_gap"
+        ),
+        0
+    );
     assert_eq!(code(&stop(&mut s, Some("cto"))), "APPLIED:OK");
     assert_eq!(
         count(&mut s.connection, "SELECT count(*) AS n FROM async_emission_gap WHERE cause = 'SWITCH_STOP' AND event_kind = 'TEST_EVENT_A' AND covered_at IS NULL"),
@@ -153,9 +231,19 @@ fn x_44_emission_set_within_every_open_epoch() {
     open_route(&mut s, "route.narrow", &[1]);
     open_route(&mut s, "route.wide", &[1, 2]);
     let set = |s: &mut Setup, versions: &[i16]| {
-        crate::model::async_event::commands::set_emission_versions(&s.pool, &fresh(), "TEST_EVENT_A", versions).unwrap()
+        crate::model::async_event::commands::set_emission_versions(
+            &s.pool,
+            &fresh(),
+            "TEST_EVENT_A",
+            versions,
+        )
+        .unwrap()
     };
-    assert_eq!(code(&set(&mut s, &[1, 2])), "REFUSED:EMISSION_VERSION_UNCOVERED", "the narrow epoch does not accept 2");
+    assert_eq!(
+        code(&set(&mut s, &[1, 2])),
+        "REFUSED:EMISSION_VERSION_UNCOVERED",
+        "the narrow epoch does not accept 2"
+    );
     assert_eq!(code(&set(&mut s, &[1])), "APPLIED:OK");
 }
 
@@ -165,11 +253,20 @@ fn x_44_stop_or_uncovered_set_needs_closed_epoch_then_reopen() {
     open_route(&mut s, "route.reopen", &[1]);
     applied(commands::close_epoch(&s.pool, &fresh(), "route.reopen").unwrap());
     let set = |s: &mut Setup, versions: &[i16]| {
-        crate::model::async_event::commands::set_emission_versions(&s.pool, &fresh(), "TEST_EVENT_A", versions).unwrap()
+        crate::model::async_event::commands::set_emission_versions(
+            &s.pool,
+            &fresh(),
+            "TEST_EVENT_A",
+            versions,
+        )
+        .unwrap()
     };
     applied(set(&mut s, &[1, 2]));
     let v1 = revision_of(&s.pool, "route.reopen", "TEST_EVENT_A", &[1], "job_a");
-    assert_eq!(code(&open(&s.pool, "route.reopen", v1)), "REFUSED:EMISSION_VERSION_UNCOVERED");
+    assert_eq!(
+        code(&open(&s.pool, "route.reopen", v1)),
+        "REFUSED:EMISSION_VERSION_UNCOVERED"
+    );
     let v12 = revision_of(&s.pool, "route.reopen", "TEST_EVENT_A", &[1, 2], "job_a");
     assert_eq!(code(&open(&s.pool, "route.reopen", v12)), "APPLIED:OK");
 }
@@ -183,9 +280,21 @@ fn s11_3855_v1_close_v2_under_one_route_key() {
     let v2 = revision_of(&s.pool, "route.one-key", "TEST_EVENT_A", &[1, 2], "job_a");
     applied(open(&s.pool, "route.one-key", v2));
     let e2 = emit(&mut s.connection, "TEST_EVENT_A", 2);
-    assert_eq!(count(&mut s.connection, "SELECT count(DISTINCT route_key) AS n FROM async_route_epoch"), 1);
-    assert_eq!(classification(&mut s.connection, &e1, "route.one-key"), "ELIGIBLE");
-    assert_eq!(classification(&mut s.connection, &e2, "route.one-key"), "ELIGIBLE");
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(DISTINCT route_key) AS n FROM async_route_epoch"
+        ),
+        1
+    );
+    assert_eq!(
+        classification(&mut s.connection, &e1, "route.one-key"),
+        "ELIGIBLE"
+    );
+    assert_eq!(
+        classification(&mut s.connection, &e2, "route.one-key"),
+        "ELIGIBLE"
+    );
 }
 
 #[test]
@@ -194,11 +303,20 @@ fn s11_3973_anomaly_health_unchanged_by_boundary() {
     open_route(&mut s, "route.health", &[1]);
     emit(&mut s.connection, "TEST_EVENT_A", 2);
     detector::run_once(&s.pool, "w").unwrap();
-    let before = count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'");
+    let before = count(
+        &mut s.connection,
+        "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'",
+    );
     applied(commands::close_epoch(&s.pool, &fresh(), "route.health").unwrap());
     let revision = revision_of(&s.pool, "route.health", "TEST_EVENT_A", &[1], "job_a");
     applied(open(&s.pool, "route.health", revision));
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"), before);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"
+        ),
+        before
+    );
     assert_eq!(before, 1);
 }
 
@@ -211,14 +329,30 @@ fn r8_22_kind_in_k_route_not_consumed_by_own_epoch() {
     applied(commands::close_epoch(&s.pool, &fresh(), "route.k").unwrap());
     let ra = revision_of(&s.pool, "route.k", "TEST_EVENT_A", &[1], "job_a");
     applied(open(&s.pool, "route.k", ra));
-    let kinds = lines(&mut s.connection, "SELECT async_route_kinds('route.k')::text AS line");
+    let kinds = lines(
+        &mut s.connection,
+        "SELECT async_route_kinds('route.k')::text AS line",
+    );
     assert_eq!(kinds, vec!["{TEST_EVENT_A,TEST_EVENT_B}".to_string()]);
     let b_event = emit(&mut s.connection, "TEST_EVENT_B", 1);
-    assert_eq!(classification(&mut s.connection, &b_event, "route.k"), "UNRELATED");
-    detector::run_once(&s.pool, "w").unwrap();
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_pair"), 0, "no marker");
     assert_eq!(
-        count(&mut s.connection, "SELECT count(*) AS n FROM async_route_backlog('route.k', 100)"),
+        classification(&mut s.connection, &b_event, "route.k"),
+        "UNRELATED"
+    );
+    detector::run_once(&s.pool, "w").unwrap();
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_pair"
+        ),
+        0,
+        "no marker"
+    );
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_backlog('route.k', 100)"
+        ),
         0,
         "never backlog"
     );
@@ -232,13 +366,17 @@ fn r8_03_kind_consumed_only_by_older_epoch() {
     applied(open(&s.pool, "route.older", rb));
     applied(commands::close_epoch(&s.pool, &fresh(), "route.older").unwrap());
     // the route has no open epoch, yet its control still takes the key of the older kind
-    let kinds = lines(&mut s.connection, "SELECT async_route_kinds('route.older')::text AS line");
+    let kinds = lines(
+        &mut s.connection,
+        "SELECT async_route_kinds('route.older')::text AS line",
+    );
     assert_eq!(kinds, vec!["{TEST_EVENT_B}".to_string()]);
     let mut writer = connect();
     writer.batch_execute("BEGIN").unwrap();
     emit(&mut writer, "TEST_EVENT_B", 1);
     let pool = s.pool.clone();
-    let retire = thread::spawn(move || commands::retire_route(&pool, &fresh(), "route.older").unwrap());
+    let retire =
+        thread::spawn(move || commands::retire_route(&pool, &fresh(), "route.older").unwrap());
     wait_blocked(&mut s.connection, 1);
     writer.batch_execute("COMMIT").unwrap();
     applied(retire.join().unwrap());
@@ -270,7 +408,9 @@ fn r8_11_forced_lock_key_collision() {
     writer.batch_execute("BEGIN").unwrap();
     emit(&mut writer, &ka, 1);
     let pool = s.pool.clone();
-    let opener = thread::spawn(move || commands::open_epoch(&pool, &fresh(), "route.collide", rev, "d").unwrap());
+    let opener = thread::spawn(move || {
+        commands::open_epoch(&pool, &fresh(), "route.collide", rev, "d").unwrap()
+    });
     wait_blocked(&mut s.connection, 1);
     // a collision only serializes: the control waits for the unrelated kind's writer and then runs
     writer.batch_execute("COMMIT").unwrap();
@@ -283,13 +423,24 @@ fn r8_12_bound_exhaustion_control() {
     open_route(&mut s, "route.busy", &[1]);
     let mut holder = connect();
     holder.batch_execute("BEGIN").unwrap();
-    holder.batch_execute("SELECT 1 FROM async_route WHERE route_key = 'route.busy' FOR NO KEY UPDATE").unwrap();
-    let before = count(&mut s.connection, "SELECT count(*) AS n FROM async_route_epoch");
+    holder
+        .batch_execute("SELECT 1 FROM async_route WHERE route_key = 'route.busy' FOR NO KEY UPDATE")
+        .unwrap();
+    let before = count(
+        &mut s.connection,
+        "SELECT count(*) AS n FROM async_route_epoch",
+    );
     let out = commands::close_epoch(&s.pool, &fresh(), "route.busy").unwrap();
     holder.batch_execute("COMMIT").unwrap();
     assert_eq!(code(&out), "REFUSED:ROUTE_BUSY");
     assert_eq!(out.retryable, Some(true));
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_epoch WHERE deactivation_generation IS NULL"), before);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_epoch WHERE deactivation_generation IS NULL"
+        ),
+        before
+    );
     assert_eq!(
         count(&mut s.connection, "SELECT count(*) AS n FROM async_route_command WHERE outcome_code = 'ROUTE_BUSY' AND retryable"),
         1,
@@ -304,12 +455,31 @@ fn r8_12_bound_exhaustion_detector() {
     let event = emit(&mut s.connection, "TEST_EVENT_A", 1);
     let mut gate = connect();
     gate.batch_execute("BEGIN").unwrap();
-    gate.batch_execute(&format!("INSERT INTO async_route_pair (event_id, route_key) VALUES ('{event}', 'route.dbusy')")).unwrap();
+    gate.batch_execute(&format!(
+        "INSERT INTO async_route_pair (event_id, route_key) VALUES ('{event}', 'route.dbusy')"
+    ))
+    .unwrap();
     let stats = detector::run_once(&s.pool, "w").unwrap();
     gate.batch_execute("ROLLBACK").unwrap();
-    assert_eq!(stats.pairs_left, 1, "three attempts, then the pair stays unclassified");
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly"), 0);
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_event_inbox"), 1, "the inbox row stays");
+    assert_eq!(
+        stats.pairs_left, 1,
+        "three attempts, then the pair stays unclassified"
+    );
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_anomaly"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_event_inbox"
+        ),
+        1,
+        "the inbox row stays"
+    );
 }
 
 #[test]
@@ -322,13 +492,17 @@ fn r8_18_marker_fk_check_does_not_wait_on_control() {
     let mut outside = connect();
     outside.batch_execute("BEGIN").unwrap();
     outside
-        .batch_execute(&format!("SELECT 1 FROM async_route_pair WHERE event_id = '{event}' FOR KEY SHARE"))
+        .batch_execute(&format!(
+            "SELECT 1 FROM async_route_pair WHERE event_id = '{event}' FOR KEY SHARE"
+        ))
         .unwrap();
     // the gate (FOR NO KEY UPDATE) of a member does not wait for it, and the control completes
     let mut member = connect();
     member.batch_execute("SET lock_timeout = '500ms'").unwrap();
     member
-        .batch_execute(&format!("SELECT 1 FROM async_route_pair WHERE event_id = '{event}' FOR NO KEY UPDATE"))
+        .batch_execute(&format!(
+            "SELECT 1 FROM async_route_pair WHERE event_id = '{event}' FOR NO KEY UPDATE"
+        ))
         .unwrap();
     applied(commands::close_epoch(&s.pool, &fresh(), "route.fk").unwrap());
     outside.batch_execute("COMMIT").unwrap();
@@ -339,10 +513,11 @@ fn m_command_row_committed_before_work_and_skip_locked() {
     let mut s = setup();
     open_route(&mut s, "route.cmd", &[1]);
     // a control refuses to run without a committed command row
-    let err = diesel::sql_query("SELECT async_route_retire('route.cmd', ARRAY['TEST_EVENT_A'], NULL)")
-        .execute(&mut s.connection)
-        .unwrap_err()
-        .to_string();
+    let err =
+        diesel::sql_query("SELECT async_route_retire('route.cmd', ARRAY['TEST_EVENT_A'], NULL)")
+            .execute(&mut s.connection)
+            .unwrap_err()
+            .to_string();
     assert!(err.contains("ASYNC_ROUTE_COMMAND_REQUIRED"), "{err}");
     // every API command left its row committed before its work: the row exists with an outcome
     applied(commands::close_epoch(&s.pool, &fresh(), "route.cmd").unwrap());
@@ -385,7 +560,10 @@ fn m_backlog_exact_inbox_equals_unclassified() {
             }
             _ => {}
         }
-        let backlog = count(&mut s.connection, "SELECT count(*) AS n FROM async_route_backlog('route.prop', 100000)");
+        let backlog = count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_backlog('route.prop', 100000)",
+        );
         let oracle = count(
             &mut s.connection,
             "SELECT count(*) AS n FROM async_event ev JOIN async_route_epoch e ON e.route_key = 'route.prop' \

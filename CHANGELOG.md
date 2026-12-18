@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+  - [1141](https://github.com/thoth-pub/thoth/issues/1141) - Async routes, epochs, detector and operator route commands (Release R slice R2); nothing consumes events until a route epoch is opened
 ### Changed
   - [1136](https://github.com/thoth-pub/thoth/issues/1136) - ADR-0018 amended with the results of the ZITADEL pre-implementation check
 

@@ -24,7 +24,10 @@ fn blocked(connection: &mut PgConnection) -> i64 {
 pub(super) fn wait_blocked(connection: &mut PgConnection, at_least: i64) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while blocked(connection) < at_least {
-        assert!(Instant::now() < deadline, "barrier not reached ({at_least} blocked)");
+        assert!(
+            Instant::now() < deadline,
+            "barrier not reached ({at_least} blocked)"
+        );
         thread::sleep(Duration::from_millis(15));
     }
 }
@@ -76,8 +79,14 @@ fn s11_3796_event_on_both_sides_of_every_epoch_boundary() {
     writer.batch_execute("COMMIT").unwrap();
     applied(closer.join().unwrap());
     let new = emit(&mut s.connection, "TEST_EVENT_A", 1);
-    assert_eq!(classification(&mut s.connection, &old, "route.b1"), "ELIGIBLE");
-    assert_eq!(classification(&mut s.connection, &new, "route.b1"), "OUTSIDE");
+    assert_eq!(
+        classification(&mut s.connection, &old, "route.b1"),
+        "ELIGIBLE"
+    );
+    assert_eq!(
+        classification(&mut s.connection, &new, "route.b1"),
+        "OUTSIDE"
+    );
     no_deadlock(&mut s.connection, before);
 }
 
@@ -91,8 +100,12 @@ fn s11_3799_concurrent_epoch_transitions_one_order() {
     let n1 = revision_of(&s.pool, "route.t1", "TEST_EVENT_A", &[1, 2], "job_a");
     let n2 = revision_of(&s.pool, "route.t2", "TEST_EVENT_A", &[1, 2], "job_a");
     let (pa, pb) = (s.pool.clone(), s.pool.clone());
-    let a = thread::spawn(move || commands::transition_epoch(&pa, &fresh(), "route.t1", n1, "d").unwrap());
-    let b = thread::spawn(move || commands::transition_epoch(&pb, &fresh(), "route.t2", n2, "d").unwrap());
+    let a = thread::spawn(move || {
+        commands::transition_epoch(&pa, &fresh(), "route.t1", n1, "d").unwrap()
+    });
+    let b = thread::spawn(move || {
+        commands::transition_epoch(&pb, &fresh(), "route.t2", n2, "d").unwrap()
+    });
     applied(a.join().unwrap());
     applied(b.join().unwrap());
     assert_eq!(
@@ -117,7 +130,8 @@ fn s11_3815_retirement_vs_reactivation_both_orders() {
         applied(commands::close_epoch(&s.pool, &fresh(), "route.rr").unwrap());
         let (pa, pb) = (s.pool.clone(), s.pool.clone());
         let retire = move || commands::retire_route(&pa, &fresh(), "route.rr").unwrap();
-        let reopen = move || commands::open_epoch(&pb, &fresh(), "route.rr", revision, "d").unwrap();
+        let reopen =
+            move || commands::open_epoch(&pb, &fresh(), "route.rr", revision, "d").unwrap();
         if retire_first {
             let (r, o) = ordered(&mut s, retire, reopen);
             assert_eq!(code(&r), "APPLIED:OK");
@@ -132,7 +146,13 @@ fn s11_3815_retirement_vs_reactivation_both_orders() {
                 "the retirement closed the reopened epoch"
             );
         }
-        assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route WHERE retired_at IS NOT NULL"), 1);
+        assert_eq!(
+            count(
+                &mut s.connection,
+                "SELECT count(*) AS n FROM async_route WHERE retired_at IS NOT NULL"
+            ),
+            1
+        );
         no_deadlock(&mut s.connection, before);
     }
 }
@@ -160,7 +180,13 @@ fn s11_3848_out_of_order_commit_skips_no_event() {
             1
         );
     }
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_event_inbox"), 0);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_event_inbox"
+        ),
+        0
+    );
 }
 
 #[test]
@@ -175,8 +201,14 @@ fn s11_3868_zero_gap_transition_adjacent_boundaries() {
         count(&mut s.connection, "SELECT count(*) AS n FROM async_route_epoch a JOIN async_route_epoch b ON b.epoch_no = a.epoch_no + 1 WHERE a.deactivation_generation = b.activation_generation"),
         1
     );
-    assert_eq!(classification(&mut s.connection, &before_event, "route.zero"), "ELIGIBLE");
-    assert_eq!(classification(&mut s.connection, &after_event, "route.zero"), "ELIGIBLE");
+    assert_eq!(
+        classification(&mut s.connection, &before_event, "route.zero"),
+        "ELIGIBLE"
+    );
+    assert_eq!(
+        classification(&mut s.connection, &after_event, "route.zero"),
+        "ELIGIBLE"
+    );
     assert_eq!(
         lines(&mut s.connection, &format!("SELECT (epoch_id IS NOT NULL AND revision_id = '{next}')::text AS line FROM async_route_classify('{after_event}', 'route.zero')")),
         vec!["true".to_string()]
@@ -213,12 +245,20 @@ fn s11_3903_equivalent_revisions_converge() {
     let handles: Vec<_> = (0..4)
         .map(|_| {
             let pool = s.pool.clone();
-            thread::spawn(move || revision_of(&pool, "route.conv", "TEST_EVENT_A", &[1, 2], "job_a"))
+            thread::spawn(move || {
+                revision_of(&pool, "route.conv", "TEST_EVENT_A", &[1, 2], "job_a")
+            })
         })
         .collect();
     let ids: Vec<Uuid> = handles.into_iter().map(|h| h.join().unwrap()).collect();
     assert!(ids.windows(2).all(|w| w[0] == w[1]));
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_revision"), 1);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_revision"
+        ),
+        1
+    );
 }
 
 /// A route over `TEST_EVENT_A` accepting `{1}` with an anomaly for a version-2 event, and two more
@@ -236,18 +276,29 @@ fn strand_world(s: &mut Setup, route: &str) -> (String, Uuid, Uuid) {
 fn s11_3955_withdrawal_permitted_with_other_path() {
     let mut s = setup();
     let (_event, a, _b) = strand_world(&mut s, "route.path");
-    applied(commands::withdraw_revision(&s.pool, &fresh(), "route.path", a, &serde_json::json!([])).unwrap());
+    applied(
+        commands::withdraw_revision(&s.pool, &fresh(), "route.path", a, &serde_json::json!([]))
+            .unwrap(),
+    );
 }
 
 #[test]
 fn s11_3950_withdrawal_stranding_an_anomaly_refused() {
     let mut s = setup();
     let (_event, a, b) = strand_world(&mut s, "route.str");
-    applied(commands::withdraw_revision(&s.pool, &fresh(), "route.str", a, &serde_json::json!([])).unwrap());
-    let refused = commands::withdraw_revision(&s.pool, &fresh(), "route.str", b, &serde_json::json!([])).unwrap();
+    applied(
+        commands::withdraw_revision(&s.pool, &fresh(), "route.str", a, &serde_json::json!([]))
+            .unwrap(),
+    );
+    let refused =
+        commands::withdraw_revision(&s.pool, &fresh(), "route.str", b, &serde_json::json!([]))
+            .unwrap();
     assert_eq!(code(&refused), "REFUSED:REVISION_WITHDRAWAL_WOULD_STRAND");
     assert_eq!(
-        count(&mut s.connection, "SELECT count(*) AS n FROM async_route_revision WHERE withdrawn_at IS NOT NULL"),
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_revision WHERE withdrawn_at IS NOT NULL"
+        ),
         1
     );
 }
@@ -260,8 +311,14 @@ fn s11_3964_concurrent_last_path_removals_one_wins() {
     let (pa, pb) = (s.pool.clone(), s.pool.clone());
     let (x, y) = ordered(
         &mut s,
-        move || commands::withdraw_revision(&pa, &fresh(), "route.last", a, &serde_json::json!([])).unwrap(),
-        move || commands::withdraw_revision(&pb, &fresh(), "route.last", b, &serde_json::json!([])).unwrap(),
+        move || {
+            commands::withdraw_revision(&pa, &fresh(), "route.last", a, &serde_json::json!([]))
+                .unwrap()
+        },
+        move || {
+            commands::withdraw_revision(&pb, &fresh(), "route.last", b, &serde_json::json!([]))
+                .unwrap()
+        },
     );
     assert_eq!(code(&x), "APPLIED:OK");
     assert_eq!(code(&y), "REFUSED:REVISION_WITHDRAWAL_WOULD_STRAND");
@@ -281,7 +338,14 @@ fn s11_3958_withdrawal_first_detection_still_records() {
     let event = emit(&mut s.connection, "TEST_EVENT_A", 2);
     let only = revision_of(&s.pool, "route.first", "TEST_EVENT_A", &[2], "job_a");
     // the detector has not run: the withdrawal classifies the backlog itself and records the anomaly
-    let out = commands::withdraw_revision(&s.pool, &fresh(), "route.first", only, &serde_json::json!([])).unwrap();
+    let out = commands::withdraw_revision(
+        &s.pool,
+        &fresh(),
+        "route.first",
+        only,
+        &serde_json::json!([]),
+    )
+    .unwrap();
     assert_eq!(code(&out), "REFUSED:REVISION_WITHDRAWAL_WOULD_STRAND");
     assert_eq!(
         count(&mut s.connection, &format!("SELECT count(*) AS n FROM async_route_anomaly a JOIN async_detector_run r ON r.run_id = a.detector_run_id WHERE a.event_id = '{event}' AND r.run_kind = 'CONTROL' AND r.control_command IS NOT NULL")),
@@ -290,7 +354,13 @@ fn s11_3958_withdrawal_first_detection_still_records() {
     );
     // a later detector pass finds the marker and writes nothing more
     detector::run_once(&s.pool, "w").unwrap();
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly"), 1);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_anomaly"
+        ),
+        1
+    );
 }
 
 fn gate_race(detector_first: bool) {
@@ -308,18 +378,23 @@ fn gate_race(detector_first: bool) {
     // a barrier session holds the pair gate: an uncommitted insert of the pair row
     let mut gate = connect();
     gate.batch_execute("BEGIN").unwrap();
-    gate.batch_execute(&format!("INSERT INTO async_route_pair (event_id, route_key) VALUES ('{event}', 'route.gate')"))
-        .unwrap();
+    gate.batch_execute(&format!(
+        "INSERT INTO async_route_pair (event_id, route_key) VALUES ('{event}', 'route.gate')"
+    ))
+    .unwrap();
     let pool = s.pool.clone();
     let withdraw = move || {
-        commands::withdraw_revision(&pool, &fresh(), "route.gate", only, &serde_json::json!([])).unwrap()
+        commands::withdraw_revision(&pool, &fresh(), "route.gate", only, &serde_json::json!([]))
+            .unwrap()
     };
     let detect = move || {
         let mut c = connect();
-        diesel::sql_query(format!("SELECT async_detector_pair('{event}', 'route.gate', '{run}') AS line"))
-            .execute(&mut c)
-            .map(|_| ())
-            .ok()
+        diesel::sql_query(format!(
+            "SELECT async_detector_pair('{event}', 'route.gate', '{run}') AS line"
+        ))
+        .execute(&mut c)
+        .map(|_| ())
+        .ok()
     };
     let before_blocked = blocked(&mut s.connection);
     let (w, d);
@@ -341,10 +416,23 @@ fn gate_race(detector_first: bool) {
         d = dh.join().unwrap();
     }
     let _ = d;
-    assert_eq!(code(&w), "REFUSED:REVISION_WITHDRAWAL_WOULD_STRAND", "{w:?}");
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"), 1);
     assert_eq!(
-        count(&mut s.connection, "SELECT count(*) AS n FROM async_route_pair WHERE classified_at IS NOT NULL"),
+        code(&w),
+        "REFUSED:REVISION_WITHDRAWAL_WOULD_STRAND",
+        "{w:?}"
+    );
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_pair WHERE classified_at IS NOT NULL"
+        ),
         1
     );
     no_deadlock(&mut s.connection, before);
@@ -386,18 +474,42 @@ fn r8_24_detector_and_withdrawal_same_events() {
 fn r8_paused_detector_no_latent_mismatch() {
     let mut s = setup();
     open_route(&mut s, "route.pause", &[1]);
-    let events: Vec<String> = (0..3).map(|_| emit(&mut s.connection, "TEST_EVENT_A", 2)).collect();
+    let events: Vec<String> = (0..3)
+        .map(|_| emit(&mut s.connection, "TEST_EVENT_A", 2))
+        .collect();
     let only = revision_of(&s.pool, "route.pause", "TEST_EVENT_A", &[2], "job_a");
     // the detector never runs; the withdrawal classifies every pre-withdrawal event itself
-    let refused = commands::withdraw_revision(&s.pool, &fresh(), "route.pause", only, &serde_json::json!([])).unwrap();
+    let refused = commands::withdraw_revision(
+        &s.pool,
+        &fresh(),
+        "route.pause",
+        only,
+        &serde_json::json!([]),
+    )
+    .unwrap();
     assert_eq!(code(&refused), "REFUSED:REVISION_WITHDRAWAL_WOULD_STRAND");
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"), 3);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_anomaly WHERE state = 'OPEN'"
+        ),
+        3
+    );
     // no anomaly appears later without a resolution path: the plan covers each, and the withdrawal passes
     let plan: Vec<_> = events
         .iter()
         .map(|e| serde_json::json!({"event_id": e, "type": "MIGRATION", "authority": "cto", "reason": "plan"}))
         .collect();
-    let ok = applied(commands::withdraw_revision(&s.pool, &fresh(), "route.pause", only, &serde_json::Value::Array(plan)).unwrap());
+    let ok = applied(
+        commands::withdraw_revision(
+            &s.pool,
+            &fresh(),
+            "route.pause",
+            only,
+            &serde_json::Value::Array(plan),
+        )
+        .unwrap(),
+    );
     assert_eq!(ok.result["plan"].as_array().unwrap().len(), 3);
 }
 
@@ -434,11 +546,17 @@ fn r8_01_two_kinds_descending_vs_withdrawal() {
         .unwrap_or_else(|e| e.to_string())
     });
     let answer = wd.join().unwrap();
-    assert!(answer.contains("ASYNC_ROUTE_KEY_BUSY"), "the second key is tried and fails: {answer}");
+    assert!(
+        answer.contains("ASYNC_ROUTE_KEY_BUSY"),
+        "the second key is tried and fails: {answer}"
+    );
     // the business write is never aborted
     emit(&mut writer, "TEST_EVENT_A", 1);
     writer.batch_execute("COMMIT").unwrap();
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_event"), 2);
+    assert_eq!(
+        count(&mut s.connection, "SELECT count(*) AS n FROM async_event"),
+        2
+    );
     no_deadlock(&mut s.connection, before);
 }
 
@@ -450,7 +568,13 @@ fn r8_05_close_with_backlog_not_refused() {
         emit(&mut s.connection, "TEST_EVENT_A", 1);
     }
     applied(commands::close_epoch(&s.pool, &fresh(), "route.backlog").unwrap());
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_event_inbox"), 5);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_event_inbox"
+        ),
+        5
+    );
 }
 
 #[test]
@@ -468,7 +592,8 @@ fn r8_21_retirement_vs_first_epoch_both_orders() {
         let (pa, pb) = (s.pool.clone(), s.pool.clone());
         let (ka, kb) = (key.clone(), key.clone());
         let retire = thread::spawn(move || commands::retire_route(&pa, &fresh(), &ka).unwrap());
-        let open_first = thread::spawn(move || commands::open_epoch(&pb, &fresh(), &kb, revision, "d").unwrap());
+        let open_first =
+            thread::spawn(move || commands::open_epoch(&pb, &fresh(), &kb, revision, "d").unwrap());
         let (r, o) = (retire.join().unwrap(), open_first.join().unwrap());
         assert_eq!(code(&r), "APPLIED:OK", "{r:?}");
         match code(&o).as_str() {
@@ -476,8 +601,20 @@ fn r8_21_retirement_vs_first_epoch_both_orders() {
             "APPLIED:OK" => seen_open_first = true,
             other => panic!("unexpected {other}"),
         }
-        assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route WHERE retired_at IS NOT NULL"), 1);
-        assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_epoch WHERE deactivation_generation IS NULL"), 0);
+        assert_eq!(
+            count(
+                &mut s.connection,
+                "SELECT count(*) AS n FROM async_route WHERE retired_at IS NOT NULL"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &mut s.connection,
+                "SELECT count(*) AS n FROM async_route_epoch WHERE deactivation_generation IS NULL"
+            ),
+            0
+        );
     }
     let _ = (seen_retire_first, seen_open_first);
 }
@@ -497,12 +634,20 @@ fn r8_04_epoch_open_new_kind_vs_retirement() {
     )
     .pop()
     .unwrap();
-    let err = diesel::sql_query(format!("SELECT async_route_retire('route.newkind', ARRAY[]::text[], '{cmd}') AS line"))
-        .execute(&mut s.connection)
-        .unwrap_err()
-        .to_string();
+    let err = diesel::sql_query(format!(
+        "SELECT async_route_retire('route.newkind', ARRAY[]::text[], '{cmd}') AS line"
+    ))
+    .execute(&mut s.connection)
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("ASYNC_ROUTE_KEYS_CHANGED"), "{err}");
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route WHERE retired_at IS NOT NULL"), 0);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route WHERE retired_at IS NOT NULL"
+        ),
+        0
+    );
     // through the API the stale set is recomputed and the retirement passes
     applied(commands::retire_route(&s.pool, &fresh(), "route.newkind").unwrap());
 }
@@ -517,8 +662,18 @@ fn m_command_duplicate_in_progress_then_stored_outcome() {
     let first = commands::close_epoch(&s.pool, &a, "route.dup").unwrap();
     assert_eq!(code(&first), "APPLIED:OK");
     let again = commands::close_epoch(&s.pool, &a, "route.dup").unwrap();
-    assert_eq!(code(&again), "APPLIED:OK", "a stale duplicate returns the stored outcome and writes nothing");
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_route_epoch WHERE deactivation_generation IS NOT NULL"), 1);
+    assert_eq!(
+        code(&again),
+        "APPLIED:OK",
+        "a stale duplicate returns the stored outcome and writes nothing"
+    );
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_route_epoch WHERE deactivation_generation IS NOT NULL"
+        ),
+        1
+    );
     // an execution that cannot lock its row answers in progress
     let pending = lines(
         &mut s.connection,
@@ -530,13 +685,18 @@ fn m_command_duplicate_in_progress_then_stored_outcome() {
     let mut holder = connect();
     holder.batch_execute("BEGIN").unwrap();
     holder
-        .batch_execute(&format!("SELECT 1 FROM async_route_command WHERE command_id = '{pending}' FOR UPDATE"))
+        .batch_execute(&format!(
+            "SELECT 1 FROM async_route_command WHERE command_id = '{pending}' FOR UPDATE"
+        ))
         .unwrap();
     let answer = lines(
         &mut s.connection,
         &format!("SELECT async_command_begin('CLOSE_EPOCH', '{pending}', NULL, NULL, NULL, NULL)::text AS line"),
     );
-    assert!(answer[0].contains("(,,t)") || answer[0].ends_with(",t)"), "{answer:?}");
+    assert!(
+        answer[0].contains("(,,t)") || answer[0].ends_with(",t)"),
+        "{answer:?}"
+    );
     holder.batch_execute("COMMIT").unwrap();
 }
 
@@ -555,7 +715,13 @@ fn m_generation_single_total_order() {
     ] {
         assert!(s.connection.batch_execute(sql).is_err(), "{sql}");
     }
-    assert_eq!(count(&mut s.connection, "SELECT count(*) AS n FROM async_routing_state"), 1);
+    assert_eq!(
+        count(
+            &mut s.connection,
+            "SELECT count(*) AS n FROM async_routing_state"
+        ),
+        1
+    );
 }
 
 #[test]
@@ -568,7 +734,16 @@ fn m_classify_unrelated_kind_vs_outside() {
     let inside = emit(&mut s.connection, "TEST_EVENT_B", 1);
     applied(commands::close_epoch(&s.pool, &fresh(), "route.unrel").unwrap());
     let after = emit(&mut s.connection, "TEST_EVENT_B", 1);
-    assert_eq!(classification(&mut s.connection, &before, "route.unrel"), "OUTSIDE");
-    assert_eq!(classification(&mut s.connection, &inside, "route.unrel"), "UNRELATED");
-    assert_eq!(classification(&mut s.connection, &after, "route.unrel"), "OUTSIDE");
+    assert_eq!(
+        classification(&mut s.connection, &before, "route.unrel"),
+        "OUTSIDE"
+    );
+    assert_eq!(
+        classification(&mut s.connection, &inside, "route.unrel"),
+        "UNRELATED"
+    );
+    assert_eq!(
+        classification(&mut s.connection, &after, "route.unrel"),
+        "OUTSIDE"
+    );
 }
