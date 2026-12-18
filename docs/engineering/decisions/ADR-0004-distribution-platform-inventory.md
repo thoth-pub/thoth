@@ -555,7 +555,7 @@ Library and Figshare were already retired in `thoth-dissemination` (v1.10.0).
 `SCIENCE_OPEN` was the only `Manual` destination, so section 4.9 now lists
 none; `MANUAL` stays in the `BackCatalogueBehaviour` vocabulary.
 
-PostgreSQL cannot drop an enum label, so migration `20261216_v1.21.0`
+PostgreSQL cannot drop an enum label, so migration `20261216_v1.20.0`
 rebuilds the type. It refuses to run while any publisher has one of the three
 enabled (disable them first with `replacePublisherServiceConfiguration`, so
 the change is audited) and deletes their disabled assignment rows. The audit
