@@ -15,7 +15,8 @@ ge()  { [ "$(echo "$1 >= $2" | bc)" = 1 ]; }
 Q -c "drop schema public cascade; create schema public; create extension if not exists \"uuid-ossp\" schema public" >/dev/null
 Q -c "create type work_type as enum ('monograph','textbook');
 create table work(work_id uuid primary key default public.uuid_generate_v4(), work_type work_type not null default 'monograph',
-  imprint_id uuid not null default public.uuid_generate_v4(), doi text, updated_at_with_relations timestamptz);"
+  imprint_id uuid not null default public.uuid_generate_v4(), doi text, updated_at_with_relations timestamptz);
+create table async_job(async_job_id uuid primary key default public.uuid_generate_v4());"
 Q -1 -f "$MIG/up.sql" >/dev/null
 Q -c "select async_event_emission_switch(array['WORK_CHANGED','WORK_DELETED'], true,'t','a','start')" >/dev/null
 Q -c "select async_event_emission_arm(array['WORK_CHANGED','WORK_DELETED'],'t','a','arm')" >/dev/null
