@@ -2435,7 +2435,7 @@ mod migration {
     use diesel::{sql_query, Connection, PgConnection, QueryableByName, RunQueryDsl};
     use diesel_migrations::MigrationHarness;
 
-    /// The Diesel version of `thoth-api/migrations/20261219_v1.20.0`, which adds
+    /// The Diesel version of `thoth-api/migrations/20261219_v1.21.0`, which adds
     /// the accessibility report rules.
     const REPORT_RULES_MIGRATION_VERSION: &str = "20261219";
 
