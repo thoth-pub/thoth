@@ -2263,4 +2263,83 @@ ORDER BY distinct_parent_count DESC, work_id";
             "no invalid second parent persisted"
         );
     }
+
+    // ======================================================================
+    // 5. DELETING A BOOK DELETES ITS CHAPTERS (thoth#1177)
+    // ======================================================================
+
+    #[test]
+    fn deleting_a_book_deletes_its_chapters_and_only_its_chapters() {
+        let (_guard, pool) = setup_test_db();
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+
+        let book = create_work(pool.as_ref(), &imprint);
+        let other_book = create_work(pool.as_ref(), &imprint);
+        let chapter_a = make_chapter(pool.as_ref(), imprint.imprint_id);
+        let chapter_b = make_chapter(pool.as_ref(), imprint.imprint_id);
+        let other_chapter = make_chapter(pool.as_ref(), imprint.imprint_id);
+        let orphan_chapter = make_chapter(pool.as_ref(), imprint.imprint_id);
+        relate(
+            pool.as_ref(),
+            book.work_id,
+            chapter_a.work_id,
+            RelationType::HasChild,
+            1,
+        );
+        relate(
+            pool.as_ref(),
+            book.work_id,
+            chapter_b.work_id,
+            RelationType::HasChild,
+            2,
+        );
+        relate(
+            pool.as_ref(),
+            other_book.work_id,
+            other_chapter.work_id,
+            RelationType::HasChild,
+            1,
+        );
+
+        let mut found: Vec<Uuid> = book
+            .chapters_deleted_with(pool.as_ref())
+            .expect("chapters")
+            .iter()
+            .map(|w| w.work_id)
+            .collect();
+        found.sort();
+        let mut expected = vec![chapter_a.work_id, chapter_b.work_id];
+        expected.sort();
+        assert_eq!(found, expected);
+        let other_found: Vec<Uuid> = other_book
+            .chapters_deleted_with(pool.as_ref())
+            .expect("chapters")
+            .iter()
+            .map(|w| w.work_id)
+            .collect();
+        assert_eq!(other_found, vec![other_chapter.work_id]);
+
+        let chapters = book.chapters_deleted_with(pool.as_ref()).expect("chapters");
+        book.clone()
+            .delete_with_chapters(pool.as_ref(), &chapters)
+            .expect("delete book with chapters");
+
+        for gone in [book.work_id, chapter_a.work_id, chapter_b.work_id] {
+            assert!(
+                Work::from_id(pool.as_ref(), &gone).is_err(),
+                "{gone} should be deleted"
+            );
+        }
+        for kept in [
+            other_book.work_id,
+            other_chapter.work_id,
+            orphan_chapter.work_id,
+        ] {
+            assert!(
+                Work::from_id(pool.as_ref(), &kept).is_ok(),
+                "{kept} should remain"
+            );
+        }
+    }
 }

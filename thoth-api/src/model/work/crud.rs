@@ -63,6 +63,60 @@ impl Work {
         }
     }
 
+    /// Chapter works that must be deleted together with this work.
+    ///
+    /// A chapter is a `BOOK_CHAPTER` work related to this work by `HAS_CHILD`
+    /// that has no other parent. A chapter that also belongs to another work
+    /// is kept: only its relation to this work disappears with the delete.
+    pub fn chapters_deleted_with(&self, db: &crate::db::PgPool) -> ThothResult<Vec<Work>> {
+        use crate::schema::work_relation;
+
+        let mut connection = db.get()?;
+        let child_ids: Vec<Uuid> = work_relation::table
+            .filter(work_relation::relator_work_id.eq(self.work_id))
+            .filter(work_relation::relation_type.eq(RelationType::HasChild))
+            .select(work_relation::related_work_id)
+            .load(&mut connection)?;
+        if child_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shared_ids: Vec<Uuid> = work_relation::table
+            .filter(work_relation::relator_work_id.ne(self.work_id))
+            .filter(work_relation::relation_type.eq(RelationType::HasChild))
+            .filter(work_relation::related_work_id.eq_any(&child_ids))
+            .select(work_relation::related_work_id)
+            .load(&mut connection)?;
+        let chapter_ids: Vec<Uuid> = child_ids
+            .into_iter()
+            .filter(|id| !shared_ids.contains(id))
+            .collect();
+        work::table
+            .filter(work::work_id.eq_any(chapter_ids))
+            .filter(work::work_type.eq(WorkType::BookChapter))
+            .order(work::work_id)
+            .load::<Work>(&mut connection)
+            .map_err(Into::into)
+    }
+
+    /// Delete this work and the given chapters in one transaction.
+    pub fn delete_with_chapters(
+        self,
+        db: &crate::db::PgPool,
+        chapters: &[Work],
+    ) -> ThothResult<Self> {
+        use diesel::Connection;
+
+        let mut connection = db.get()?;
+        connection.transaction::<_, diesel::result::Error, _>(|conn| {
+            for chapter in chapters {
+                diesel::delete(work::table.find(chapter.work_id)).execute(conn)?;
+            }
+            diesel::delete(work::table.find(self.work_id)).execute(conn)?;
+            Ok(())
+        })?;
+        Ok(self)
+    }
+
     pub fn can_be_chapter(&self, db: &crate::db::PgPool) -> ThothResult<()> {
         use crate::schema::{
             additional_resource, award, book_review, endorsement, publication, work,

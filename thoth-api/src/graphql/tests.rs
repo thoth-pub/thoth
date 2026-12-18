@@ -5514,6 +5514,61 @@ mod metrics_legacy_parent_deletes {
     }
 
     #[test]
+    fn deleting_a_book_whose_chapter_has_usage_records_is_refused_whole() {
+        use crate::model::work_relation::{NewWorkRelation, RelationType, WorkRelation};
+        use crate::model::Crud;
+
+        let (_guard, pool) = setup_registry_db();
+        let db = pool.as_ref();
+        let schema = create_schema();
+        let context = test_db::test_context_with_user(
+            pool.clone(),
+            test_db::test_superuser("user-1177-chapter-metrics"),
+        );
+        let fixture = insert_record_fixture(db);
+
+        let book = chain(db);
+        let imprint_publisher = test_db::create_publisher(db);
+        let imprint = test_db::create_imprint(db, &imprint_publisher);
+        let chapter = test_db::create_work(db, &imprint);
+        let mut connection = db.get().expect("Failed to get DB connection");
+        sql_query(format!(
+            "UPDATE work SET work_type = 'book-chapter', edition = NULL WHERE work_id = '{}'",
+            chapter.work_id
+        ))
+        .execute(&mut connection)
+        .expect("Failed to turn the work into a chapter");
+        WorkRelation::create(
+            db,
+            &NewWorkRelation {
+                relator_work_id: book.work_id,
+                related_work_id: chapter.work_id,
+                relation_type: RelationType::HasChild,
+                relation_ordinal: 1,
+            },
+        )
+        .expect("Failed to relate the chapter to the book");
+        let record = insert_metric_record(db, &fixture, chapter.work_id, None, None);
+
+        let (message, _) = refused_delete(
+            &schema,
+            &context,
+            "deleteWork",
+            "workId",
+            book.work_id,
+            "workId",
+        );
+        assert_eq!(message, WORK_OR_PUBLICATION_MESSAGE);
+        assert_eq!(count(db, "work", "work_id", book.work_id), 1, "book kept");
+        assert_eq!(
+            count(db, "work", "work_id", chapter.work_id),
+            1,
+            "chapter kept"
+        );
+        assert_eq!(count(db, "metric_record", "record_id", record), 1);
+    }
+
+    #[test]
     fn metrics_references_refuse_legacy_deletes_with_static_messages() {
         let (_guard, pool) = setup_registry_db();
         let db = pool.as_ref();

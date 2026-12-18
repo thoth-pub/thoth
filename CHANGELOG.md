@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+  - [1177](https://github.com/thoth-pub/thoth/issues/1177) - `deleteWork` on a book also deletes its chapters that have no other parent, and a work with citation rows can be deleted (its citation rows are deleted with it)
 
 ## [[1.20.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.20.0) - 2026-12-18
 ### Added
