@@ -156,12 +156,16 @@ impl QueryRoot {
             description = "Only show results updated either before (less than) or after (greater than) the specified timestamp"
         )]
         updated_at_with_relations: Option<TimeExpression>,
+        #[graphql(
+            description = "If true, only shows results whose licence is recognised as open (the works whose licenseIsOpen is true); if false, only the others, works without a licence included"
+        )]
+        license_is_open: Option<bool>,
     ) -> FieldResult<Vec<Work>> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
         }
-        Work::all(
+        Work::all_by_license(
             &context.db,
             limit.unwrap_or_default(),
             offset.unwrap_or_default(),
@@ -174,6 +178,7 @@ impl QueryRoot {
             statuses,
             publication_date,
             updated_at_with_relations,
+            license_is_open,
         )
         .map_err(Into::into)
     }
@@ -246,12 +251,16 @@ impl QueryRoot {
             description = "Only show results updated either before (less than) or after (greater than) the specified timestamp"
         )]
         updated_at_with_relations: Option<TimeExpression>,
+        #[graphql(
+            description = "If true, only shows results whose licence is recognised as open (the works whose licenseIsOpen is true); if false, only the others, works without a licence included"
+        )]
+        license_is_open: Option<bool>,
     ) -> FieldResult<i32> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
         }
-        Work::count(
+        Work::count_by_license(
             &context.db,
             filter,
             publishers.unwrap_or_default(),
@@ -259,6 +268,7 @@ impl QueryRoot {
             statuses,
             publication_date,
             updated_at_with_relations,
+            license_is_open,
         )
         .map_err(Into::into)
     }
@@ -300,12 +310,16 @@ impl QueryRoot {
             description = "Only show results updated either before (less than) or after (greater than) the specified timestamp"
         )]
         updated_at_with_relations: Option<TimeExpression>,
+        #[graphql(
+            description = "If true, only shows results whose licence is recognised as open (the works whose licenseIsOpen is true); if false, only the others, works without a licence included"
+        )]
+        license_is_open: Option<bool>,
     ) -> FieldResult<Vec<Work>> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
         }
-        Work::all(
+        Work::all_by_license(
             &context.db,
             limit.unwrap_or_default(),
             offset.unwrap_or_default(),
@@ -323,6 +337,7 @@ impl QueryRoot {
             statuses,
             publication_date,
             updated_at_with_relations,
+            license_is_open,
         )
         .map_err(Into::into)
     }
@@ -345,6 +360,7 @@ impl QueryRoot {
         .map_err(Into::into)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[graphql(
         description = "Get the total number of books (a subset of the total number of works)"
     )]
@@ -376,12 +392,16 @@ impl QueryRoot {
             description = "Only show results updated either before (less than) or after (greater than) the specified timestamp"
         )]
         updated_at_with_relations: Option<TimeExpression>,
+        #[graphql(
+            description = "If true, only shows results whose licence is recognised as open (the works whose licenseIsOpen is true); if false, only the others, works without a licence included"
+        )]
+        license_is_open: Option<bool>,
     ) -> FieldResult<i32> {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
         }
-        Work::count(
+        Work::count_by_license(
             &context.db,
             filter,
             publishers.unwrap_or_default(),
@@ -394,6 +414,7 @@ impl QueryRoot {
             statuses,
             publication_date,
             updated_at_with_relations,
+            license_is_open,
         )
         .map_err(Into::into)
     }
