@@ -141,6 +141,31 @@ pub fn publication_cleanup_plan(
     }))
 }
 
+/// The plan that removes one hosted accessibility report's object, for the
+/// explicit removal of a report whose publication stays.
+pub fn accessibility_report_cleanup_plan(
+    db: &PgPool,
+    publication: &Publication,
+    file: &File,
+) -> ThothResult<Option<FileCleanupPlan>> {
+    let work = Work::from_id(db, &publication.work_id)?;
+    let Some(storage_config) =
+        resolve_storage_config(db, &work, "accessibility_report", file.file_id)?
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(FileCleanupPlan {
+        entity_type: "accessibility_report",
+        entity_id: file.file_id,
+        storage_config,
+        candidates: vec![FileCleanupCandidate {
+            file_type: file.file_type,
+            object_key: file.object_key.clone(),
+        }],
+    }))
+}
+
 pub fn additional_resource_cleanup_plan(
     db: &PgPool,
     additional_resource: &AdditionalResource,

@@ -169,6 +169,24 @@ impl ThothPackage {
     pub fn has_capability(self, capability: PublisherCapability) -> bool {
         self.capabilities().contains(&capability)
     }
+
+    /// Every package, in declaration order.
+    pub const ALL: [ThothPackage; 4] = [
+        ThothPackage::Oasis,
+        ThothPackage::Obelisk,
+        ThothPackage::Sphinx,
+        ThothPackage::Pyramid,
+    ];
+
+    /// The packages that grant `capability`, for set-based database filters.
+    /// Derived from [`Self::capabilities`], so the matrix stays the only
+    /// place a package is tied to a capability.
+    pub fn granting(capability: PublisherCapability) -> Vec<ThothPackage> {
+        Self::ALL
+            .into_iter()
+            .filter(|package| package.has_capability(capability))
+            .collect()
+    }
 }
 
 /// A publisher-scoped role that Thoth's identity administration manages

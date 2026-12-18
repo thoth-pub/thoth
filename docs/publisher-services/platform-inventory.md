@@ -160,3 +160,15 @@ authorized `BE-02` task and merged through
 [PR #805](https://github.com/thoth-pub/thoth/pull/805); that merge created zero
 assignment rows and authorized no deployment, migration execution, backfill or
 distribution activation.
+
+## 8. Amendment 1 (2026-12-16): 15 values
+
+[ADR-0004 section 13](../engineering/decisions/ADR-0004-distribution-platform-inventory.md)
+changes the inventory above: `OAI_PMH` (OAI-PMH, PullFeed, profile
+`OAI_PMH_REPOSITORY`, assignable, job-free) is added, and `SCIENCE_OPEN`,
+`CAMBRIDGE_UNIVERSITY_LIBRARY` and `FIGSHARE` are removed. The table in
+section 3 is kept as approved on 2026-08-07; the current inventory is that
+table without those three rows, plus `OAI_PMH` after `JISC_NBK`.
+
+A publisher is exposed over OAI-PMH only while its package grants the
+`OAI_PMH` capability and its `OAI_PMH` assignment is enabled.

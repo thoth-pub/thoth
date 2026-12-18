@@ -25,6 +25,7 @@ fn main() -> thoth::errors::ThothResult<()> {
         Some(("start", start_arguments)) => match start_arguments.subcommand() {
             Some(("graphql-api", arguments)) => commands::start::graphql_api(arguments),
             Some(("export-api", arguments)) => commands::start::export_api(arguments),
+            Some(("oai-api", arguments)) => commands::start::oai_api(arguments),
             // The worker's run function answers its exit code; this entry
             // point is the only caller of `std::process::exit`.
             Some(("worker", arguments)) => std::process::exit(commands::start::worker(arguments)),

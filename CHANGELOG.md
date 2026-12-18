@@ -8,9 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [[1.20.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.20.0) - 2026-12-18
 ### Added
+  - [742](https://github.com/thoth-pub/thoth/pull/742) - Add an OAI-PMH repository (`thoth start oai-api`) serving active and superseded works as `oai_dc`, `oai_openaire` and `marcxml` and announcing withdrawn works as deleted records, with the Dublin Core and OpenAIRE export specifications behind it
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Add an `after` position (`WorkListPositionInput`) to the `works` and `books` queries, to page by position instead of offset
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Expose a publisher over OAI-PMH only while its package grants `OAI_PMH` and it has the new `OAI_PMH` distribution platform enabled, and only its works with an open licence (`licenseIsOpen`); add the public `oaiPmhPublishers` query
   - [1172](https://github.com/thoth-pub/thoth/issues/1172) - Add a `licenseIsOpen` filter to the `works`, `books`, `workCount` and `bookCount` queries
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
   - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
+  - [1171](https://github.com/thoth-pub/thoth/issues/1171) - Publishers with Thoth Hosting can upload a publication's accessibility report (HTML or PDF) with `initAccessibilityReportFileUpload`, which sets `accessibilityReportUrl`, read it with `Publication.accessibilityReportFile` (new `FileType` value `ACCESSIBILITY_REPORT`) and remove it with `deleteAccessibilityReportFile`
 
 ### Changed
   - [1167](https://github.com/thoth-pub/thoth/issues/1167) - `createWork` and `updateWork` accept a licence only when `cc-license` 0.3.0 recognises it (Creative Commons licences, their real country versions, CC0 and the Public Domain Mark) and store its canonical URL; an update checks the licence only when it changes; the export server now names country versions and the Public Domain Mark
@@ -20,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
   - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
+
+### Removed
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Remove the `SCIENCE_OPEN`, `CAMBRIDGE_UNIVERSITY_LIBRARY` and `FIGSHARE` distribution platforms; the migration refuses to run while a publisher still has one of them enabled
 
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
 ### Fixed

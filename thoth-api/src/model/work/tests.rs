@@ -2299,6 +2299,147 @@ mod crud {
         assert_eq!(count_older, 2);
     }
 
+    /// Walk every page of `all_after_cursor` from `start`, `page` works at a
+    /// time, calling `between_pages` after each page.
+    fn walk_after_cursor(
+        pool: &crate::db::PgPool,
+        start: (Timestamp, Uuid),
+        page: i32,
+        publishers: Vec<Uuid>,
+        until: Option<TimeExpression>,
+        mut between_pages: impl FnMut(usize),
+    ) -> Vec<Uuid> {
+        let mut cursor = start;
+        let mut seen = Vec::new();
+        for page_number in 0.. {
+            let works = Work::all_after_cursor(
+                pool,
+                page,
+                0,
+                cursor,
+                None,
+                publishers.clone(),
+                vec![],
+                vec![],
+                None,
+                until.as_ref().map(|until| TimeExpression {
+                    timestamp: until.timestamp,
+                    expression: until.expression.clone(),
+                }),
+                None,
+            )
+            .expect("Failed to read works after a cursor");
+            let Some(last) = works.last() else {
+                break;
+            };
+            cursor = (last.updated_at_with_relations, last.work_id);
+            seen.extend(works.iter().map(|work| work.work_id));
+            between_pages(page_number);
+        }
+        seen
+    }
+
+    fn set_updated_at_with_relations(pool: &crate::db::PgPool, work_id: Uuid, value: &str) {
+        use diesel::RunQueryDsl;
+        diesel::sql_query(format!(
+            "UPDATE work SET updated_at_with_relations = '{value}' WHERE work_id = '{work_id}'"
+        ))
+        .execute(&mut pool.get().expect("connection"))
+        .expect("Failed to set updated_at_with_relations");
+    }
+
+    #[test]
+    fn crud_all_after_cursor_pages_without_skipping_when_a_work_changes() {
+        let (_guard, pool) = setup_test_db();
+        let pool = pool.as_ref();
+        let epoch = (Timestamp::default(), Uuid::nil());
+
+        let publisher = create_publisher(pool);
+        let imprint = create_imprint(pool, &publisher);
+        let other_publisher = create_publisher(pool);
+        let other_imprint = create_imprint(pool, &other_publisher);
+
+        // Three works share one instant, to the microsecond, as after a
+        // publisher-wide change; two follow.
+        let mut tied: Vec<Uuid> = (0..3)
+            .map(|_| create_work(pool, &imprint).work_id)
+            .collect();
+        tied.sort();
+        for work_id in &tied {
+            set_updated_at_with_relations(pool, *work_id, "2024-03-01T10:00:00.123456Z");
+        }
+        let fourth = create_work(pool, &imprint).work_id;
+        set_updated_at_with_relations(pool, fourth, "2024-03-01T10:00:00.123457Z");
+        let fifth = create_work(pool, &imprint).work_id;
+        set_updated_at_with_relations(pool, fifth, "2024-03-02T00:00:00Z");
+        let foreign = create_work(pool, &other_imprint).work_id;
+        set_updated_at_with_relations(pool, foreign, "2024-03-01T12:00:00Z");
+
+        let expected = vec![tied[0], tied[1], tied[2], fourth, fifth];
+        let publishers = vec![publisher.publisher_id];
+
+        // Every page size gives every work once, in order, ties included.
+        for page in 1..=6 {
+            assert_eq!(
+                walk_after_cursor(pool, epoch, page, publishers.clone(), None, |_| {}),
+                expected,
+                "page size {page}"
+            );
+        }
+        // No publisher filter: the other publisher's work takes its place.
+        assert_eq!(
+            walk_after_cursor(pool, epoch, 2, vec![], None, |_| {}),
+            vec![tied[0], tied[1], tied[2], fourth, foreign, fifth]
+        );
+
+        // The cursor is exclusive and exact to the microsecond.
+        let from_second_tie = (
+            Timestamp::parse_from_rfc3339("2024-03-01T10:00:00.123456Z").unwrap(),
+            tied[1],
+        );
+        assert_eq!(
+            walk_after_cursor(pool, from_second_tie, 10, publishers.clone(), None, |_| {}),
+            vec![tied[2], fourth, fifth]
+        );
+
+        // An upper bound combines with the cursor.
+        let until = TimeExpression {
+            timestamp: Timestamp::parse_from_rfc3339("2024-03-02T00:00:00Z").unwrap(),
+            expression: Expression::LessThan,
+        };
+        assert_eq!(
+            walk_after_cursor(pool, epoch, 2, publishers.clone(), Some(until), |_| {}),
+            vec![tied[0], tied[1], tied[2], fourth]
+        );
+
+        // A work already read is changed between pages, which moves it out of
+        // the bounded range. With an offset the next page would start one
+        // row late and never return `tied[2]`; with a cursor nothing unchanged is skipped.
+        let until = TimeExpression {
+            timestamp: Timestamp::parse_from_rfc3339("2024-03-02T00:00:00Z").unwrap(),
+            expression: Expression::LessThan,
+        };
+        let seen = walk_after_cursor(pool, epoch, 2, publishers.clone(), Some(until), |page| {
+            if page == 0 {
+                set_updated_at_with_relations(pool, tied[0], "2024-03-05T00:00:00Z");
+            }
+        });
+        assert_eq!(seen, vec![tied[0], tied[1], tied[2], fourth]);
+
+        // Without an upper bound the changed work comes again, at its new
+        // position, and still nothing is skipped.
+        set_updated_at_with_relations(pool, tied[0], "2024-03-01T10:00:00.123456Z");
+        let seen = walk_after_cursor(pool, epoch, 2, publishers, None, |page| {
+            if page == 0 {
+                set_updated_at_with_relations(pool, tied[0], "2024-03-05T00:00:00Z");
+            }
+        });
+        assert_eq!(
+            seen,
+            vec![tied[0], tied[1], tied[2], fourth, fifth, tied[0]]
+        );
+    }
+
     #[test]
     fn crud_filter_param_limits_updated_at_with_relations_in_all() {
         let (_guard, pool) = setup_test_db();

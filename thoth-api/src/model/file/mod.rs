@@ -48,6 +48,13 @@ pub enum FileType {
     )]
     #[strum(serialize = "work_featured_video")]
     WorkFeaturedVideo,
+    #[cfg_attr(
+        feature = "backend",
+        db_rename = "accessibility_report",
+        graphql(description = "Accessibility report for a publication (HTML or PDF)")
+    )]
+    #[strum(serialize = "accessibility_report")]
+    AccessibilityReport,
 }
 
 #[cfg_attr(
@@ -221,6 +228,24 @@ pub struct NewWorkFeaturedVideoFileUpload {
 #[cfg(feature = "backend")]
 #[derive(juniper::GraphQLInputObject)]
 #[graphql(
+    description = "Input for starting an accessibility report upload for a publication. The report must be HTML ('text/html', extension 'html' or 'htm') or PDF ('application/pdf', extension 'pdf'); it is served with the declared MIME type."
+)]
+pub struct NewAccessibilityReportFileUpload {
+    #[graphql(description = "Thoth ID of the publication this accessibility report describes.")]
+    pub publication_id: Uuid,
+    #[graphql(description = "MIME type declared by the client; 'text/html' or 'application/pdf'.")]
+    pub declared_mime_type: String,
+    #[graphql(
+        description = "File extension of the report: 'html', 'htm' or 'pdf' (case-insensitive). An 'htm' report is hosted under '.html'."
+    )]
+    pub declared_extension: String,
+    #[graphql(description = "SHA-256 checksum of the file, hex-encoded.")]
+    pub declared_sha256: String,
+}
+
+#[cfg(feature = "backend")]
+#[derive(juniper::GraphQLInputObject)]
+#[graphql(
     description = "Input for completing a file upload and promoting it to its final DOI-based location."
 )]
 pub struct CompleteFileUpload {
@@ -338,6 +363,22 @@ impl From<NewWorkFeaturedVideoFileUpload> for NewFileUpload {
             publication_id: None,
             additional_resource_id: None,
             work_featured_video_id: Some(data.work_featured_video_id),
+            declared_mime_type: data.declared_mime_type,
+            declared_extension: data.declared_extension.to_lowercase(),
+            declared_sha256: data.declared_sha256,
+        }
+    }
+}
+
+#[cfg(feature = "backend")]
+impl From<NewAccessibilityReportFileUpload> for NewFileUpload {
+    fn from(data: NewAccessibilityReportFileUpload) -> Self {
+        NewFileUpload {
+            file_type: FileType::AccessibilityReport,
+            work_id: None,
+            publication_id: Some(data.publication_id),
+            additional_resource_id: None,
+            work_featured_video_id: None,
             declared_mime_type: data.declared_mime_type,
             declared_extension: data.declared_extension.to_lowercase(),
             declared_sha256: data.declared_sha256,

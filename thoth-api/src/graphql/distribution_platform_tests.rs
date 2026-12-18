@@ -72,7 +72,7 @@ fn platforms_of(value: &JsonValue) -> Vec<String> {
 // --------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn options_return_seventeen_descriptors_in_canonical_order() {
+async fn options_return_fifteen_descriptors_in_canonical_order() {
     let (_guard, pool) = test_db::setup_test_db();
     let response = run(
         &create_schema(),
@@ -85,7 +85,7 @@ async fn options_return_seventeen_descriptors_in_canonical_order() {
         .as_array()
         .expect("options");
 
-    assert_eq!(options.len(), 17);
+    assert_eq!(options.len(), 15);
     let codes: Vec<&str> = options
         .iter()
         .map(|option| option["platform"].as_str().expect("platform"))
@@ -96,10 +96,7 @@ async fn options_return_seventeen_descriptors_in_canonical_order() {
             "INTERNET_ARCHIVE",
             "OAPEN",
             "DOAB",
-            "SCIENCE_OPEN",
-            "CAMBRIDGE_UNIVERSITY_LIBRARY",
             "CROSSREF",
-            "FIGSHARE",
             "ZENODO",
             "PROJECT_MUSE",
             "JSTOR",
@@ -110,6 +107,7 @@ async fn options_return_seventeen_descriptors_in_canonical_order() {
             "OCLC_KB",
             "EX_LIBRIS_KB",
             "JISC_NBK",
+            "OAI_PMH",
         ]
     );
 
@@ -117,8 +115,16 @@ async fn options_return_seventeen_descriptors_in_canonical_order() {
     assert_eq!(options[1]["linkedGroup"], "OAPEN_DOAB");
     assert_eq!(options[2]["linkedGroup"], "OAPEN_DOAB");
     assert_eq!(options[0]["backCatalogueBehaviour"], "AUTOMATIC_PUSH");
-    assert_eq!(options[3]["backCatalogueBehaviour"], "MANUAL");
+    // No platform is MANUAL since ScienceOpen was retired; the value stays in
+    // the `BackCatalogueBehaviour` vocabulary.
+    assert!(options
+        .iter()
+        .all(|option| option["backCatalogueBehaviour"] != "MANUAL"));
+    assert_eq!(options[11]["backCatalogueBehaviour"], "PULL_FEED");
+    assert_eq!(options[14]["platform"], "OAI_PMH");
+    assert_eq!(options[14]["displayLabel"], "OAI-PMH");
     assert_eq!(options[14]["backCatalogueBehaviour"], "PULL_FEED");
+    assert_eq!(options[14]["assignable"], json!(true));
 
     let linked: Vec<&str> = options
         .iter()
@@ -338,8 +344,8 @@ async fn empty_reverse_reads_are_successful_and_never_broaden_scope() {
     let response = run(
         &create_schema(),
         &anonymous(pool),
-        "{ publishersByDistributionPlatform(platform: FIGSHARE) { publisherId } \
-           publisherCountByDistributionPlatform(platform: FIGSHARE) \
+        "{ publishersByDistributionPlatform(platform: ZENODO) { publisherId } \
+           publisherCountByDistributionPlatform(platform: ZENODO) \
            jisc: publishersByDistributionPlatform(platform: JISC_NBK) { publisherId } \
            jiscCount: publisherCountByDistributionPlatform(platform: JISC_NBK) }",
     )
@@ -382,7 +388,7 @@ async fn all_four_surfaces_answer_anonymously() {
             .as_array()
             .expect("options")
             .len(),
-        17
+        15
     );
     assert_eq!(
         platforms_of(&data(&response, "publishers")[0]["distributionPlatforms"]),
@@ -450,16 +456,13 @@ fn sdl_adds_exactly_the_approved_public_inventory() {
         );
     }
 
-    // Exactly 17 enum values, and the linked-group and behaviour vocabularies.
+    // Exactly 15 enum values, and the linked-group and behaviour vocabularies.
     let platform_enum = sdl_block(&sdl, "enum DistributionPlatform {");
     for code in [
         "INTERNET_ARCHIVE",
         "OAPEN",
         "DOAB",
-        "SCIENCE_OPEN",
-        "CAMBRIDGE_UNIVERSITY_LIBRARY",
         "CROSSREF",
-        "FIGSHARE",
         "ZENODO",
         "PROJECT_MUSE",
         "JSTOR",
@@ -470,8 +473,15 @@ fn sdl_adds_exactly_the_approved_public_inventory() {
         "OCLC_KB",
         "EX_LIBRIS_KB",
         "JISC_NBK",
+        "OAI_PMH",
     ] {
         assert!(platform_enum.contains(code), "{code} missing from SDL enum");
+    }
+    for retired in ["SCIENCE_OPEN", "CAMBRIDGE_UNIVERSITY_LIBRARY", "FIGSHARE"] {
+        assert!(
+            !platform_enum.contains(retired),
+            "{retired} was retired from the inventory"
+        );
     }
     assert!(!platform_enum.contains("OTHER"));
     assert!(!platform_enum.contains("UNKNOWN"));
@@ -1308,4 +1318,153 @@ async fn every_parent_occurrence_registers_exactly_one_loader_key() {
         5
     );
     assert_eq!(stats.batch_sizes(), vec![5]);
+}
+
+// --------------------------------------------------------------------------
+// oaiPmhPublishers: package capability AND the OAI_PMH platform
+// --------------------------------------------------------------------------
+
+fn set_package(pool: &PgPool, publisher_id: Uuid, package: &str) {
+    let mut connection = pool.get().expect("connection");
+    sql_query(format!(
+        "UPDATE publisher SET subscription_package = '{package}' WHERE publisher_id = '{publisher_id}'"
+    ))
+    .execute(&mut connection)
+    .expect("set package");
+}
+
+async fn oai_pmh_publisher_ids(pool: Arc<PgPool>) -> Vec<String> {
+    let response = run(
+        &create_schema(),
+        &anonymous(pool),
+        "{ oaiPmhPublishers { publisherId } }",
+    )
+    .await;
+    data(&response, "oaiPmhPublishers")
+        .as_array()
+        .expect("publishers")
+        .iter()
+        .map(|publisher| publisher["publisherId"].as_str().expect("id").to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oai_pmh_publishers_need_both_the_package_and_the_platform() {
+    let (_guard, pool) = test_db::setup_test_db();
+
+    // Every package, with the OAI_PMH platform enabled, never enabled, and
+    // enabled then disabled; other platforms never count.
+    let mut expected = Vec::new();
+    for package in ["OASIS", "OBELISK", "SPHINX", "PYRAMID"] {
+        let enabled = test_db::create_publisher(&pool);
+        set_package(&pool, enabled.publisher_id, package);
+        PublisherDistributionPlatform::enable(
+            &pool,
+            enabled.publisher_id,
+            DistributionPlatform::OaiPmh,
+        )
+        .expect("enable");
+        if package != "OASIS" {
+            expected.push(enabled.publisher_id.to_string());
+        }
+
+        let never = test_db::create_publisher(&pool);
+        set_package(&pool, never.publisher_id, package);
+        PublisherDistributionPlatform::enable(
+            &pool,
+            never.publisher_id,
+            DistributionPlatform::OclcKb,
+        )
+        .expect("enable another platform");
+
+        let disabled = test_db::create_publisher(&pool);
+        set_package(&pool, disabled.publisher_id, package);
+        PublisherDistributionPlatform::enable(
+            &pool,
+            disabled.publisher_id,
+            DistributionPlatform::OaiPmh,
+        )
+        .expect("enable");
+        PublisherDistributionPlatform::disable(
+            &pool,
+            disabled.publisher_id,
+            DistributionPlatform::OaiPmh,
+        )
+        .expect("disable");
+    }
+    expected.sort();
+
+    assert_eq!(oai_pmh_publisher_ids(pool.clone()).await, expected);
+
+    // The public per-platform listing and count apply the same rule to
+    // OAI_PMH, so comparing them with `oaiPmhPublishers` cannot show which
+    // publishers hold a package without the capability. Other platforms are
+    // listed whatever the package.
+    {
+        use crate::model::publisher::{Publisher, PublisherOrderBy};
+        let mut listed: Vec<String> = Publisher::all_by_distribution_platform(
+            &pool,
+            100,
+            0,
+            PublisherOrderBy::default(),
+            DistributionPlatform::OaiPmh,
+        )
+        .expect("list")
+        .into_iter()
+        .map(|publisher| publisher.publisher_id.to_string())
+        .collect();
+        listed.sort();
+        assert_eq!(listed, expected);
+        assert_eq!(
+            Publisher::count_by_distribution_platform(&pool, DistributionPlatform::OaiPmh)
+                .expect("count"),
+            3
+        );
+        assert_eq!(
+            Publisher::count_by_distribution_platform(&pool, DistributionPlatform::OclcKb)
+                .expect("count"),
+            4
+        );
+    }
+
+    // Losing the package hides the publisher at once, with the platform
+    // still enabled; regaining it shows the publisher again.
+    let downgraded: Uuid = expected[0].parse().expect("uuid");
+    set_package(&pool, downgraded, "OASIS");
+    assert_eq!(oai_pmh_publisher_ids(pool.clone()).await, expected[1..]);
+    set_package(&pool, downgraded, "OBELISK");
+    assert_eq!(oai_pmh_publisher_ids(pool).await, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oai_pmh_publishers_is_empty_when_nobody_qualifies() {
+    let (_guard, pool) = test_db::setup_test_db();
+    let publisher = test_db::create_publisher(&pool);
+    set_package(&pool, publisher.publisher_id, "PYRAMID");
+    assert!(oai_pmh_publisher_ids(pool).await.is_empty());
+}
+
+#[test]
+fn the_packages_granting_oai_pmh_come_from_the_capability_matrix() {
+    use crate::model::publisher::{PublisherCapability, ThothPackage};
+    assert_eq!(
+        ThothPackage::granting(PublisherCapability::OaiPmh),
+        vec![
+            ThothPackage::Obelisk,
+            ThothPackage::Sphinx,
+            ThothPackage::Pyramid
+        ]
+    );
+    for capability in [
+        PublisherCapability::OaiPmh,
+        PublisherCapability::MetricsCollect,
+        PublisherCapability::MetricsDashboard,
+    ] {
+        for package in ThothPackage::ALL {
+            assert_eq!(
+                ThothPackage::granting(capability).contains(&package),
+                package.has_capability(capability)
+            );
+        }
+    }
 }
