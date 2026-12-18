@@ -306,7 +306,7 @@ impl OaiProvider for OaiService {
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
         // Only asked for `completeListSize`, which this repository omits
-        // whenever a datestamp window is given.
+        // for `marcxml` and whenever a datestamp window is given.
         _window: Option<&DatestampWindow>,
     ) -> Result<i64, ProviderError<Self::Error>> {
         self.list_source_count(metadata_prefix, set)
@@ -483,8 +483,8 @@ mod tests {
         /// Works edited while the mock runs: work ID to its new update time.
         updated_overrides:
             std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
-        /// An API that does not apply `licenseIsOpen: true`, as one older
-        /// than the argument would: it returns works whatever their licence.
+        /// An API that does not apply `licenseIsOpen: true`: it returns
+        /// works whatever their licence.
         api_ignores_licence_filter: bool,
         /// Every works, books and count operation received, with whether
         /// its query asked for `licenseIsOpen: true`.
@@ -591,17 +591,17 @@ mod tests {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let operation_name = request_operation_name(&payload);
-        let asks_open_licence = payload
-            .get("query")
-            .and_then(Value::as_str)
-            .is_some_and(|query| query.contains("licenseIsOpen: true"));
-        if let Some(operation) = operation_name
-            .as_deref()
-            .filter(|name| {
-                name.starts_with("Oai") && name.contains("Work") || name.contains("Book")
-            })
-            .filter(|name| *name != "OaiWorkScopeQuery")
-        {
+        // The client sends the whole query document with every request, so
+        // only the text of the operation that was named counts.
+        let asks_open_licence = operation_name.as_deref().is_some_and(|name| {
+            let document = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            operation_text(document, name).contains("licenseIsOpen: true")
+        });
+        if let Some(operation) = operation_name.as_deref().filter(|name| {
+            name.starts_with("Oai")
+                && (name.contains("Work") || name.contains("Book"))
+                && *name != "OaiWorkScopeQuery"
+        }) {
             state
                 .licence_filter_asked
                 .lock()
@@ -771,6 +771,21 @@ mod tests {
             .iter()
             .find(|work| work.get("workId").and_then(Value::as_str) == Some(work_id))
             .cloned()
+    }
+
+    /// The text of one named query in a GraphQL document, up to the next
+    /// top-level definition; empty when the document does not hold it.
+    fn operation_text<'a>(document: &'a str, name: &str) -> &'a str {
+        let Some(start) = document.find(&format!("query {name}(")) else {
+            return "";
+        };
+        let text = &document[start..];
+        let end = ["\nquery ", "\nfragment ", "\nmutation "]
+            .iter()
+            .filter_map(|next| text.find(next))
+            .min()
+            .unwrap_or(text.len());
+        &text[..end]
     }
 
     fn record_list_request(state: &MockGraphqlState, variables: &Value) {
@@ -2819,6 +2834,26 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn every_oai_query_over_works_asks_for_open_licences_only() {
+        // Checked in the document itself: the book count is never requested
+        // while `marcxml` lists report no size.
+        let document = include_str!("../../thoth-client/assets/queries.graphql");
+        for operation in [
+            "OaiWorksQuery",
+            "OaiBooksQuery",
+            "OaiWorkCountQuery",
+            "OaiBookCountQuery",
+            "OaiLatestWorksUpdatedQuery",
+            "OaiEarliestWorksUpdatedQuery",
+        ] {
+            let text = operation_text(document, operation);
+            assert!(!text.is_empty(), "{operation} not found");
+            assert!(text.contains("licenseIsOpen: true"), "{operation}: {text}");
+            assert_eq!(text.matches("\nquery ").count(), 0, "{operation}: {text}");
+        }
+    }
+
+    #[actix_web::test]
     async fn every_read_of_works_asks_thoths_api_for_open_licences_only() {
         let open_id = Uuid::from_u128(0x5a00);
         let closed_id = Uuid::from_u128(0x5a01);
@@ -2852,6 +2887,7 @@ mod tests {
             "OaiBooksQuery",
             "OaiWorkCountQuery",
             "OaiEarliestWorksUpdatedQuery",
+            "OaiLatestWorksUpdatedQuery",
         ] {
             assert!(
                 log.iter().any(|(name, _)| name == operation),
