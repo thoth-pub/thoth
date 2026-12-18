@@ -1382,7 +1382,9 @@ impl MutationRoot {
         biography.update(context, &data).map_err(Into::into)
     }
 
-    #[graphql(description = "Delete a single work using its ID")]
+    #[graphql(
+        description = "Delete a single work using its ID, together with its chapters that have no other parent"
+    )]
     fn delete_work(
         context: &Context,
         #[graphql(description = "Thoth ID of work to be deleted")] work_id: Uuid,

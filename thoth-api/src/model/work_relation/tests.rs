@@ -2312,11 +2312,13 @@ ORDER BY distinct_parent_count DESC, work_id";
         let mut expected = vec![chapter_a.work_id, chapter_b.work_id];
         expected.sort();
         assert_eq!(found, expected);
-        assert!(other_book
+        let other_found: Vec<Uuid> = other_book
             .chapters_deleted_with(pool.as_ref())
             .expect("chapters")
             .iter()
-            .all(|w| w.work_id == other_chapter.work_id));
+            .map(|w| w.work_id)
+            .collect();
+        assert_eq!(other_found, vec![other_chapter.work_id]);
 
         let chapters = book.chapters_deleted_with(pool.as_ref()).expect("chapters");
         book.clone()
