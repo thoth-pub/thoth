@@ -2133,6 +2133,7 @@ impl MutationRoot {
         // a single transaction, so letting sync_related_metadata fail here would
         // leave an orphaned file record and final S3 object behind.
         file_upload.precheck_related_metadata(context, &work, &cdn_url)?;
+        file_upload.ensure_canonical_key_is_free(context.db(), &canonical_key)?;
 
         copy_temp_object_to_final(
             s3_client,

@@ -822,6 +822,42 @@ impl FileUpload {
     /// digital publication, carry both a landing page and a full-text URL. The
     /// landing page comes from `work.landing_page` and the full-text URL is the
     /// CDN URL, so both are known here.
+    /// Refuse an accessibility report whose canonical key another file holds.
+    ///
+    /// The key names the publication by its type, and a type can change, so
+    /// another publication of the work may still hold this key (its report was
+    /// hosted while it had this type). The S3 copy would overwrite that object
+    /// before the file record insert fails, so this runs before the copy. The
+    /// upload's own file may hold the key: that is a replacement. Other file
+    /// types are not checked.
+    pub(crate) fn ensure_canonical_key_is_free(
+        &self,
+        db: &PgPool,
+        canonical_key: &str,
+    ) -> ThothResult<()> {
+        use crate::schema::file::dsl;
+
+        if self.file_type != FileType::AccessibilityReport {
+            return Ok(());
+        }
+        let own_file_id = self.existing_file(db)?.map(|file| file.file_id);
+        let mut connection = db.get()?;
+        let holder = dsl::file
+            .filter(dsl::object_key.eq(canonical_key))
+            .select(dsl::file_id)
+            .first::<Uuid>(&mut connection)
+            .optional()
+            .map_err(ThothError::from)?;
+        match holder {
+            Some(file_id) if Some(file_id) != own_file_id => {
+                Err(ThothError::DatabaseConstraintError(
+                    "A file with this object key already exists.".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn precheck_related_metadata<C: PolicyContext>(
         &self,
         ctx: &C,
@@ -844,26 +880,6 @@ impl FileUpload {
                 checksum_algorithm: None,
             };
             probe.canonical_record_complete(ctx.db())?;
-        }
-        if let FileType::AccessibilityReport = self.file_type {
-            // The key names the publication by its type, and a type can change,
-            // so another publication of the work may still hold this address
-            // (its report was hosted while it had this type). The copy would
-            // overwrite that object before the insert fails, so refuse first.
-            use crate::schema::file::dsl;
-
-            let own_file_id = self.existing_file(ctx.db())?.map(|file| file.file_id);
-            let mut connection = ctx.db().get()?;
-            let holders = dsl::file
-                .filter(dsl::cdn_url.eq(cdn_url))
-                .select(dsl::file_id)
-                .load::<Uuid>(&mut connection)
-                .map_err(ThothError::from)?;
-            if holders.iter().any(|file_id| Some(*file_id) != own_file_id) {
-                return Err(ThothError::DatabaseConstraintError(
-                    "A file with this object key already exists.".into(),
-                ));
-            }
         }
         Ok(())
     }

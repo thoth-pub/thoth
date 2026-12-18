@@ -2207,10 +2207,10 @@ mod crud {
     }
 
     // A publication's type can change, so another publication of the work may
-    // still hold the address a new report would get. The pre-check must refuse
-    // BEFORE the S3 copy, which would otherwise overwrite the other report.
+    // still hold the key a new report would get. The check must refuse BEFORE
+    // the S3 copy, which would otherwise overwrite the other report.
     #[test]
-    fn accessibility_report_precheck_refuses_an_address_another_file_holds() {
+    fn accessibility_report_upload_refuses_a_key_another_file_holds() {
         let (_guard, pool) = setup_test_db();
 
         let publisher = create_publisher(pool.as_ref());
@@ -2219,27 +2219,30 @@ mod crud {
         let publication = create_pdf_publication(pool.as_ref(), work.work_id);
         let other_work = create_work(pool.as_ref(), &imprint);
         let other_publication = create_pdf_publication(pool.as_ref(), other_work.work_id);
-        let ctx = report_test_context(&pool, &publisher);
 
         let key = "10.1234/abc/def_pdf_accessibility-report.html";
-        let url = "https://cdn.example.org/10.1234/abc/def_pdf_accessibility-report.html";
+        let mut held = make_new_accessibility_report_file(publication.publication_id, key);
+        // The key decides, not the address: the CDN domain may have changed since.
+        held.cdn_url = format!("https://old-cdn.example.org/{key}");
+        File::create(pool.as_ref(), &held).expect("Failed to create report file");
+        let publication_file_key = "10.1234/abc/def.pdf";
         File::create(
             pool.as_ref(),
-            &make_new_accessibility_report_file(publication.publication_id, key),
+            &make_new_publication_file(publication.publication_id, publication_file_key),
         )
-        .expect("Failed to create report file");
+        .expect("Failed to create publication file");
 
-        // The holder itself may replace its report at the same address.
+        // The holder itself may replace its report under the same key.
         let own_upload = FileUpload::create(
             pool.as_ref(),
             &make_new_accessibility_report_upload(publication.publication_id, "html", "text/html"),
         )
         .expect("Failed to create report upload");
         own_upload
-            .precheck_related_metadata(&ctx, &work, url)
+            .ensure_canonical_key_is_free(pool.as_ref(), key)
             .expect("the holder may replace its own report");
 
-        // Another publication may not take it.
+        // Another publication may not take it, nor a key a file of another type holds.
         let other_upload = FileUpload::create(
             pool.as_ref(),
             &make_new_accessibility_report_upload(
@@ -2249,21 +2252,32 @@ mod crud {
             ),
         )
         .expect("Failed to create report upload");
-        assert_eq!(
-            other_upload
-                .precheck_related_metadata(&ctx, &work, url)
-                .unwrap_err(),
-            ThothError::DatabaseConstraintError(
-                "A file with this object key already exists.".into()
-            )
-        );
+        for held_key in [key, publication_file_key] {
+            assert_eq!(
+                other_upload
+                    .ensure_canonical_key_is_free(pool.as_ref(), held_key)
+                    .unwrap_err(),
+                ThothError::DatabaseConstraintError(
+                    "A file with this object key already exists.".into()
+                )
+            );
+        }
         other_upload
-            .precheck_related_metadata(
-                &ctx,
-                &work,
-                "https://cdn.example.org/10.1234/abc/def_epub_accessibility-report.html",
+            .ensure_canonical_key_is_free(
+                pool.as_ref(),
+                "10.1234/abc/def_epub_accessibility-report.html",
             )
-            .expect("a free address passes");
+            .expect("a free key passes");
+
+        // Other file types keep their behaviour: no check.
+        let publication_upload = FileUpload::create(
+            pool.as_ref(),
+            &make_new_publication_upload(other_publication.publication_id, "pdf"),
+        )
+        .expect("Failed to create publication upload");
+        publication_upload
+            .ensure_canonical_key_is_free(pool.as_ref(), publication_file_key)
+            .expect("publication uploads are not checked");
     }
 
     #[test]
