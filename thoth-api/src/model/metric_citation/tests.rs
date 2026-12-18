@@ -167,12 +167,16 @@ fn work_state_rules() {
     assert_eq!(rows[0].external_work_id.as_deref(), Some("W1"));
     assert_eq!(rows[0].reported_count, Some(7));
     assert!(rows[0].unconfirmed);
-    // Foreign keys do not cascade: the work cannot be deleted.
-    assert!(exec(
+    // Deleting the work deletes its citation state (thoth#1177).
+    exec(
         &pool,
-        &format!("DELETE FROM work WHERE work_id = '{}'", f.work_id)
+        &format!("DELETE FROM work WHERE work_id = '{}'", f.work_id),
     )
-    .is_err());
+    .expect("a work with citation state can be deleted");
+    let remaining: Vec<MetricCitationWorkState> = metric_citation_work_state::table
+        .load(&mut connection)
+        .expect("row model");
+    assert!(remaining.is_empty());
 }
 
 #[test]
@@ -278,13 +282,7 @@ fn link_rules() {
     assert!(rows[1..]
         .iter()
         .all(|r| r.status == MetricCitationLinkStatus::Active));
-    // Foreign keys do not cascade: neither the work nor the source can be
-    // deleted while a link names them.
-    assert!(exec(
-        &pool,
-        &format!("DELETE FROM work WHERE work_id = '{}'", f.work_id)
-    )
-    .is_err());
+    // The source's key does not cascade: it cannot be deleted while a link names it.
     assert!(exec(
         &pool,
         &format!(
@@ -293,6 +291,16 @@ fn link_rules() {
         )
     )
     .is_err());
+    // The work's key cascades (thoth#1177): deleting the work deletes its links.
+    exec(
+        &pool,
+        &format!("DELETE FROM work WHERE work_id = '{}'", f.work_id),
+    )
+    .expect("a work with citation links can be deleted");
+    let remaining: Vec<MetricCitationLink> = metric_citation_link::table
+        .load(&mut connection)
+        .expect("row model");
+    assert!(remaining.is_empty());
 }
 
 #[test]

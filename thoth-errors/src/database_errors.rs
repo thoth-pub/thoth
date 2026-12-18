@@ -276,20 +276,11 @@ impl From<diesel::result::Error> for ThothError {
     fn from(error: diesel::result::Error) -> ThothError {
         use diesel::result::Error;
         match error {
-            Error::DatabaseError(kind, info) => {
+            Error::DatabaseError(_kind, info) => {
                 if let Some(constraint_name) = info.constraint_name() {
                     if let Some(error) = DATABASE_CONSTRAINT_ERRORS.get(constraint_name) {
                         return ThothError::DatabaseConstraintError(Cow::Borrowed(error));
                     }
-                }
-                // A delete (or key update) that other rows still reference: Postgres
-                // words it "update or delete on table ... violates foreign key constraint".
-                if matches!(kind, diesel::result::DatabaseErrorKind::ForeignKeyViolation)
-                    && info.message().starts_with("update or delete on table")
-                {
-                    return ThothError::DatabaseConstraintError(Cow::Borrowed(
-                        "This record cannot be deleted because other records still depend on it.",
-                    ));
                 }
                 ThothError::DatabaseError(info.message().to_string())
             }
@@ -355,22 +346,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn test_foreign_key_delete_error_is_not_a_raw_database_error() {
-        let info = error_information(
-            "update or delete on table \"work\" violates foreign key constraint \"some_fkey\" on table \"other\"",
-            Some("some_fkey"),
-        );
-        assert_eq!(
-            ThothError::from(Error::DatabaseError(
-                DatabaseErrorKind::ForeignKeyViolation,
-                info
-            )),
-            ThothError::DatabaseConstraintError(Cow::Borrowed(
-                "This record cannot be deleted because other records still depend on it."
-            ))
-        )
-    }
     #[test]
     fn test_unique_contribution_error() {
         let error_information = error_information(
