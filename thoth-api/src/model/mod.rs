@@ -885,6 +885,8 @@ mod api_scalars;
 pub mod async_event;
 #[cfg(feature = "backend")]
 pub mod async_job;
+#[cfg(feature = "backend")]
+pub mod async_route;
 pub mod award;
 pub mod biography;
 pub mod book_review;

@@ -1454,6 +1454,10 @@ const RELEASE_R_R1_OBJECTS: &[&str] = &[
     "async_control_timeouts",
     "async_require_",
     "async_open_epoch_consumes",
+    // R2 (routes and detector)
+    "async_route",
+    "async_detector",
+    "async_materializer",
 ];
 
 fn catalog(connection: &mut PgConnection) -> BTreeSet<String> {

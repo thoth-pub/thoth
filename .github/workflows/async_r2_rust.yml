@@ -1,0 +1,58 @@
+name: async-r2-rust
+
+# THOTH-ASYNC-01 Release R, slice R1: the Rust rows of the Part 2 matrix that need PostgreSQL 17
+# (the emission functions set transaction_timeout), run on their own so a failure shows in minutes.
+on:
+  push:
+    branches:
+      - 'feature/worker--r2-*'
+  pull_request:
+    branches:
+      - feature/worker
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  THOTH_EXPORT_API: https://export.thoth.pub
+  TEST_DATABASE_URL: postgres://thoth:thoth@localhost:5432/thoth_test
+  TEST_REDIS_URL: redis://localhost:6379
+
+jobs:
+  rust-rows:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: thoth_test
+          POSTGRES_USER: thoth
+          POSTGRES_PASSWORD: thoth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:alpine
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-r2-rust-cargo-${{ hashFiles('Cargo.lock') }}
+      - name: R2 rows, the R1 rows and the async guard tests
+        run: >-
+          cargo test --workspace --lib --
+          --test-threads=1
+          model::async_event model::async_route graphql::async_job_tests graphql::metric_registry_tests

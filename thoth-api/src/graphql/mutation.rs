@@ -13,6 +13,10 @@ use crate::graphql::types::async_job::{
     ResolveAsyncJobReconciliationAsStaffInput, ResolveAsyncJobReconciliationInput,
     WaitAsyncJobInput,
 };
+use crate::graphql::types::async_route::{
+    AsyncRouteBoundaryInput, AsyncRouteEpochInput, CreateAsyncRouteRevisionInput,
+    RegisterAsyncRouteInput, WithdrawAsyncRouteRevisionInput,
+};
 use crate::graphql::Context;
 use crate::markup::{convert_to_jats, ConversionLimit, MarkupFormat};
 use crate::model::{
@@ -2435,6 +2439,212 @@ impl MutationRoot {
         )
         .map(AsyncEmissionCommandResult::from)
         .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Register a route (Release R). Superuser only")]
+    fn async_register_route(
+        context: &Context,
+        #[graphql(description = "The command input")] input: RegisterAsyncRouteInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        crate::model::async_route::commands::register_route(
+            &context.db,
+            &audit,
+            &input.route_key,
+            &input.owning_domain,
+            &input.consumer_identity,
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Create a route revision (Release R). Superuser only")]
+    fn async_create_route_revision(
+        context: &Context,
+        #[graphql(description = "The command input")] input: CreateAsyncRouteRevisionInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        {
+            let versions: Vec<i16> = input
+                .accepted_versions
+                .iter()
+                .map(|v| i16::try_from(*v))
+                .collect::<Result<_, _>>()
+                .map_err(|_| FieldError::from("accepted_versions out of range"))?;
+            let compat = match (&input.compat_policy_id, input.compat_policy_version) {
+                (Some(id), Some(version)) => Some((id.as_str(), version)),
+                (None, None) => None,
+                _ => return Err(FieldError::from("compat policy needs both id and version")),
+            };
+            crate::model::async_route::commands::create_revision(
+                &context.db,
+                &audit,
+                &input.route_key,
+                &crate::model::async_route::commands::RevisionSpec {
+                    consumed_event_kind: &input.consumed_event_kind,
+                    accepted_versions: &versions,
+                    job_kind: &input.job_kind,
+                    materializer_contract_version: input.materializer_contract_version,
+                    compat_policy: compat,
+                },
+            )
+        }
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Open the first epoch of a route (Release R). Superuser only")]
+    fn async_open_route_epoch(
+        context: &Context,
+        #[graphql(description = "The command input")] input: AsyncRouteEpochInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        crate::model::async_route::commands::open_epoch(
+            &context.db,
+            &audit,
+            &input.route_key,
+            input.revision_id,
+            &input.deployment_ref,
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Close the open epoch of a route (Release R). Superuser only")]
+    fn async_close_route_epoch(
+        context: &Context,
+        #[graphql(description = "The command input")] input: AsyncRouteBoundaryInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        crate::model::async_route::commands::close_epoch(&context.db, &audit, &input.route_key)
+            .map(AsyncEmissionCommandResult::from)
+            .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Transition a route to another revision (Release R). Superuser only")]
+    fn async_transition_route_epoch(
+        context: &Context,
+        #[graphql(description = "The command input")] input: AsyncRouteEpochInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        crate::model::async_route::commands::transition_epoch(
+            &context.db,
+            &audit,
+            &input.route_key,
+            input.revision_id,
+            &input.deployment_ref,
+        )
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Withdraw a route revision (Release R). Superuser only")]
+    fn async_withdraw_route_revision(
+        context: &Context,
+        #[graphql(description = "The command input")] input: WithdrawAsyncRouteRevisionInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        {
+            let plan: serde_json::Value = serde_json::from_str(&input.plan)
+                .map_err(|_| FieldError::from("plan is not valid JSON"))?;
+            crate::model::async_route::commands::withdraw_revision(
+                &context.db,
+                &audit,
+                &input.route_key,
+                input.revision_id,
+                &plan,
+            )
+        }
+        .map(AsyncEmissionCommandResult::from)
+        .map_err(IntoFieldError::into_field_error)
+    }
+
+    #[graphql(description = "Retire a route (Release R). Superuser only")]
+    fn async_retire_route(
+        context: &Context,
+        #[graphql(description = "The command input")] input: AsyncRouteBoundaryInput,
+    ) -> FieldResult<AsyncEmissionCommandResult> {
+        context
+            .require_superuser()
+            .map_err(IntoFieldError::into_field_error)?;
+        let actor = context
+            .user_id()
+            .map_err(IntoFieldError::into_field_error)?;
+        let audit = crate::model::async_event::commands::Audit {
+            request_id: input.request_id,
+            actor,
+            authority: &input.authority,
+            reason: &input.reason,
+        };
+        crate::model::async_route::commands::retire_route(&context.db, &audit, &input.route_key)
+            .map(AsyncEmissionCommandResult::from)
+            .map_err(IntoFieldError::into_field_error)
     }
 
     #[graphql(

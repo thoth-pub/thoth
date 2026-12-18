@@ -3,10 +3,46 @@ DROP TRIGGER IF EXISTS async_work_emit ON work;
 DROP TRIGGER IF EXISTS async_work_truncate_guard ON work;
 /* The emitters are gone and the table lock is held until commit, so no emitter can add an event between this check and the drop. */
 DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM async_event) THEN
-        RAISE EXCEPTION 'ASYNC_DOWN_REFUSED: async_event has rows';
+    IF EXISTS (SELECT 1 FROM async_event) OR EXISTS (SELECT 1 FROM async_route) THEN
+        RAISE EXCEPTION 'ASYNC_DOWN_REFUSED: async_event or async_route has rows';
     END IF;
 END $$;
+DROP TABLE IF EXISTS async_route_anomaly CASCADE;
+DROP TABLE IF EXISTS async_route_pair CASCADE;
+DROP TABLE IF EXISTS async_materializer_poll CASCADE;
+DROP TABLE IF EXISTS async_detector_run CASCADE;
+DROP TABLE IF EXISTS async_route_control_intent CASCADE;
+DROP TABLE IF EXISTS async_route_epoch CASCADE;
+DROP TABLE IF EXISTS async_route_revision CASCADE;
+DROP TABLE IF EXISTS async_route CASCADE;
+DROP FUNCTION IF EXISTS async_route_retire(text, text[], uuid);
+DROP FUNCTION IF EXISTS async_route_withdraw_revision(text, uuid, text[], jsonb, uuid);
+DROP FUNCTION IF EXISTS async_route_classify_backlog(text, uuid, timestamptz);
+DROP FUNCTION IF EXISTS async_route_backlog(text, integer);
+DROP FUNCTION IF EXISTS async_detector_delete_inbox(uuid);
+DROP FUNCTION IF EXISTS async_detector_pair(uuid, text, uuid);
+DROP FUNCTION IF EXISTS async_route_detect_pair(uuid, text, uuid);
+DROP FUNCTION IF EXISTS async_route_move_boundary(text, text, uuid, text[], text, uuid);
+DROP FUNCTION IF EXISTS async_route_opening_gate(uuid);
+DROP FUNCTION IF EXISTS async_route_create_revision(text, text, smallint[], text, integer, text, integer, text, uuid);
+DROP FUNCTION IF EXISTS async_route_register(text, text, text, text, uuid);
+DROP FUNCTION IF EXISTS async_route_busy_answer();
+DROP FUNCTION IF EXISTS async_route_next_generation();
+DROP FUNCTION IF EXISTS async_route_control_prepare(async_route_command_kind, text, text[], uuid, uuid);
+DROP FUNCTION IF EXISTS async_route_member_timeouts(text);
+DROP FUNCTION IF EXISTS async_route_kinds(text, uuid);
+DROP FUNCTION IF EXISTS async_route_revision_can_resolve(uuid, text, smallint);
+DROP FUNCTION IF EXISTS async_materializer_available(uuid, smallint);
+DROP FUNCTION IF EXISTS async_route_event_tables_installed();
+DROP FUNCTION IF EXISTS async_route_event_unmarked(uuid);
+DROP FUNCTION IF EXISTS async_route_anomaly_enrolled_check();
+DROP FUNCTION IF EXISTS async_route_anomaly_row_guard();
+DROP FUNCTION IF EXISTS async_route_pair_row_guard();
+DROP FUNCTION IF EXISTS async_route_classify(uuid, text);
+DROP FUNCTION IF EXISTS async_detector_run_guard();
+DROP FUNCTION IF EXISTS async_route_epoch_row_guard();
+DROP FUNCTION IF EXISTS async_route_revision_row_guard();
+DROP FUNCTION IF EXISTS async_route_row_guard();
 DROP FUNCTION IF EXISTS async_work_emit();
 DROP FUNCTION IF EXISTS async_work_truncate_guard();
 DROP FUNCTION IF EXISTS async_event_close_emission_gap(uuid, text, text, text, boolean, uuid);

@@ -220,6 +220,9 @@ pub fn access_log_omits_body(body: &[u8]) -> bool {
             || ASYNC_EMISSION_FIELD_MARKERS
                 .iter()
                 .any(|marker| text.contains(marker))
+            || ASYNC_ROUTE_FIELD_MARKERS
+                .iter()
+                .any(|marker| text.contains(marker))
     };
     match serde_json::from_slice::<GraphQLRequest>(body) {
         Ok(request) => named(&request.query),
@@ -236,4 +239,16 @@ pub const ASYNC_EMISSION_FIELD_MARKERS: [&str; 5] = [
     "syncCloseEmissionGap",
     "syncReemitWorkEvents",
     "syncEmissionState",
+];
+
+/// Substrings of the Release R route fields (R2), whose requests carry audit reasons and
+/// authorities that the access log must not hold.
+pub const ASYNC_ROUTE_FIELD_MARKERS: [&str; 7] = [
+    "syncRegisterRoute",
+    "syncCreateRouteRevision",
+    "syncOpenRouteEpoch",
+    "syncCloseRouteEpoch",
+    "syncTransitionRouteEpoch",
+    "syncWithdrawRouteRevision",
+    "syncRetireRoute",
 ];

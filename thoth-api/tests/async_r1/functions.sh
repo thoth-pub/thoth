@@ -16,7 +16,8 @@ Q -c "drop schema public cascade; create schema public; create extension if not 
 Q -c "create type work_type as enum ('monograph','textbook');
 create table work(work_id uuid primary key default public.uuid_generate_v4(), work_type work_type not null default 'monograph',
   imprint_id uuid not null default public.uuid_generate_v4(), doi text, updated_at_with_relations timestamptz);
-create table title(title_id serial primary key, work_id uuid references work on delete cascade);"
+create table title(title_id serial primary key, work_id uuid references work on delete cascade);
+create table async_job(async_job_id uuid primary key default public.uuid_generate_v4());"
 Q -1 -f "$MIG/up.sql" >/dev/null
 
 # emission off: inert
@@ -51,7 +52,7 @@ err m_work_writer_serializable_fails_on "ASYNC_ROUTE_ISOLATION" "begin isolation
 # truncate guards
 err m_truncate_work_refused_while_enabled "ASYNC_TRUNCATE_WORK_REFUSED" "truncate work cascade"
 err m_truncate_event_refused_with_events "ASYNC_TRUNCATE_REFUSED" "truncate async_event cascade"
-err m_truncate_raises_outside_read_committed "ASYNC_ROUTE_ISOLATION" "begin isolation level repeatable read; truncate async_route_command, async_emission_gap; rollback" 
+err m_truncate_raises_outside_read_committed "ASYNC_ROUTE_ISOLATION" "begin isolation level repeatable read; truncate async_route_command, async_emission_gap cascade; rollback" 
 err m_event_immutable "ASYNC_EVENT_IMMUTABLE" "update async_event set payload_version=2"
 err m_inbox_delete_refused "ASYNC_INBOX_DELETE_REFUSED" "delete from async_event_inbox"
 err m_kind_delete_refused "ASYNC_EVENT_KIND_DELETE_REFUSED" "delete from async_event_kind"
@@ -121,7 +122,7 @@ eq m_previous_release_reset_passes_and_leaves_seeds "$(psql "$PGURL" -X -q -At -
 Q -c "update async_event_kind set emission_enabled=true; insert into work(doi) values ('z')"
 err m_down_refused_with_events "ASYNC_DOWN_REFUSED" "$(cat "$MIG/down.sql" | tr '\n' ' ')"
 Q -c "update async_event_kind set emission_enabled=false"
-psql "$PGURL" -X -q -At -c "set session_replication_role=replica; truncate async_event_inbox, async_event" >/dev/null 2>&1
+psql "$PGURL" -X -q -At -c "set session_replication_role=replica; truncate async_event_inbox, async_event cascade" >/dev/null 2>&1
 psql "$PGURL" -X -q -v ON_ERROR_STOP=1 -1 -f "$MIG/down.sql" >/dev/null 2>&1 && ok m_down_passes_without_events || bad m_down_passes_without_events "down failed"
 Q -1 -f "$MIG/up.sql" >/dev/null && ok m_roundtrip_up_down_up || bad m_roundtrip "up failed"
 

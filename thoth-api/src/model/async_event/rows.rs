@@ -661,7 +661,7 @@ fn m_truncate_of_routing_tables_refused_when_an_event_commits_while_it_waits() {
     let truncating = thread::spawn(move || {
         let mut session = connect();
         session
-            .batch_execute("TRUNCATE async_route_command, async_emission_gap")
+            .batch_execute("TRUNCATE async_route_command, async_emission_gap CASCADE")
             .map_err(|error| error.to_string())
     });
     // barrier: the TRUNCATE is waiting for its table lock
