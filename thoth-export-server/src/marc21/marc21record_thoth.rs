@@ -358,7 +358,7 @@ impl Marc21Entry<Marc21RecordThoth> for Work {
         // 540 - license
         if let Some(license_url) = self.license.clone() {
             let license_text = match License::from_url(&license_url) {
-                Ok(license) => format!("The text of this book is licensed under a {} For more detailed information consult the publisher's website.", license.to_string()),
+                Ok(license) => format!("The text of this book is licensed under a {} For more detailed information consult the publisher's website.", license),
                 Err(_) => "The text of this book is licensed under a custom license. For more detailed information consult the publisher's website.".to_string(),
             };
             FieldRepr::from((b"540", "\\\\"))
@@ -807,6 +807,10 @@ pub(crate) mod tests {
     pub(crate) fn test_work() -> Work {
         Work {
             work_id: Uuid::from_str("00000000-0000-0000-AAAA-000000000001").unwrap(),
+            updated_at_with_relations: thoth_api::model::Timestamp::parse_from_rfc3339(
+                "2024-01-01T00:00:00Z",
+            )
+            .unwrap(),
             work_status: WorkStatus::ACTIVE,
             titles: vec![thoth_client::WorkTitles {
                 title_id: Uuid::from_str("00000000-0000-0000-CCCC-000000000001").unwrap(),

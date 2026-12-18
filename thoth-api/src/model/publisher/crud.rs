@@ -1,6 +1,6 @@
 use super::{
-    NewPublisher, NewPublisherHistory, PatchPublisher, Publisher, PublisherField, PublisherHistory,
-    PublisherOrderBy,
+    NewPublisher, NewPublisherHistory, PatchPublisher, Publisher, PublisherCapability,
+    PublisherField, PublisherHistory, PublisherOrderBy, ThothPackage,
 };
 use crate::db::PgPool;
 use crate::model::publisher_distribution_platform::DistributionPlatform;
@@ -212,6 +212,15 @@ impl Publisher {
             .select(crate::schema::publisher::all_columns)
             .into_boxed();
 
+        // An OAI_PMH assignment counts only with a package that grants it:
+        // otherwise this public listing, read beside `oaiPmhPublishers`,
+        // would show which publishers hold a package without the capability.
+        if platform == DistributionPlatform::OaiPmh {
+            query = query.filter(
+                subscription_package.eq_any(ThothPackage::granting(PublisherCapability::OaiPmh)),
+            );
+        }
+
         query = match order.field {
             PublisherField::PublisherId => {
                 apply_directional_order!(query, order.direction, order, publisher_id, publisher_id)
@@ -286,13 +295,46 @@ impl Publisher {
         let mut connection = db.get()?;
 
         // See the `Crud::count` note on the i64 -> i32 conversion.
-        publisher
+        let mut query = publisher
             .inner_join(crate::schema::publisher_distribution_platform::table)
             .filter(assignment::platform.eq(platform))
             .filter(assignment::enabled.eq(true))
+            .into_boxed();
+        if platform == DistributionPlatform::OaiPmh {
+            query = query.filter(
+                subscription_package.eq_any(ThothPackage::granting(PublisherCapability::OaiPmh)),
+            );
+        }
+        query
             .count()
             .get_result::<i64>(&mut connection)
             .map(|t| t.to_string().parse::<i32>().unwrap())
+            .map_err(Into::into)
+    }
+
+    /// The publishers whose works the OAI-PMH repository may expose, ordered
+    /// by publisher ID.
+    ///
+    /// A publisher is exposed only while both hold (the effective-entitlement
+    /// rule of `package-capability-matrix.md`): its package grants
+    /// [`PublisherCapability::OaiPmh`], and its service configuration has an
+    /// **enabled** [`DistributionPlatform::OaiPmh`] assignment. Either alone
+    /// exposes nothing. The answer is not paginated: every caller needs the
+    /// whole set, and an incomplete one would silently hide publishers.
+    pub fn all_oai_pmh_exposed(db: &crate::db::PgPool) -> ThothResult<Vec<Publisher>> {
+        use crate::schema::publisher::dsl::*;
+        use crate::schema::publisher_distribution_platform::dsl as assignment;
+        let mut connection = db.get()?;
+        publisher
+            .inner_join(crate::schema::publisher_distribution_platform::table)
+            .filter(assignment::platform.eq(DistributionPlatform::OaiPmh))
+            .filter(assignment::enabled.eq(true))
+            .filter(
+                subscription_package.eq_any(ThothPackage::granting(PublisherCapability::OaiPmh)),
+            )
+            .select(crate::schema::publisher::all_columns)
+            .order(publisher_id.asc())
+            .load::<Publisher>(&mut connection)
             .map_err(Into::into)
     }
 

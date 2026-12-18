@@ -85,6 +85,11 @@ pair from its own start. In detail:
   source does not know has nothing to be fresh, and `notYetRefreshedWorkCount`
   and `notFoundWorkCount` report the others. `notYetRefreshedWorkCount` leaves
   out withdrawn and cancelled works, which are never looked up.
+- **Public widget citations switch (WIDGET-CITATIONS-01, proposed).**
+  `THOTH_METRIC_WIDGET_CITATIONS` (`OFF` | `ON`, default `OFF`), read at process
+  start, proposed by `ADR-0021` (not yet approved). `metricWidgetCitations` is
+  served only when `THOTH_METRIC_WIDGET` and this switch are both `ON`;
+  `THOTH_METRIC_CITATIONS_SERVING` does not apply to it. Nothing is implemented.
 - **Windows and successions (3.6, 3.7).** A window `[window_start,
   window_end)` limits where an account's coverage counts and never lowers what
   a day requires, except that a slot none of whose accounts has started is not

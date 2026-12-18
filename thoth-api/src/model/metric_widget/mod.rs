@@ -461,7 +461,8 @@ pub struct MetricWidgetMeasure {
 
 const UNAVAILABLE_MESSAGE: &str = "Metrics are not available for this work.";
 const BUSY_MESSAGE: &str = "Metrics are busy. Try again shortly.";
-const ONE_SELECTION_MESSAGE: &str = "Only one metricWidget field may be requested at a time.";
+pub(crate) const ONE_SELECTION_MESSAGE: &str =
+    "Only one metric widget field may be requested at a time.";
 const INVALID_DOI_MESSAGE: &str = "doi and chapterDois must be valid DOIs.";
 const DATES_MESSAGE: &str =
     "startDate and endDate must be first days of months, with startDate before endDate.";
@@ -923,7 +924,7 @@ static SLOTS_IN_USE: AtomicUsize = AtomicUsize::new(0);
 
 /// One taken slot, released when dropped, panic unwinding included.
 #[derive(Debug)]
-struct SlotGuard;
+pub(crate) struct SlotGuard;
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
@@ -932,7 +933,7 @@ impl Drop for SlotGuard {
 }
 
 /// Take a slot without waiting, or `None` when every slot is taken.
-fn try_take_slot() -> Option<SlotGuard> {
+pub(crate) fn try_take_slot() -> Option<SlotGuard> {
     let mut taken = SLOTS_IN_USE.load(Ordering::SeqCst);
     while taken < METRIC_WIDGET_SLOTS {
         match SLOTS_IN_USE.compare_exchange_weak(

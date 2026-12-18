@@ -1311,6 +1311,13 @@ fn assert_work_resolvers(
     assert_eq!(work.audio_count(), work.audio_count.as_ref());
     assert_eq!(work.video_count(), work.video_count.as_ref());
     assert_eq!(work.license(), work.license.as_ref());
+    assert_eq!(
+        work.license_is_open(),
+        crate::model::work::license_is_open(work.license.as_deref())
+    );
+    let mut open_work = work.clone();
+    open_work.license = Some("https://creativecommons.org/licenses/by-nc-nd/4.0/".to_string());
+    assert!(open_work.license_is_open());
     assert_eq!(work.copyright_holder(), work.copyright_holder.as_ref());
     assert_eq!(work.landing_page(), work.landing_page.as_ref());
     assert_eq!(work.lccn(), work.lccn.as_ref());
@@ -3047,6 +3054,409 @@ fn graphql_create_abstract_allows_canonical_short_and_long_for_same_work() {
 }
 
 #[test]
+fn graphql_works_and_books_filter_by_licence_openness() {
+    use crate::schema::work::dsl as work_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-works-licence-filter");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+
+    // A publisher of its own, so the lists below hold only these works.
+    let publisher = create_with_data(
+        &schema,
+        &context,
+        "createPublisher",
+        "NewPublisher",
+        "publisherId",
+        make_new_publisher(&unique("licence-filter-org")),
+    );
+    let publisher_id = json_uuid(&publisher["publisherId"]);
+    let imprint = create_with_data(
+        &schema,
+        &context,
+        "createImprint",
+        "NewImprint",
+        "imprintId",
+        make_new_imprint(publisher_id),
+    );
+    let imprint_id = json_uuid(&imprint["imprintId"]);
+
+    // Stored values as they exist in a database: canonical URLs, spellings
+    // from before licences were canonicalised, no licence, and values the
+    // write check now refuses. Each is written to the row directly.
+    let licences: [(Option<&str>, WorkType); 9] = [
+        (
+            Some("https://creativecommons.org/licenses/by/4.0/"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("https://creativecommons.org/licenses/by-nc-nd/4.0/"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("https://creativecommons.org/publicdomain/zero/1.0/"),
+            WorkType::BookChapter,
+        ),
+        (
+            Some("http://creativecommons.org/licenses/by/4.0"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("HTTP://www.CreativeCommons.org/licenses/BY-SA/4.0/?x=1#y"),
+            WorkType::Monograph,
+        ),
+        (None, WorkType::Monograph),
+        (None, WorkType::BookChapter),
+        (
+            Some("https://example.org/all-rights-reserved"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("https://creativecommons.org/licenses/by/9.9/"),
+            WorkType::Monograph,
+        ),
+    ];
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    let works: Vec<(Uuid, bool, bool)> = licences
+        .iter()
+        .map(|(licence, work_type)| {
+            let doi = Doi::from_str(&format!(
+                "https://doi.org/10.1234/{}",
+                unique("licence-filter")
+            ))
+            .expect("Failed to build DOI");
+            let created = create_with_data(
+                &schema,
+                &context,
+                "createWork",
+                "NewWork",
+                "workId",
+                make_new_work(imprint_id, *work_type, doi),
+            );
+            let work_id = json_uuid(&created["workId"]);
+            diesel::update(work_dsl::work.filter(work_dsl::work_id.eq(work_id)))
+                .set(work_dsl::license.eq(*licence))
+                .execute(&mut connection)
+                .expect("Failed to store licence");
+            (
+                work_id,
+                crate::model::work::license_is_open(*licence),
+                *work_type != WorkType::BookChapter,
+            )
+        })
+        .collect();
+    drop(connection);
+    // The fixture holds open and closed works of both kinds.
+    assert_eq!(works.iter().filter(|(_, open, _)| *open).count(), 5);
+    assert_eq!(
+        works
+            .iter()
+            .filter(|(_, open, book)| !*open && *book)
+            .count(),
+        3
+    );
+
+    let query = r#"
+query($publishers: [Uuid!], $open: Boolean) {
+  works(publishers: $publishers, licenseIsOpen: $open, limit: 100) { workId licenseIsOpen }
+  books(publishers: $publishers, licenseIsOpen: $open, limit: 100) { workId licenseIsOpen }
+  workCount(publishers: $publishers, licenseIsOpen: $open)
+  bookCount(publishers: $publishers, licenseIsOpen: $open)
+}
+"#;
+    let ids = |value: &JsonValue| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = value
+            .as_array()
+            .expect("a list of works")
+            .iter()
+            .map(|work| json_uuid(&work["workId"]))
+            .collect();
+        ids.sort();
+        ids
+    };
+    let expected = |open: Option<bool>, books_only: bool| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = works
+            .iter()
+            .filter(|(_, is_open, is_book)| {
+                open.is_none_or(|open| open == *is_open) && (!books_only || *is_book)
+            })
+            .map(|(work_id, _, _)| *work_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    for open in [Some(true), Some(false), None] {
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "publishers", vec![publisher_id]);
+        if let Some(open) = open {
+            insert_var(&mut vars, "open", open);
+        }
+        let data = execute_graphql(&schema, &context, query, Some(vars));
+        assert_eq!(ids(&data["works"]), expected(open, false), "works {open:?}");
+        assert_eq!(ids(&data["books"]), expected(open, true), "books {open:?}");
+        assert_eq!(
+            data["workCount"].as_i64(),
+            Some(expected(open, false).len() as i64),
+            "workCount {open:?}"
+        );
+        assert_eq!(
+            data["bookCount"].as_i64(),
+            Some(expected(open, true).len() as i64),
+            "bookCount {open:?}"
+        );
+        // The filter and the field agree on every work returned.
+        if let Some(open) = open {
+            for list in [&data["works"], &data["books"]] {
+                for work in list.as_array().expect("a list of works") {
+                    assert_eq!(work["licenseIsOpen"], JsonValue::Bool(open), "{work}");
+                }
+            }
+        }
+    }
+
+    // Paging by position applies the same filter: two works a page from
+    // the first position, every open work once, no closed one.
+    let mut after = format!(
+        ", after: {{updatedAtWithRelations: \"1970-01-01T00:00:00Z\", workId: \"{}\"}}",
+        Uuid::nil()
+    );
+    let mut paged: Vec<Uuid> = Vec::new();
+    for _ in 0..works.len() {
+        let page_query = format!(
+            "query {{ works(publishers: [\"{publisher_id}\"], licenseIsOpen: true, limit: 2{after}) \
+             {{ workId updatedAtWithRelations }} }}"
+        );
+        let data = execute_graphql(&schema, &context, &page_query, None);
+        let page = data["works"].as_array().expect("a list of works").clone();
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = format!(
+            ", after: {{updatedAtWithRelations: {}, workId: {}}}",
+            last["updatedAtWithRelations"], last["workId"]
+        );
+        paged.extend(page.iter().map(|work| json_uuid(&work["workId"])));
+    }
+    paged.sort();
+    assert_eq!(paged, expected(Some(true), false));
+}
+
+#[test]
+fn graphql_work_writes_store_the_canonical_licence_and_refuse_unsupported_ones() {
+    use crate::schema::work::dsl as work_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-work-licence-validation");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+    let canonical = "https://creativecommons.org/licenses/by-nc-nd/3.0/de/";
+    let new_doi = |label: &str| {
+        Doi::from_str(&format!("https://doi.org/10.1234/{}", unique(label)))
+            .expect("Failed to build DOI")
+    };
+
+    // Create: another spelling of a supported licence is stored canonically.
+    let mut new_work = make_new_work(
+        seed.imprint_id,
+        WorkType::Monograph,
+        new_doi("work-licence-create"),
+    );
+    new_work.license = Some("HTTP://www.creativecommons.org/licenses/BY-NC-ND/3.0/de".to_string());
+    let created = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId license licenseIsOpen",
+        new_work,
+    );
+    let work_id = json_uuid(&created["workId"]);
+    assert_eq!(created["license"], JsonValue::String(canonical.to_string()));
+    assert_eq!(created["licenseIsOpen"], JsonValue::Bool(true));
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    assert_eq!(stored.license.as_deref(), Some(canonical));
+
+    // Create: an unsupported licence is refused and no work is stored.
+    let refused_doi = new_doi("work-licence-refused");
+    let mut refused = make_new_work(seed.imprint_id, WorkType::Monograph, refused_doi.clone());
+    refused.license = Some("https://example.org/terms".to_string());
+    let mut vars = Variables::new();
+    insert_var(&mut vars, "data", refused);
+    let (_, errors) = block_on_graphql(juniper::execute(
+        "mutation($data: NewWork!) { createWork(data: $data) { workId } }",
+        None,
+        &schema,
+        &vars,
+        &context,
+    ))
+    .expect("GraphQL execution should succeed with a validation error");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].error().message(),
+        "https://example.org/terms is not a supported license. License must be empty or the URL of a Creative Commons license or public domain tool."
+    );
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    let refused_rows: i64 = work_dsl::work
+        .filter(work_dsl::doi.eq(refused_doi))
+        .count()
+        .get_result(&mut connection)
+        .expect("Failed to count works");
+    assert_eq!(refused_rows, 0);
+
+    // A value stored before the check existed survives an unrelated edit.
+    let legacy = "https://example.org/legacy-terms";
+    diesel::update(work_dsl::work.filter(work_dsl::work_id.eq(work_id)))
+        .set(work_dsl::license.eq(legacy))
+        .execute(&mut connection)
+        .expect("Failed to store legacy licence");
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    let mut patch: PatchWork = stored.clone().into();
+    patch.place = Some("Somewhere Else".to_string());
+    let updated = update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "place license licenseIsOpen",
+        patch,
+    );
+    assert_eq!(
+        updated["place"],
+        JsonValue::String("Somewhere Else".to_string())
+    );
+    assert_eq!(updated["license"], JsonValue::String(legacy.to_string()));
+    assert_eq!(updated["licenseIsOpen"], JsonValue::Bool(false));
+
+    // Changing it to another unsupported value is refused and nothing is written.
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    let mut patch: PatchWork = stored.clone().into();
+    patch.license = Some("https://example.org/other-terms".to_string());
+    patch.place = Some("Not Stored".to_string());
+    let mut vars = Variables::new();
+    insert_var(&mut vars, "data", patch);
+    let (_, errors) = block_on_graphql(juniper::execute(
+        "mutation($data: PatchWork!) { updateWork(data: $data) { workId } }",
+        None,
+        &schema,
+        &vars,
+        &context,
+    ))
+    .expect("GraphQL execution should succeed with a validation error");
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0]
+            .error()
+            .message()
+            .starts_with("https://example.org/other-terms is not a supported license."),
+        "{:?}",
+        errors[0]
+    );
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    assert_eq!(stored.license.as_deref(), Some(legacy));
+    assert_eq!(stored.place.as_deref(), Some("Somewhere Else"));
+
+    // Changing it to a supported licence stores the canonical URL.
+    let mut patch: PatchWork = stored.clone().into();
+    patch.license = Some("http://creativecommons.org/publicdomain/mark/1.0".to_string());
+    let updated = update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "license licenseIsOpen",
+        patch,
+    );
+    assert_eq!(
+        updated["license"],
+        JsonValue::String("https://creativecommons.org/publicdomain/mark/1.0/".to_string())
+    );
+    assert_eq!(updated["licenseIsOpen"], JsonValue::Bool(true));
+
+    // Removing the licence is always allowed.
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    let mut patch: PatchWork = stored.into();
+    patch.license = None;
+    let updated = update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "license",
+        patch,
+    );
+    assert!(updated["license"].is_null());
+}
+
+#[test]
+fn graphql_update_work_child_sync_keeps_a_chapter_legacy_licence() {
+    use crate::schema::work::dsl as work_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-work-licence-child-sync");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+
+    let chapter = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_work(
+            seed.imprint_id,
+            WorkType::BookChapter,
+            Doi::from_str(&format!(
+                "https://doi.org/10.1234/{}",
+                unique("work-licence-child-sync")
+            ))
+            .expect("Failed to build DOI"),
+        ),
+    );
+    let chapter_id = json_uuid(&chapter["workId"]);
+    let mut relation = make_new_work_relation(seed.book_work_id, chapter_id, 9);
+    relation.relation_type = RelationType::HasChild;
+    create_with_data(
+        &schema,
+        &context,
+        "createWorkRelation",
+        "NewWorkRelation",
+        "workRelationId",
+        relation,
+    );
+
+    let legacy = "https://example.org/legacy-terms";
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    diesel::update(work_dsl::work.filter(work_dsl::work_id.eq(chapter_id)))
+        .set(work_dsl::license.eq(legacy))
+        .execute(&mut connection)
+        .expect("Failed to store legacy licence");
+
+    let book = Work::from_id(pool.as_ref(), &seed.book_work_id).expect("Failed to fetch book");
+    let new_date = NaiveDate::from_ymd_opt(2021, 2, 3).unwrap();
+    let mut patch: PatchWork = book.into();
+    patch.publication_date = Some(new_date.into());
+    update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "workId",
+        patch,
+    );
+
+    let chapter = Work::from_id(pool.as_ref(), &chapter_id).expect("Failed to fetch chapter");
+    assert_eq!(chapter.publication_date, Some(new_date));
+    assert_eq!(chapter.license.as_deref(), Some(legacy));
+}
+
+#[test]
 fn graphql_create_publication_normalises_hyphenless_isbn() {
     let (_guard, pool) = test_db::setup_test_db();
     let schema = create_schema();
@@ -3130,6 +3540,91 @@ fn graphql_update_publication_normalises_hyphenless_isbn() {
 
     assert_eq!(stored_publication.isbn, Some(expected.clone()));
     assert_eq!(updated["isbn"], JsonValue::String(expected.to_string()));
+}
+
+#[test]
+fn graphql_works_and_books_page_after_a_cursor() {
+    use diesel::RunQueryDsl;
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-works-after-cursor");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+
+    // The works and books this test adds, and the instant it gives each.
+    let mut added = Vec::new();
+    for (index, work_type) in [
+        WorkType::Monograph,
+        WorkType::BookChapter,
+        WorkType::EditedBook,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let doi = Doi::from_str(&format!(
+            "https://doi.org/10.1234/{}",
+            unique("works-after-cursor")
+        ))
+        .expect("Failed to build DOI");
+        let work = create_with_data(
+            &schema,
+            &context,
+            "createWork",
+            "NewWork",
+            "workId",
+            make_new_work(seed.imprint_id, work_type, doi),
+        );
+        let work_id = json_uuid(&work["workId"]);
+        // Far in the future, so every seeded work sorts before these.
+        let updated = format!("2999-01-01T00:00:0{index}.654321Z");
+        diesel::sql_query(format!(
+            "UPDATE work SET updated_at_with_relations = '{updated}' WHERE work_id = '{work_id}'"
+        ))
+        .execute(&mut pool.get().expect("connection"))
+        .expect("Failed to set updated_at_with_relations");
+        added.push((work_id, updated, work_type));
+    }
+
+    let page = |field: &str, after: &str| -> Vec<(Uuid, String)> {
+        let query = format!(
+            "query {{ {field}(limit: 1, after: {after}, order: {{field: FULL_TITLE, direction: DESC}})              {{ workId updatedAtWithRelations }} }}"
+        );
+        execute_graphql(&schema, &context, &query, None)[field]
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|work| {
+                (
+                    json_uuid(&work["workId"]),
+                    work["updatedAtWithRelations"]
+                        .as_str()
+                        .expect("timestamp")
+                        .to_string(),
+                )
+            })
+            .collect()
+    };
+    // Each page's cursor is built from the values the API returned, so this
+    // also proves a timestamp survives the round trip to the microsecond.
+    let walk = |field: &str| {
+        let mut after = format!(
+            "{{updatedAtWithRelations: \"2998-12-31T23:59:59Z\", workId: \"{}\"}}",
+            Uuid::nil()
+        );
+        let mut seen = Vec::new();
+        while let Some((work_id, updated)) = page(field, &after).pop() {
+            after = format!("{{updatedAtWithRelations: \"{updated}\", workId: \"{work_id}\"}}");
+            seen.push(work_id);
+            assert!(seen.len() <= added.len(), "{field} does not advance");
+        }
+        seen
+    };
+
+    let all: Vec<Uuid> = added.iter().map(|(work_id, _, _)| *work_id).collect();
+    assert_eq!(walk("works"), all);
+    // `books` keeps its own work types: the chapter is left out.
+    assert_eq!(walk("books"), vec![all[0], all[2]]);
 }
 
 #[test]

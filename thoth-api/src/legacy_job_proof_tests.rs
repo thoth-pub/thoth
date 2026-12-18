@@ -167,7 +167,7 @@ async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_dropped() {
         &replace(
             publisher_id,
             "OBELISK",
-            &["ZENODO", "OCLC_KB", "SCIENCE_OPEN"],
+            &["ZENODO", "OCLC_KB", "OAI_PMH"],
             &token(&pool, publisher_id),
         ),
     )
@@ -186,7 +186,7 @@ async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_dropped() {
         &replace(
             publisher_id,
             "SPHINX",
-            &["ZENODO", "OCLC_KB", "SCIENCE_OPEN", "JSTOR"],
+            &["ZENODO", "OCLC_KB", "OAI_PMH", "JSTOR"],
             &current,
         ),
     )
@@ -208,12 +208,7 @@ async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_dropped() {
     let response = run(
         &schema,
         &superuser,
-        &replace(
-            publisher_id,
-            "OBELISK",
-            &["OCLC_KB", "SCIENCE_OPEN"],
-            &current,
-        ),
+        &replace(publisher_id, "OBELISK", &["OCLC_KB", "OAI_PMH"], &current),
     )
     .await;
     data(&response, "replacePublisherServiceConfiguration");
@@ -222,7 +217,7 @@ async fn every_former_legacy_job_flow_runs_with_the_legacy_tables_dropped() {
     // The report and its count with every remaining argument.
     let filters = format!(
         "publishers: [\"{publisher_id}\"], packages: [OBELISK], \
-         enabledPlatforms: [OCLC_KB, SCIENCE_OPEN]"
+         enabledPlatforms: [OCLC_KB, OAI_PMH]"
     );
     let report = format!(
         "{{ publisherServiceConfigurations({filters}, limit: 10, offset: 0, \

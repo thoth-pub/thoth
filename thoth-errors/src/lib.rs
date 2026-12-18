@@ -106,6 +106,10 @@ pub enum ThothError {
     PriceZeroError,
     #[error("Publication Date is required for Active, Withdrawn, and Superseded Works.")]
     PublicationDateError,
+    #[error(
+        "{0} is not a supported license. License must be empty or the URL of a Creative Commons license or public domain tool."
+    )]
+    LicenseError(String),
     #[error("{0}")]
     RequestError(String),
     #[error("{0}")]
@@ -174,6 +178,8 @@ pub enum ThothError {
     AdditionalResourceFileUploadMissingAdditionalResourceId,
     #[error("Work featured video file upload missing work_featured_video_id")]
     WorkFeaturedVideoFileUploadMissingWorkFeaturedVideoId,
+    #[error("Accessibility report file upload missing publication_id")]
+    AccessibilityReportFileUploadMissingPublicationId,
     #[error("Only superusers can add a Location Checksum.")]
     CreateLocationChecksumError,
     #[error("Only superusers can update or delete an existing Location Checksum.")]

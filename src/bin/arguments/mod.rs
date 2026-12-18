@@ -139,6 +139,24 @@ pub fn metric_citations_serving() -> Arg {
         .num_args(1)
 }
 
+/// The public widget citations switch (ADR-0021, `WIDGET-CITATIONS-01`), read
+/// once at process start.
+///
+/// ```text
+/// OFF  metricWidgetCitations is refused as METRIC_WIDGET_UNAVAILABLE (the default)
+/// ON   metricWidgetCitations serves, while THOTH_METRIC_WIDGET is also ON
+/// ```
+pub fn metric_widget_citations() -> Arg {
+    Arg::new("metric-widget-citations")
+        .long("metric-widget-citations")
+        .value_name("THOTH_METRIC_WIDGET_CITATIONS")
+        .env("THOTH_METRIC_WIDGET_CITATIONS")
+        .default_value("OFF")
+        .value_parser(["OFF", "ON"])
+        .help("Public widget citations read (metricWidgetCitations): OFF or ON")
+        .num_args(1)
+}
+
 /// The identity administration mode (ADR-0018 section 4.9, `IDENTITY-02`),
 /// read once at process start.
 ///
@@ -252,6 +270,28 @@ pub fn export_url() -> Arg {
         .default_value("http://localhost:8181")
         .help("Thoth Export API's, public facing, root URL.")
         .num_args(1)
+}
+
+pub fn oai_url() -> Arg {
+    Arg::new("oai-url")
+        .short('o')
+        .long("oai-url")
+        .value_name("THOTH_OAI_API")
+        .env("THOTH_OAI_API")
+        .default_value("http://localhost:8383")
+        .help("Thoth OAI-PMH API's, public facing, root URL.")
+        .num_args(1)
+}
+
+pub fn oai_retry_after_seconds() -> Arg {
+    Arg::new("oai-retry-after-seconds")
+        .long("oai-retry-after-seconds")
+        .value_name("OAI_API_RETRY_AFTER_SECONDS")
+        .env("OAI_API_RETRY_AFTER_SECONDS")
+        .default_value("30")
+        .help("Retry-After value in seconds used for transient upstream OAI failures")
+        .num_args(1)
+        .value_parser(value_parser!(u64))
 }
 
 pub fn zitadel_url() -> Arg {

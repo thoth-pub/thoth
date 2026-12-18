@@ -416,6 +416,211 @@ mod conversions {
     }
 }
 
+mod license_classification {
+    use super::*;
+
+    #[test]
+    fn missing_and_unrecognised_licences_are_not_open() {
+        assert!(!license_is_open(None));
+        assert!(!license_is_open(Some("")));
+        assert!(!license_is_open(Some("https://example.org/licence")));
+        // Rejected by cc-license: CC0 is only version 1.0, 9.9 is not a version.
+        assert!(!license_is_open(Some(
+            "https://creativecommons.org/publicdomain/zero/2.0/"
+        )));
+        assert!(!license_is_open(Some(
+            "https://creativecommons.org/licenses/by/9.9/"
+        )));
+        assert!(!license_is_open(Some(
+            " https://creativecommons.org/licenses/by/4.0/"
+        )));
+        assert!(!license_is_open(Work::default().license.as_deref()));
+    }
+
+    #[test]
+    fn all_creative_commons_licences_are_open() {
+        for url in [
+            "https://creativecommons.org/licenses/by/4.0/",
+            "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+            "https://creativecommons.org/publicdomain/zero/1.0/",
+            "HTTPS://creativecommons.org/licenses/by-sa/3.0?x=1",
+        ] {
+            assert!(license_is_open(Some(url)), "{url}");
+        }
+    }
+}
+
+#[cfg(feature = "backend")]
+mod license_validation {
+    use super::*;
+    use thoth_errors::ThothError;
+
+    const CANONICAL: &str = "https://creativecommons.org/licenses/by/4.0/";
+    const LEGACY: &str = "https://example.org/all-rights-reserved";
+
+    #[test]
+    fn supported_licences_are_returned_in_canonical_form() {
+        for (given, expected) in [
+            (CANONICAL, CANONICAL),
+            ("http://creativecommons.org/licenses/by/4.0", CANONICAL),
+            (
+                "HTTPS://WWW.CreativeCommons.org/licenses/BY/4.0/",
+                CANONICAL,
+            ),
+            (
+                "https://creativecommons.org/licenses/by/4.0/?ref=chooser#deed",
+                CANONICAL,
+            ),
+            (
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/de",
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/de/",
+            ),
+            (
+                "https://creativecommons.org/publicdomain/zero/1.0",
+                "https://creativecommons.org/publicdomain/zero/1.0/",
+            ),
+            (
+                "http://creativecommons.org/publicdomain/mark/1.0/",
+                "https://creativecommons.org/publicdomain/mark/1.0/",
+            ),
+        ] {
+            assert_eq!(canonical_license(given).as_deref(), Ok(expected), "{given}");
+        }
+    }
+
+    #[test]
+    fn unsupported_licences_are_refused_with_the_value_given() {
+        for given in [
+            "",
+            " ",
+            LEGACY,
+            "https://creativecommons.org.example.org/licenses/by/4.0/",
+            "https://creativecommons.org/licenses/by/9.9/",
+            // A country version Creative Commons never published.
+            "https://creativecommons.org/licenses/by/2.5/de/",
+            " https://creativecommons.org/licenses/by/4.0/",
+            "creativecommons.org/licenses/by/4.0/",
+            "CC BY 4.0",
+        ] {
+            assert_eq!(
+                canonical_license(given),
+                Err(ThothError::LicenseError(given.to_string())),
+                "{given:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_work_licence_is_canonicalised_or_refused() {
+        let mut new_work = NewWork {
+            work_type: WorkType::Monograph,
+            work_status: WorkStatus::Forthcoming,
+            reference: None,
+            edition: Some(1),
+            imprint_id: make_work().imprint_id,
+            doi: None,
+            publication_date: None,
+            withdrawn_date: None,
+            place: None,
+            page_count: None,
+            page_breakdown: None,
+            image_count: None,
+            table_count: None,
+            audio_count: None,
+            video_count: None,
+            license: None,
+            copyright_holder: None,
+            landing_page: None,
+            lccn: None,
+            oclc: None,
+            general_note: None,
+            bibliography_note: None,
+            toc: None,
+            resources_description: None,
+            cover_url: None,
+            cover_caption: None,
+            first_page: None,
+            last_page: None,
+            page_interval: None,
+        };
+        new_work.license = Some("http://www.creativecommons.org/licenses/by-sa/4.0".to_string());
+        assert_eq!(new_work.canonicalize_license(), Ok(()));
+        assert_eq!(
+            new_work.license.as_deref(),
+            Some("https://creativecommons.org/licenses/by-sa/4.0/")
+        );
+
+        new_work.license = None;
+        assert_eq!(new_work.canonicalize_license(), Ok(()));
+        assert_eq!(new_work.license, None);
+
+        new_work.license = Some(LEGACY.to_string());
+        assert_eq!(
+            new_work.canonicalize_license(),
+            Err(ThothError::LicenseError(LEGACY.to_string()))
+        );
+        assert_eq!(new_work.license.as_deref(), Some(LEGACY));
+    }
+
+    #[test]
+    fn patch_leaves_an_unchanged_licence_exactly_as_stored() {
+        for stored in [
+            Some(LEGACY),
+            Some("http://creativecommons.org/licenses/by/4.0"),
+            Some(CANONICAL),
+            None,
+        ] {
+            let mut work = make_work();
+            work.license = stored.map(str::to_string);
+            let mut patch: PatchWork = work.clone().into();
+
+            assert!(!patch.changes_license(&work), "{stored:?}");
+            assert_eq!(patch.canonicalize_license(&work), Ok(()), "{stored:?}");
+            assert_eq!(patch.license, work.license, "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn patch_canonicalises_or_refuses_a_changed_licence() {
+        let mut work = make_work();
+        work.license = Some(LEGACY.to_string());
+
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = Some("http://creativecommons.org/licenses/by-nc/4.0".to_string());
+        assert!(patch.changes_license(&work));
+        assert_eq!(patch.canonicalize_license(&work), Ok(()));
+        assert_eq!(
+            patch.license.as_deref(),
+            Some("https://creativecommons.org/licenses/by-nc/4.0/")
+        );
+
+        // Removing the licence is always allowed.
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = None;
+        assert!(patch.changes_license(&work));
+        assert_eq!(patch.canonicalize_license(&work), Ok(()));
+        assert_eq!(patch.license, None);
+
+        // Another unsupported value is a change, so it is refused.
+        let other = "https://example.org/other-terms";
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = Some(other.to_string());
+        assert_eq!(
+            patch.canonicalize_license(&work),
+            Err(ThothError::LicenseError(other.to_string()))
+        );
+
+        // A work without a licence cannot be given an unsupported one.
+        work.license = None;
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = Some(LEGACY.to_string());
+        assert_eq!(
+            patch.canonicalize_license(&work),
+            Err(ThothError::LicenseError(LEGACY.to_string()))
+        );
+    }
+}
+
 mod helpers {
     use super::*;
     use crate::model::{Crud, HistoryEntry};
@@ -742,6 +947,61 @@ mod policy {
         let other_user = test_user_with_role("work-user", Role::PublisherUser, "org-other");
         let other_ctx = test_context_with_user(pool.clone(), other_user);
         assert!(WorkPolicy::can_create(&other_ctx, &new_work, ()).is_err());
+    }
+
+    #[test]
+    fn crud_policy_refuses_unsupported_licence_on_create() {
+        let (_guard, pool) = setup_test_db();
+
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+        let ctx = test_context_with_user(pool.clone(), test_superuser("work-licence-create"));
+
+        let mut new_work = make_new_work(imprint.imprint_id);
+        assert!(WorkPolicy::can_create(&ctx, &new_work, ()).is_ok());
+
+        // Any spelling the licence crate reads is allowed.
+        new_work.license = Some("http://creativecommons.org/licenses/by/4.0".to_string());
+        assert!(WorkPolicy::can_create(&ctx, &new_work, ()).is_ok());
+
+        for unsupported in ["https://example.org/terms", ""] {
+            new_work.license = Some(unsupported.to_string());
+            assert_eq!(
+                WorkPolicy::can_create(&ctx, &new_work, ()),
+                Err(ThothError::LicenseError(unsupported.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn crud_policy_checks_licence_on_update_only_when_it_changes() {
+        let (_guard, pool) = setup_test_db();
+
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+        let ctx = test_context_with_user(pool.clone(), test_superuser("work-licence-update"));
+
+        // A value stored before the check existed.
+        let legacy = "https://example.org/terms";
+        let mut work = create_work(pool.as_ref(), &imprint);
+        work.license = Some(legacy.to_string());
+
+        let mut patch = make_patch_from_work(&work);
+        patch.place = Some("Cambridge".to_string());
+        assert!(WorkPolicy::can_update(&ctx, &work, &patch, ()).is_ok());
+
+        patch.license = Some("https://creativecommons.org/licenses/by/4.0/".to_string());
+        assert!(WorkPolicy::can_update(&ctx, &work, &patch, ()).is_ok());
+
+        patch.license = None;
+        assert!(WorkPolicy::can_update(&ctx, &work, &patch, ()).is_ok());
+
+        let other = "https://example.org/other-terms";
+        patch.license = Some(other.to_string());
+        assert_eq!(
+            WorkPolicy::can_update(&ctx, &work, &patch, ()),
+            Err(ThothError::LicenseError(other.to_string()))
+        );
     }
 
     #[test]
@@ -2037,6 +2297,147 @@ mod crud {
 
         assert_eq!(count_newer, 2);
         assert_eq!(count_older, 2);
+    }
+
+    /// Walk every page of `all_after_cursor` from `start`, `page` works at a
+    /// time, calling `between_pages` after each page.
+    fn walk_after_cursor(
+        pool: &crate::db::PgPool,
+        start: (Timestamp, Uuid),
+        page: i32,
+        publishers: Vec<Uuid>,
+        until: Option<TimeExpression>,
+        mut between_pages: impl FnMut(usize),
+    ) -> Vec<Uuid> {
+        let mut cursor = start;
+        let mut seen = Vec::new();
+        for page_number in 0.. {
+            let works = Work::all_after_cursor(
+                pool,
+                page,
+                0,
+                cursor,
+                None,
+                publishers.clone(),
+                vec![],
+                vec![],
+                None,
+                until.as_ref().map(|until| TimeExpression {
+                    timestamp: until.timestamp,
+                    expression: until.expression.clone(),
+                }),
+                None,
+            )
+            .expect("Failed to read works after a cursor");
+            let Some(last) = works.last() else {
+                break;
+            };
+            cursor = (last.updated_at_with_relations, last.work_id);
+            seen.extend(works.iter().map(|work| work.work_id));
+            between_pages(page_number);
+        }
+        seen
+    }
+
+    fn set_updated_at_with_relations(pool: &crate::db::PgPool, work_id: Uuid, value: &str) {
+        use diesel::RunQueryDsl;
+        diesel::sql_query(format!(
+            "UPDATE work SET updated_at_with_relations = '{value}' WHERE work_id = '{work_id}'"
+        ))
+        .execute(&mut pool.get().expect("connection"))
+        .expect("Failed to set updated_at_with_relations");
+    }
+
+    #[test]
+    fn crud_all_after_cursor_pages_without_skipping_when_a_work_changes() {
+        let (_guard, pool) = setup_test_db();
+        let pool = pool.as_ref();
+        let epoch = (Timestamp::default(), Uuid::nil());
+
+        let publisher = create_publisher(pool);
+        let imprint = create_imprint(pool, &publisher);
+        let other_publisher = create_publisher(pool);
+        let other_imprint = create_imprint(pool, &other_publisher);
+
+        // Three works share one instant, to the microsecond, as after a
+        // publisher-wide change; two follow.
+        let mut tied: Vec<Uuid> = (0..3)
+            .map(|_| create_work(pool, &imprint).work_id)
+            .collect();
+        tied.sort();
+        for work_id in &tied {
+            set_updated_at_with_relations(pool, *work_id, "2024-03-01T10:00:00.123456Z");
+        }
+        let fourth = create_work(pool, &imprint).work_id;
+        set_updated_at_with_relations(pool, fourth, "2024-03-01T10:00:00.123457Z");
+        let fifth = create_work(pool, &imprint).work_id;
+        set_updated_at_with_relations(pool, fifth, "2024-03-02T00:00:00Z");
+        let foreign = create_work(pool, &other_imprint).work_id;
+        set_updated_at_with_relations(pool, foreign, "2024-03-01T12:00:00Z");
+
+        let expected = vec![tied[0], tied[1], tied[2], fourth, fifth];
+        let publishers = vec![publisher.publisher_id];
+
+        // Every page size gives every work once, in order, ties included.
+        for page in 1..=6 {
+            assert_eq!(
+                walk_after_cursor(pool, epoch, page, publishers.clone(), None, |_| {}),
+                expected,
+                "page size {page}"
+            );
+        }
+        // No publisher filter: the other publisher's work takes its place.
+        assert_eq!(
+            walk_after_cursor(pool, epoch, 2, vec![], None, |_| {}),
+            vec![tied[0], tied[1], tied[2], fourth, foreign, fifth]
+        );
+
+        // The cursor is exclusive and exact to the microsecond.
+        let from_second_tie = (
+            Timestamp::parse_from_rfc3339("2024-03-01T10:00:00.123456Z").unwrap(),
+            tied[1],
+        );
+        assert_eq!(
+            walk_after_cursor(pool, from_second_tie, 10, publishers.clone(), None, |_| {}),
+            vec![tied[2], fourth, fifth]
+        );
+
+        // An upper bound combines with the cursor.
+        let until = TimeExpression {
+            timestamp: Timestamp::parse_from_rfc3339("2024-03-02T00:00:00Z").unwrap(),
+            expression: Expression::LessThan,
+        };
+        assert_eq!(
+            walk_after_cursor(pool, epoch, 2, publishers.clone(), Some(until), |_| {}),
+            vec![tied[0], tied[1], tied[2], fourth]
+        );
+
+        // A work already read is changed between pages, which moves it out of
+        // the bounded range. With an offset the next page would start one
+        // row late and never return `tied[2]`; with a cursor nothing unchanged is skipped.
+        let until = TimeExpression {
+            timestamp: Timestamp::parse_from_rfc3339("2024-03-02T00:00:00Z").unwrap(),
+            expression: Expression::LessThan,
+        };
+        let seen = walk_after_cursor(pool, epoch, 2, publishers.clone(), Some(until), |page| {
+            if page == 0 {
+                set_updated_at_with_relations(pool, tied[0], "2024-03-05T00:00:00Z");
+            }
+        });
+        assert_eq!(seen, vec![tied[0], tied[1], tied[2], fourth]);
+
+        // Without an upper bound the changed work comes again, at its new
+        // position, and still nothing is skipped.
+        set_updated_at_with_relations(pool, tied[0], "2024-03-01T10:00:00.123456Z");
+        let seen = walk_after_cursor(pool, epoch, 2, publishers, None, |page| {
+            if page == 0 {
+                set_updated_at_with_relations(pool, tied[0], "2024-03-05T00:00:00Z");
+            }
+        });
+        assert_eq!(
+            seen,
+            vec![tied[0], tied[1], tied[2], fourth, fifth, tied[0]]
+        );
     }
 
     #[test]

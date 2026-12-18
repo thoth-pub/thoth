@@ -17,14 +17,11 @@ use thoth_errors::{ThothError, ThothResult};
 // --------------------------------------------------------------------------
 
 /// The approved inventory, in canonical declaration order.
-const CANONICAL_CODES: [&str; 17] = [
+const CANONICAL_CODES: [&str; 15] = [
     "INTERNET_ARCHIVE",
     "OAPEN",
     "DOAB",
-    "SCIENCE_OPEN",
-    "CAMBRIDGE_UNIVERSITY_LIBRARY",
     "CROSSREF",
-    "FIGSHARE",
     "ZENODO",
     "PROJECT_MUSE",
     "JSTOR",
@@ -35,11 +32,12 @@ const CANONICAL_CODES: [&str; 17] = [
     "OCLC_KB",
     "EX_LIBRIS_KB",
     "JISC_NBK",
+    "OAI_PMH",
 ];
 
 #[test]
-fn inventory_is_exactly_seventeen_values_in_canonical_order() {
-    assert_eq!(DistributionPlatform::ALL.len(), 17);
+fn inventory_is_exactly_fifteen_values_in_canonical_order() {
+    assert_eq!(DistributionPlatform::ALL.len(), 15);
     let codes: Vec<String> = DistributionPlatform::ALL
         .iter()
         .map(ToString::to_string)
@@ -148,7 +146,7 @@ const APPROVED_DESCRIPTORS: [(
     DistributionAdapterProfile,
     MechanismReadiness,
     AssignmentAvailability,
-); 17] = [
+); 15] = [
     (
         DistributionPlatform::InternetArchive,
         "Internet Archive",
@@ -177,38 +175,11 @@ const APPROVED_DESCRIPTORS: [(
         AssignmentAvailability::Assignable,
     ),
     (
-        DistributionPlatform::ScienceOpen,
-        "ScienceOpen",
-        BackCatalogueBehaviour::Manual,
-        None,
-        DistributionAdapterProfile::ScienceOpenFtp,
-        MechanismReadiness::Active,
-        AssignmentAvailability::Assignable,
-    ),
-    (
-        DistributionPlatform::CambridgeUniversityLibrary,
-        "Cambridge University Library",
-        BackCatalogueBehaviour::AutomaticPush,
-        None,
-        DistributionAdapterProfile::CulSword,
-        MechanismReadiness::Active,
-        AssignmentAvailability::Assignable,
-    ),
-    (
         DistributionPlatform::Crossref,
         "Crossref",
         BackCatalogueBehaviour::AutomaticPush,
         None,
         DistributionAdapterProfile::CrossrefDoiDeposit,
-        MechanismReadiness::Active,
-        AssignmentAvailability::Assignable,
-    ),
-    (
-        DistributionPlatform::Figshare,
-        "Figshare",
-        BackCatalogueBehaviour::AutomaticPush,
-        None,
-        DistributionAdapterProfile::FigshareApi,
         MechanismReadiness::Active,
         AssignmentAvailability::Assignable,
     ),
@@ -301,6 +272,15 @@ const APPROVED_DESCRIPTORS: [(
         DistributionAdapterProfile::JiscNbkMarcS3,
         MechanismReadiness::Inactive,
         AssignmentAvailability::NonAssignable,
+    ),
+    (
+        DistributionPlatform::OaiPmh,
+        "OAI-PMH",
+        BackCatalogueBehaviour::PullFeed,
+        None,
+        DistributionAdapterProfile::OaiPmhRepository,
+        MechanismReadiness::Active,
+        AssignmentAvailability::Assignable,
     ),
 ];
 
@@ -400,7 +380,7 @@ fn jisc_nbk_is_the_only_inactive_non_assignable_platform() {
 #[test]
 fn options_expose_descriptor_metadata_in_canonical_order() {
     let options = DistributionPlatformOption::all();
-    assert_eq!(options.len(), 17);
+    assert_eq!(options.len(), 15);
     for (index, platform) in DistributionPlatform::ALL.into_iter().enumerate() {
         let option = options[index];
         let descriptor = platform.descriptor();
@@ -490,7 +470,7 @@ fn enabled_to_enabled_is_an_idempotent_no_op_that_moves_no_timestamp() {
 fn enabled_to_disabled_retains_the_row_and_its_activation() {
     let (_guard, pool) = test_db::setup_test_db();
     let publisher = test_db::create_publisher(&pool);
-    let platform = DistributionPlatform::Figshare;
+    let platform = DistributionPlatform::Zenodo;
 
     PublisherDistributionPlatform::enable(&pool, publisher.publisher_id, platform).expect("enable");
     let before = enabled_row(&pool, publisher.publisher_id, platform);

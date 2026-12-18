@@ -9,11 +9,12 @@ use thoth::{
         model::{
             metric_citation::MetricCitationsServing, metric_dashboard::MetricMonthServing,
             metric_widget::MetricWidgetSwitch,
+            metric_widget_citations::MetricWidgetCitationsSwitch,
         },
     },
     api_server,
     errors::{ThothError, ThothResult},
-    export_server,
+    export_server, oai_server,
 };
 
 lazy_static! {
@@ -36,6 +37,7 @@ lazy_static! {
                 .arg(arguments::metric_widget())
                 .arg(arguments::metric_month_serving())
                 .arg(arguments::metric_citations_serving())
+                .arg(arguments::metric_widget_citations())
                 .arg(arguments::identity_mode())
                 .arg(arguments::identity_project_id())
                 .arg(arguments::identity_service_key())
@@ -55,6 +57,18 @@ lazy_static! {
                 .arg(arguments::keep_alive("EXPORT_API_KEEP_ALIVE"))
                 .arg(arguments::export_url())
                 .arg(arguments::gql_endpoint()),
+        )
+        .subcommand(
+            Command::new("oai-api")
+                .about("Start the thoth OAI-PMH API")
+                .arg(arguments::host("OAI_API_HOST"))
+                .arg(arguments::port("8383", "OAI_API_PORT"))
+                .arg(arguments::threads("OAI_API_THREADS"))
+                .arg(arguments::keep_alive("OAI_API_KEEP_ALIVE"))
+                .arg(arguments::oai_url())
+                .arg(arguments::gql_endpoint())
+                .arg(arguments::oai_retry_after_seconds())
+                .arg(arguments::export_url()),
         )
         .subcommand(worker_command());
 }
@@ -146,6 +160,20 @@ pub(crate) fn metric_citations_serving(
         .map_err(ThothError::InternalError)
 }
 
+/// Resolve the public widget citations switch from parsed arguments
+/// (`WIDGET-CITATIONS-01`). Defaults to `OFF`. Both `start graphql-api` and
+/// `init` register [`arguments::metric_widget_citations`].
+pub(crate) fn metric_widget_citations(
+    arguments: &ArgMatches,
+) -> ThothResult<MetricWidgetCitationsSwitch> {
+    arguments
+        .get_one::<String>("metric-widget-citations")
+        .map(String::as_str)
+        .unwrap_or("OFF")
+        .parse::<MetricWidgetCitationsSwitch>()
+        .map_err(ThothError::InternalError)
+}
+
 /// Resolve the identity runtime from parsed arguments (`IDENTITY-02`): the
 /// mode, the package rule and, only when the mode is `READ` and the project
 /// ID and key are set, the ZITADEL directory. A malformed value stops the
@@ -195,6 +223,7 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
     let metric_widget = metric_widget(arguments)?;
     let metric_month_serving = metric_month_serving(arguments)?;
     let metric_citations_serving = metric_citations_serving(arguments)?;
+    let metric_widget_citations = metric_widget_citations(arguments)?;
     let identity = identity_runtime(arguments, &zitadel_url)?;
     let ingest_pool_size = *arguments.get_one::<u32>("ingest-pool-size").unwrap();
 
@@ -211,6 +240,7 @@ pub fn graphql_api(arguments: &ArgMatches) -> ThothResult<()> {
         metric_widget,
         metric_month_serving,
         metric_citations_serving,
+        metric_widget_citations,
         identity,
         ingest_pool_size,
         arguments
@@ -318,4 +348,33 @@ pub fn worker(arguments: &ArgMatches) -> i32 {
         process.handle().signal_setup_failed();
     }
     process.run()
+}
+
+pub fn oai_api(arguments: &ArgMatches) -> ThothResult<()> {
+    let host = arguments.get_one::<String>("host").unwrap().to_owned();
+    let port = arguments.get_one::<String>("port").unwrap().to_owned();
+    let threads = *arguments.get_one::<usize>("threads").unwrap();
+    let keep_alive = *arguments.get_one::<u64>("keep-alive").unwrap();
+    let public_url = arguments.get_one::<String>("oai-url").unwrap().to_owned();
+    let gql_endpoint = arguments
+        .get_one::<String>("gql-endpoint")
+        .unwrap()
+        .to_owned();
+    let retry_after_seconds = *arguments.get_one::<u64>("oai-retry-after-seconds").unwrap();
+    let export_url = arguments
+        .get_one::<String>("export-url")
+        .unwrap()
+        .to_owned();
+
+    oai_server(
+        host,
+        port,
+        threads,
+        keep_alive,
+        public_url,
+        gql_endpoint,
+        export_url,
+        retry_after_seconds,
+    )
+    .map_err(|e| e.into())
 }

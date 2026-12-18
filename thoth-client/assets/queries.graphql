@@ -34,8 +34,14 @@ fragment Funding on Funding {
     }
 }
 
+fragment PublisherFields on Publisher {
+    publisherId
+    publisherName
+}
+
 fragment Work on Work {
     workId
+    updatedAtWithRelations
     workStatus
     workType
     reference
@@ -332,5 +338,134 @@ query WorksLastUpdatedQuery(
         order: {field: UPDATED_AT_WITH_RELATIONS, direction: DESC}
     ) {
         updatedAtWithRelations
+    }
+}
+
+query OaiWorksQuery(
+    $limit: Int!,
+    $offset: Int!,
+    $publishers: [Uuid!],
+    $abstractsLimit: Int!,
+    $issuesLimit: Int!,
+    $languagesLimit: Int!,
+    $publicationsLimit: Int!,
+    $subjectsLimit: Int!,
+    $titlesLimit: Int!,
+    $fundingsLimit: Int!,
+    $relationsLimit: Int!,
+    $referencesLimit: Int!,
+    $updatedAtWithRelations: TimeExpression,
+    $after: WorkListPositionInput!
+) {
+    works(
+        limit: $limit,
+        offset: $offset,
+        publishers: $publishers,
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
+        licenseIsOpen: true,
+        updatedAtWithRelations: $updatedAtWithRelations,
+        after: $after,
+        order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
+    ) {
+        ...Work
+    }
+}
+
+query OaiBooksQuery(
+    $limit: Int!,
+    $offset: Int!,
+    $publishers: [Uuid!],
+    $abstractsLimit: Int!,
+    $issuesLimit: Int!,
+    $languagesLimit: Int!,
+    $publicationsLimit: Int!,
+    $subjectsLimit: Int!,
+    $titlesLimit: Int!,
+    $fundingsLimit: Int!,
+    $relationsLimit: Int!,
+    $referencesLimit: Int!,
+    $updatedAtWithRelations: TimeExpression,
+    $after: WorkListPositionInput!
+) {
+    books(
+        limit: $limit,
+        offset: $offset,
+        publishers: $publishers,
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
+        licenseIsOpen: true,
+        updatedAtWithRelations: $updatedAtWithRelations,
+        after: $after,
+        order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
+    ) {
+        ...Work
+    }
+}
+
+query OaiWorkCountQuery(
+    $publishers: [Uuid!]
+) {
+    workCount(
+        publishers: $publishers,
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
+        licenseIsOpen: true
+    )
+}
+
+query OaiBookCountQuery(
+    $publishers: [Uuid!]
+) {
+    bookCount(
+        publishers: $publishers,
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
+        licenseIsOpen: true
+    )
+}
+
+query OaiLatestWorksUpdatedQuery(
+    $publishers: [Uuid!]
+) {
+    works(
+        publishers: $publishers,
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
+        licenseIsOpen: true,
+        limit: 1,
+        order: {field: UPDATED_AT_WITH_RELATIONS, direction: DESC}
+    ) {
+        updatedAtWithRelations
+    }
+}
+
+query OaiEarliestWorksUpdatedQuery(
+    $publishers: [Uuid!]
+) {
+    works(
+        publishers: $publishers,
+        workStatuses: [ACTIVE, SUPERSEDED, WITHDRAWN],
+        licenseIsOpen: true,
+        limit: 1,
+        order: {field: UPDATED_AT_WITH_RELATIONS, direction: ASC}
+    ) {
+        updatedAtWithRelations
+    }
+}
+
+query OaiPmhPublishersQuery {
+    oaiPmhPublishers {
+        ...PublisherFields
+    }
+}
+
+query OaiWorkScopeQuery(
+    $workId: Uuid!
+) {
+    work(workId: $workId) {
+        workStatus
+        licenseIsOpen
+        updatedAtWithRelations
+        imprint {
+            publisher {
+                publisherId
+            }
+        }
     }
 }

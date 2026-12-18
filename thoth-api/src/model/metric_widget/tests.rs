@@ -1186,7 +1186,7 @@ fn every_widget_error_has_its_fixed_type_and_message() {
         (
             MetricWidgetError::QueryLimitExceeded(ONE_SELECTION_MESSAGE),
             "METRIC_QUERY_LIMIT_EXCEEDED",
-            "Only one metricWidget field may be requested at a time.",
+            "Only one metric widget field may be requested at a time.",
         ),
         (
             MetricWidgetError::QueryInvalid(INVALID_DOI_MESSAGE),

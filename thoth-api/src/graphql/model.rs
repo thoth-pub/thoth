@@ -117,6 +117,13 @@ pub struct Context {
     /// Default `OFF`; set once at process start through
     /// [`Context::with_metric_widget`], so `Context::new` keeps its signature.
     pub(crate) metric_widget: crate::model::metric_widget::MetricWidgetSwitch,
+    /// Whether the public `metricWidgetCitations` read is served
+    /// (`WIDGET-CITATIONS-01`, `THOTH_METRIC_WIDGET_CITATIONS`).
+    ///
+    /// Default `OFF`; set once at process start through
+    /// [`Context::with_metric_widget_citations`].
+    pub(crate) metric_widget_citations:
+        crate::model::metric_widget_citations::MetricWidgetCitationsSwitch,
     /// Whether `metricDashboard` and `metricWidget` serve `MONTH` records
     /// (`MET-WP4-MONTH-01`, `THOTH_METRIC_MONTH_SERVING`).
     ///
@@ -175,6 +182,8 @@ impl Context {
             s3_client,
             cloudfront_client,
             metric_widget: crate::model::metric_widget::MetricWidgetSwitch::default(),
+            metric_widget_citations:
+                crate::model::metric_widget_citations::MetricWidgetCitationsSwitch::default(),
             metric_month_serving: crate::model::metric_dashboard::MetricMonthServing::default(),
             metric_citations_serving:
                 crate::model::metric_citation::MetricCitationsServing::default(),
@@ -199,6 +208,15 @@ impl Context {
         switch: crate::model::metric_widget::MetricWidgetSwitch,
     ) -> Self {
         self.metric_widget = switch;
+        self
+    }
+
+    /// Set whether the public `metricWidgetCitations` read is served.
+    pub fn with_metric_widget_citations(
+        mut self,
+        switch: crate::model::metric_widget_citations::MetricWidgetCitationsSwitch,
+    ) -> Self {
+        self.metric_widget_citations = switch;
         self
     }
 
@@ -513,6 +531,13 @@ impl Work {
     )]
     pub fn license(&self) -> Option<&String> {
         self.license.as_ref()
+    }
+
+    #[graphql(
+        description = "Whether the work's license is recognised as an open license (decided by the cc-license crate; a missing or unrecognised license is not open)"
+    )]
+    pub fn license_is_open(&self) -> bool {
+        crate::model::work::license_is_open(self.license.as_deref())
     }
 
     #[graphql(description = "Copyright holder of the work")]
@@ -1248,6 +1273,14 @@ impl Publication {
         File::from_publication_id(&context.db, &self.publication_id).map_err(Into::into)
     }
 
+    #[graphql(
+        description = "Get the accessibility report hosted on the publisher's CDN for this publication, if one was uploaded"
+    )]
+    pub fn accessibility_report_file(&self, context: &Context) -> FieldResult<Option<File>> {
+        File::accessibility_report_from_publication_id(&context.db, &self.publication_id)
+            .map_err(Into::into)
+    }
+
     #[graphql(description = "Get the work to which this publication belongs")]
     pub fn work(&self, context: &Context) -> FieldResult<Work> {
         Work::from_id(&context.db, &self.work_id).map_err(Into::into)
@@ -1265,7 +1298,7 @@ impl File {
     }
 
     #[graphql(
-        description = "Type of file (publication, frontcover, additional_resource, or work_featured_video)"
+        description = "Type of file (publication, frontcover, additional_resource, work_featured_video, or accessibility_report)"
     )]
     pub fn file_type(&self) -> &FileType {
         &self.file_type
@@ -1276,7 +1309,9 @@ impl File {
         self.work_id.as_ref()
     }
 
-    #[graphql(description = "Thoth ID of the publication (for publication files)")]
+    #[graphql(
+        description = "Thoth ID of the publication (for publication files and accessibility reports)"
+    )]
     pub fn publication_id(&self) -> Option<&Uuid> {
         self.publication_id.as_ref()
     }

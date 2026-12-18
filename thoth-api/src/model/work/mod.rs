@@ -181,6 +181,23 @@ pub enum WorkField {
     UpdatedAtWithRelations,
 }
 
+#[cfg(feature = "backend")]
+/// Classify a licence URL with `cc-license`, the authority on supported licences.
+/// Thoth does not parse or normalise licence URLs itself.
+pub fn license_is_open(license: Option<&str>) -> bool {
+    license.is_some_and(cc_license::License::is_open_url)
+}
+
+#[cfg(feature = "backend")]
+/// The canonical URL of a licence `cc-license` recognises: `https`, no `www`,
+/// lower case, trailing slash, no query or fragment. Anything else, an empty
+/// string included, is an error: a work with no licence has `None`.
+pub fn canonical_license(license: &str) -> ThothResult<String> {
+    cc_license::License::from_url(license)
+        .map(|recognised| recognised.url())
+        .map_err(|_| ThothError::LicenseError(license.to_string()))
+}
+
 #[cfg_attr(feature = "backend", derive(diesel::Queryable))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -392,6 +409,41 @@ macro_rules! work_properties {
             }
         }
     };
+}
+
+#[cfg(feature = "backend")]
+impl NewWork {
+    /// Replace the licence with its canonical URL. Fails when it is not a
+    /// licence `cc-license` recognises.
+    pub fn canonicalize_license(&mut self) -> ThothResult<()> {
+        if let Some(license) = &self.license {
+            self.license = Some(canonical_license(license)?);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "backend")]
+impl PatchWork {
+    /// Whether this patch sets a licence other than the one `current` stores.
+    /// A patch carries the whole work, so an untouched licence arrives equal
+    /// to the stored one.
+    pub fn changes_license(&self, current: &Work) -> bool {
+        self.license != current.license
+    }
+
+    /// Replace a changed licence with its canonical URL. Fails when it is not
+    /// a licence `cc-license` recognises. A licence the patch leaves as stored
+    /// is not checked or rewritten, so a work holding an older unsupported
+    /// value can still be edited.
+    pub fn canonicalize_license(&mut self, current: &Work) -> ThothResult<()> {
+        if self.changes_license(current) {
+            if let Some(license) = &self.license {
+                self.license = Some(canonical_license(license)?);
+            }
+        }
+        Ok(())
+    }
 }
 
 work_properties!(Work);

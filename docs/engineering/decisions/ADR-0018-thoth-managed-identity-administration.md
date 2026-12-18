@@ -5,6 +5,7 @@ Date: 2026-12-03
 Approved by: Javi, CTO
 Approval date: 2026-12-03
 Amendment 1: 2026-12-10, approved by Javi, CTO (section 11); the text approved on 2026-12-03 is blob a7453e3e4f52bc333ae775a1e99d82f6c14bedad of this file
+Amendment 2: 2026-12-16, approved by Javi, CTO (section 12)
 Decision owner: CTO
 Decision input: Javi, CTO, 2026-12-03 (his request, his answers to the scope's open questions and his answers on the five points of section 10 are quoted in comments on issue [#1111](https://github.com/thoth-pub/thoth/issues/1111)): staff should manage publisher user accounts from thoth-app with a much simpler workflow, the ZITADEL structure stays as it is, and publishers should later manage their own users. His answers of the same day to the scope's open questions are recorded in section 4 where they decide something.
 Programmes affected: Staff Operations Console; Shared Backend Architecture (authorization and the shared job engine); Publisher Services (package capabilities)
@@ -83,7 +84,7 @@ Thoth's API gains one module that owns every ZITADEL management call, behind an 
 ### 4.3 Service account
 
 1. A dedicated ZITADEL machine user per environment, used for nothing else. Existing administrative machine users are not reused.
-2. It authenticates with a key that expires and has a recorded rotation date, not a non-expiring token.
+2. It authenticates with a JSON key (not a personal access token) that does not expire (amendment 2, section 12). The key is rotated by hand when it may have leaked or when someone who could read it leaves, never on a schedule.
 3. The credential is a secret of the GraphQL API task and of the worker task that runs the identity jobs of section 4.8, and of nothing else. That worker is the default trusted pool of `ADR-0012`, never a pool that handles untrusted content; `ADR-0012` does not isolate credentials between handlers of one process, and that sharing is accepted here.
 4. Creating organisations needs an instance-level manager role, and the instance is shared by test and production. The CTO accepted on 2026-12-03 that Thoth's API holds an instance-wide role, and that the worker task holds the same credential (section 10). The role set is the smallest that the pre-implementation check of section 9 shows to be sufficient, and it is recorded on the stage issue. The check of 2026-12-10 (issue #1136) found `IAM_OWNER_VIEWER` plus `IAM_ORG_MANAGER` sufficient for every call it made; `IAM_USER_MANAGER` and `IAM_OWNER` were not needed. Minimality is not proven, because removing one role at a time was not tested, so "smallest" stays a requirement of the stage that creates the production credential and the recorded role set is the one the check showed sufficient (section 11).
 5. The project-ID pin of section 4.2 limits which role grants Thoth makes. It is not a limit on the credential, and it does not limit operations on organisations or on accounts as a whole. Section 4.5 rules 3, 4 and 5 are the limits for those, and the test credential is protected as carefully as the production one.
@@ -214,7 +215,7 @@ Follow-on stages, each separately specified, reviewed and authorized:
 
 - a pre-implementation check against the test project (section 9);
 - `thoth`: the identity module and read operations with the switch; then the matrix with its authorization rule, as a stage of its own; then the audit migration, the write operations, the role sync and the reporting reconcile. HIGH risk (auth/security, migration, external writes): escalated review and CTO merge approval;
-- `infrastructure`: the credential and the hash key as secrets, the project ID and the settings for the GraphQL API task and the worker task, and an alarm ahead of the key's expiry. HIGH risk (provider configuration);
+- `infrastructure`: the credential and the hash key as secrets, the project ID and the settings for the GraphQL API task and the worker task (no expiry alarm: the key does not expire, section 12). HIGH risk (provider configuration);
 - `thoth-app`: Admin directory, person and publisher access pages, then the action forms and audit view;
 - `thoth zitadel setup`: declare `WORK_LIFECYCLE` and `CDN_WRITE`, closing the gap its comment records;
 - the staff procedure, rewritten when production moves to `write`;
@@ -260,3 +261,19 @@ Results:
 - The service account can read the authorizations of the production project and of `robot` and the list of instance members. Organisation-level and project-level manager roles were not shown readable, so account-level operations stay off until rules 3 and 4 of section 4.5 are shown evaluable, as rule 4 already says. A machine user is told from a human by its `machine` field.
 
 Not settled by the check, still required before the stage that depends on it: removing roles one at a time to prove the minimal set; second-factor removal with a factor enrolled; whether a changed address stays unverified and whether the old address is told; the invitation's effect after acceptance, a signal that an invitation was accepted (rule 6) and its expiry (see Mail above); whether the test database holds production `zitadel_id` values (CTO or database); and whether any other project or application uses the instance beyond the three projects of Thoth's organisation (ZITADEL, Thoth, Thoth Test).
+
+## 12. Amendment 2 (2026-12-16): the service account's key does not expire
+
+Approved by Javi, CTO, on 2026-12-16 (decision card "Should the identity service keys expire, or never expire?", answer "No expiry", then "yes, no reminder and no expiry", quoted on infrastructure issue #128). This amendment changes section 4.3 item 2 and the `infrastructure` line of section 7, and adds the header line `Amendment 2` and the register text. Nothing else in this ADR changes, and like the rest of it the amendment authorizes no credential, infrastructure change or deployment.
+
+Decision: the JSON key of each environment's service account is issued without an expiry date. No expiry alarm or reminder is built. The first draft of section 4.3 item 2 asked for an expiring key so that a leaked key would not stay valid for ever; the CTO accepted the cost of that choice against the cost of a missed rotation stopping identity administration.
+
+What replaces expiry as the control:
+
+1. The key exists only in the secret of the environment's GraphQL API task (and the worker task when it exists), as section 4.3 item 3 says. It is never printed, logged, put on a command line or stored in a repository.
+2. Every use of the service account is in ZITADEL's own event log under that machine user (section 4.6 item 7), so use of a leaked key can be found and reconciled with Thoth's audit record.
+3. The key is rotated by hand, at once, when it may have leaked (including a secret, backup or log that may have shown it) and when a person who could read the secret leaves. Rotation is: issue a new key, store it in the secret, confirm identity reads work, then delete the old key in ZITADEL.
+4. Deleting the key, or the machine user, is the emergency stop and is always available to the CTO in ZITADEL's console; setting the switch of section 4.9 to `off` stops Thoth's use at once.
+5. The service account keeps the smallest role set that section 4.3 item 4 requires, and nothing else holds its key.
+
+Consequences: a missed rotation can no longer stop identity administration, but a leaked key stays valid until someone deletes it, so item 3 depends on people noticing. The test key issued on 2026-12-16 (an expiring one, infrastructure #128) is replaced by a key without expiry before the switch is turned to `read` on test.

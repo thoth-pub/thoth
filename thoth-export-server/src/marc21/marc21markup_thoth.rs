@@ -44,4 +44,37 @@ mod tests {
 
         assert_eq!(Marc21MarkupThoth {}.generate(&[work]), Ok(expected))
     }
+
+    #[test]
+    fn test_generate_marc_markup_names_the_licence() {
+        for (license, name) in [
+            (
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/de/",
+                "a Creative Commons Attribution-NonCommercial-NoDerivatives 3.0 Germany license (CC BY-NC-ND 3.0 DE).",
+            ),
+            (
+                "https://creativecommons.org/licenses/by/3.0/igo/",
+                "a Creative Commons Attribution 3.0 IGO license (CC BY 3.0 IGO).",
+            ),
+            (
+                "https://creativecommons.org/publicdomain/mark/1.0/",
+                "a Creative Commons Public Domain Mark 1.0 Universal (PDM 1.0).",
+            ),
+            // A country version Creative Commons never published.
+            (
+                "https://creativecommons.org/licenses/by/2.5/de/",
+                "a custom license.",
+            ),
+        ] {
+            let mut work = test_work();
+            work.license = Some(license.to_string());
+            let output = Marc21MarkupThoth {}
+                .generate(&[work])
+                .expect("MARC markup should be generated");
+            let expected = format!(
+                "\n=540  \\\\$aThe text of this book is licensed under {name} For more detailed information consult the publisher's website.$u{license}\n"
+            );
+            assert!(output.contains(&expected), "{license}: {output}");
+        }
+    }
 }
