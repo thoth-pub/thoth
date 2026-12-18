@@ -13,8 +13,9 @@ use crate::model::imprint::Imprint;
 
 pub mod cleanup;
 pub use cleanup::{
-    additional_resource_cleanup_plan, publication_cleanup_plan, run_cleanup_plan,
-    run_cleanup_plan_sync, work_cleanup_plan, work_featured_video_cleanup_plan, FileCleanupPlan,
+    accessibility_report_cleanup_plan, additional_resource_cleanup_plan, publication_cleanup_plan,
+    run_cleanup_plan, run_cleanup_plan_sync, work_cleanup_plan, work_featured_video_cleanup_plan,
+    FileCleanupPlan,
 };
 
 const S3_EXTENDED_REQUEST_ID_META_KEY: &str = "s3_extended_request_id";
@@ -796,6 +797,37 @@ pub fn canonical_resource_key(
         doi_suffix.to_lowercase(),
         resource_id,
         extension.to_lowercase()
+    )
+}
+
+/// Compute the canonical object key for a publication's accessibility report.
+///
+/// The key sits beside the work's other DOI-based objects and names the
+/// publication by its type, which is unique within a work, so the address is
+/// stable and readable: `<prefix>/<suffix>_<type>_accessibility-report.<ext>`.
+/// The type keeps its letters and digits only, in lower case, and an `htm`
+/// report is stored as `.html`.
+pub fn canonical_accessibility_report_key(
+    doi_prefix: &str,
+    doi_suffix: &str,
+    publication_type: &str,
+    extension: &str,
+) -> String {
+    let publication_type: String = publication_type
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase();
+    let extension = match extension.to_lowercase().as_str() {
+        "htm" => "html".to_string(),
+        other => other.to_string(),
+    };
+    format!(
+        "{}/{}_{}_accessibility-report.{}",
+        doi_prefix.to_lowercase(),
+        doi_suffix.to_lowercase(),
+        publication_type,
+        extension
     )
 }
 

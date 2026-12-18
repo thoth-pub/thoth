@@ -7,7 +7,7 @@ use crate::model::Uuid;
 use crate::model::{
     additional_resource::{AdditionalResource, PatchAdditionalResource},
     location::{Location, LocationPlatform, NewLocation, PatchLocation},
-    publication::Publication,
+    publication::{PatchPublication, Publication},
     work::{PatchWork, Work},
     work_featured_video::{PatchWorkFeaturedVideo, WorkFeaturedVideo},
     Crud, Doi, PublisherId, Timestamp,
@@ -15,8 +15,8 @@ use crate::model::{
 use crate::policy::{CreatePolicy, PolicyContext};
 use crate::schema::{file, file_upload};
 use crate::storage::{
-    canonical_frontcover_key, canonical_publication_key, canonical_resource_key,
-    presign_put_for_upload, temp_key, S3Client, StorageConfig,
+    canonical_accessibility_report_key, canonical_frontcover_key, canonical_publication_key,
+    canonical_resource_key, presign_put_for_upload, temp_key, S3Client, StorageConfig,
 };
 use chrono::{Duration, Utc};
 use diesel::prelude::*;
@@ -502,6 +502,42 @@ impl File {
             .map_err(ThothError::from)
     }
 
+    /// The hosted accessibility report of a publication, if it has one.
+    pub fn accessibility_report_from_publication_id(
+        db: &PgPool,
+        publication_id: &Uuid,
+    ) -> ThothResult<Option<Self>> {
+        use crate::schema::file::dsl;
+
+        let mut connection = db.get()?;
+        dsl::file
+            .filter(dsl::publication_id.eq(publication_id))
+            .filter(dsl::file_type.eq(FileType::AccessibilityReport))
+            .first::<File>(&mut connection)
+            .optional()
+            .map_err(ThothError::from)
+    }
+
+    /// Remove a publication's hosted accessibility report from Thoth: delete the
+    /// file record and clear `accessibility_report_url` when it still points at
+    /// the hosted file. A URL the publisher has since pointed elsewhere is kept.
+    /// The stored object is removed by the caller, after this succeeds.
+    pub(crate) fn delete_accessibility_report<C: PolicyContext>(
+        self,
+        ctx: &C,
+        publication: &Publication,
+    ) -> ThothResult<Self> {
+        if self.file_type != FileType::AccessibilityReport
+            || self.publication_id != Some(publication.publication_id)
+        {
+            return Err(ThothError::AccessibilityReportFileUploadMissingPublicationId);
+        }
+        if publication.accessibility_report_url.as_deref() == Some(self.cdn_url.as_str()) {
+            publication.update(ctx, &accessibility_report_url_patch(publication, None))?;
+        }
+        self.delete(ctx.db())
+    }
+
     pub fn from_additional_resource_id(
         db: &PgPool,
         additional_resource_id: &Uuid,
@@ -530,6 +566,31 @@ impl File {
             .first::<File>(&mut connection)
             .optional()
             .map_err(ThothError::from)
+    }
+}
+
+/// A patch that changes nothing on the publication but its accessibility report URL.
+pub(super) fn accessibility_report_url_patch(
+    publication: &Publication,
+    accessibility_report_url: Option<String>,
+) -> PatchPublication {
+    PatchPublication {
+        publication_id: publication.publication_id,
+        publication_type: publication.publication_type,
+        work_id: publication.work_id,
+        isbn: publication.isbn.clone(),
+        width_mm: publication.width_mm,
+        width_in: publication.width_in,
+        height_mm: publication.height_mm,
+        height_in: publication.height_in,
+        depth_mm: publication.depth_mm,
+        depth_in: publication.depth_in,
+        weight_g: publication.weight_g,
+        weight_oz: publication.weight_oz,
+        accessibility_standard: publication.accessibility_standard,
+        accessibility_additional_standard: publication.accessibility_additional_standard,
+        accessibility_exception: publication.accessibility_exception,
+        accessibility_report_url,
     }
 }
 
@@ -601,10 +662,25 @@ impl FileUpload {
                 let work: Work = ctx.load_current(&work_featured_video.work_id)?;
                 Ok((work, None, None, Some(work_featured_video)))
             }
+            FileType::AccessibilityReport => {
+                let publication_id = self
+                    .publication_id
+                    .ok_or(ThothError::AccessibilityReportFileUploadMissingPublicationId)?;
+                let publication: Publication = ctx.load_current(&publication_id)?;
+                let work: Work = ctx.load_current(&publication.work_id)?;
+                Ok((work, Some(publication), None, None))
+            }
         }
     }
 
-    pub(crate) fn canonical_key(&self, doi: &Doi) -> ThothResult<String> {
+    /// The canonical object key of this upload. `publication` is the upload's
+    /// publication, as `load_scope` returns it; only an accessibility report
+    /// needs it, to name the publication by its type.
+    pub(crate) fn canonical_key(
+        &self,
+        doi: &Doi,
+        publication: Option<&Publication>,
+    ) -> ThothResult<String> {
         let doi_prefix = doi.prefix();
         let doi_suffix = doi.suffix();
 
@@ -639,6 +715,17 @@ impl FileUpload {
                     &self.declared_extension,
                 ))
             }
+            FileType::AccessibilityReport => {
+                let publication = publication
+                    .filter(|publication| Some(publication.publication_id) == self.publication_id)
+                    .ok_or(ThothError::AccessibilityReportFileUploadMissingPublicationId)?;
+                Ok(canonical_accessibility_report_key(
+                    doi_prefix,
+                    doi_suffix,
+                    &publication.publication_type.to_string(),
+                    &self.declared_extension,
+                ))
+            }
         }
     }
 
@@ -667,6 +754,12 @@ impl FileUpload {
                     .work_featured_video_id
                     .ok_or(ThothError::WorkFeaturedVideoFileUploadMissingWorkFeaturedVideoId)?;
                 File::from_work_featured_video_id(db, &work_featured_video_id)
+            }
+            FileType::AccessibilityReport => {
+                let publication_id = self
+                    .publication_id
+                    .ok_or(ThothError::AccessibilityReportFileUploadMissingPublicationId)?;
+                File::accessibility_report_from_publication_id(db, &publication_id)
             }
         }
     }
@@ -819,6 +912,16 @@ impl FileUpload {
                     height,
                 };
                 work_featured_video.update(ctx, &patch)?;
+            }
+            FileType::AccessibilityReport => {
+                let publication_id = self
+                    .publication_id
+                    .ok_or(ThothError::AccessibilityReportFileUploadMissingPublicationId)?;
+                let publication: Publication = ctx.load_current(&publication_id)?;
+                // Only the report URL changes, and no database rule constrains it,
+                // so there is nothing to pre-check before the object is copied.
+                let patch = accessibility_report_url_patch(&publication, Some(cdn_url.to_string()));
+                publication.update(ctx, &patch)?;
             }
         }
 

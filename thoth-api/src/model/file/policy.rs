@@ -11,6 +11,8 @@ const MIN_PUBLICATION_BYTES: i64 = 50 * KIB;
 const MAX_PUBLICATION_BYTES: i64 = 5 * GIB;
 const MIN_FRONTCOVER_BYTES: i64 = 50 * KIB;
 const MAX_FRONTCOVER_BYTES: i64 = 50 * MIB;
+const MIN_ACCESSIBILITY_REPORT_BYTES: i64 = 1;
+const MAX_ACCESSIBILITY_REPORT_BYTES: i64 = 20 * MIB;
 const MIN_RESOURCE_BYTES: i64 = 1;
 const MAX_RESOURCE_BYTES: i64 = 5 * GIB;
 
@@ -99,6 +101,15 @@ impl FilePolicy {
         }
     }
 
+    /// The one MIME type an accessibility report with this extension is served as.
+    fn accessibility_report_mime_type(extension: &str) -> ThothResult<&'static str> {
+        match extension.to_ascii_lowercase().as_str() {
+            "html" | "htm" => Ok("text/html"),
+            "pdf" => Ok("application/pdf"),
+            _ => Err(ThothError::InvalidFileExtension),
+        }
+    }
+
     /// Validate extension for additional-resource and featured-video uploads.
     pub(crate) fn validate_resource_file_extension(
         extension: &str,
@@ -183,6 +194,9 @@ impl FilePolicy {
                     return Err(ThothError::PublicationTypeRequiredForFileValidation);
                 }
             }
+            FileType::AccessibilityReport => {
+                Self::accessibility_report_mime_type(extension)?;
+            }
             FileType::AdditionalResource | FileType::WorkFeaturedVideo => {
                 return Err(ThothError::UnsupportedResourceTypeForFileUpload);
             }
@@ -263,6 +277,15 @@ impl FilePolicy {
                     Err(ThothError::InvalidFileMimeType)
                 }
             }
+            FileType::AccessibilityReport => {
+                // The report is served with this type and must open in a browser,
+                // so `application/octet-stream` is not accepted.
+                if mime_type == Self::accessibility_report_mime_type(extension)? {
+                    Ok(())
+                } else {
+                    Err(ThothError::InvalidFileMimeType)
+                }
+            }
             FileType::AdditionalResource | FileType::WorkFeaturedVideo => {
                 Err(ThothError::UnsupportedResourceTypeForFileUpload)
             }
@@ -274,6 +297,10 @@ impl FilePolicy {
         let (min_bytes, max_bytes) = match file_type {
             FileType::Publication => (MIN_PUBLICATION_BYTES, MAX_PUBLICATION_BYTES),
             FileType::Frontcover => (MIN_FRONTCOVER_BYTES, MAX_FRONTCOVER_BYTES),
+            FileType::AccessibilityReport => (
+                MIN_ACCESSIBILITY_REPORT_BYTES,
+                MAX_ACCESSIBILITY_REPORT_BYTES,
+            ),
             FileType::AdditionalResource | FileType::WorkFeaturedVideo => {
                 (MIN_RESOURCE_BYTES, MAX_RESOURCE_BYTES)
             }
@@ -301,7 +328,7 @@ impl FilePolicy {
     ) -> ThothResult<()> {
         Self::can_delete(ctx, upload)?;
         match upload.file_type {
-            FileType::Frontcover | FileType::Publication => {
+            FileType::Frontcover | FileType::Publication | FileType::AccessibilityReport => {
                 Self::validate_file_extension(
                     &upload.declared_extension,
                     &upload.file_type,

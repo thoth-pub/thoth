@@ -107,6 +107,57 @@ fn canonical_resource_key_uses_resource_subpath() {
 }
 
 #[test]
+fn canonical_accessibility_report_key_names_the_publication_type() {
+    assert_eq!(
+        canonical_accessibility_report_key("10.1234", "AbC/Def", "PDF", "pdf"),
+        "10.1234/abc/def_pdf_accessibility-report.pdf"
+    );
+    // `.htm` is stored as `.html`, whatever its case.
+    assert_eq!(
+        canonical_accessibility_report_key("10.1234", "abc", "Epub", "HTM"),
+        "10.1234/abc_epub_accessibility-report.html"
+    );
+    // Only the type's letters and digits are kept.
+    assert_eq!(
+        canonical_accessibility_report_key("10.1234", "abc", "Fiction Book/2", "html"),
+        "10.1234/abc_fictionbook2_accessibility-report.html"
+    );
+}
+
+#[test]
+fn accessibility_report_keys_differ_for_every_publication_type() {
+    use crate::model::publication::PublicationType;
+
+    let publication_types = [
+        PublicationType::Paperback,
+        PublicationType::Hardback,
+        PublicationType::Pdf,
+        PublicationType::Html,
+        PublicationType::Xml,
+        PublicationType::Epub,
+        PublicationType::Mobi,
+        PublicationType::Azw3,
+        PublicationType::Docx,
+        PublicationType::FictionBook,
+        PublicationType::Mp3,
+        PublicationType::Wav,
+    ];
+    let keys: std::collections::HashSet<String> = publication_types
+        .iter()
+        .map(|publication_type| {
+            canonical_accessibility_report_key(
+                "10.1234",
+                "abc",
+                &publication_type.to_string(),
+                "html",
+            )
+        })
+        .collect();
+    assert_eq!(keys.len(), publication_types.len());
+    assert!(keys.iter().all(|key| !key.contains("__")));
+}
+
+#[test]
 fn build_cdn_url_normalizes_domain_and_key() {
     let https_url = build_cdn_url("https://cdn.example.org/", "/files/doc.pdf");
     assert_eq!(https_url, "https://cdn.example.org/files/doc.pdf");

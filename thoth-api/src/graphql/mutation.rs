@@ -33,8 +33,8 @@ use crate::model::{
     endorsement::{Endorsement, EndorsementPolicy, NewEndorsement, PatchEndorsement},
     file::{
         CompleteFileUpload, File, FilePolicy, FileUpload, FileUploadResponse,
-        NewAdditionalResourceFileUpload, NewFileUpload, NewFrontcoverFileUpload,
-        NewPublicationFileUpload, NewWorkFeaturedVideoFileUpload,
+        NewAccessibilityReportFileUpload, NewAdditionalResourceFileUpload, NewFileUpload,
+        NewFrontcoverFileUpload, NewPublicationFileUpload, NewWorkFeaturedVideoFileUpload,
     },
     funding::{Funding, FundingPolicy, NewFunding, PatchFunding},
     imprint::{Imprint, ImprintPolicy, NewImprint, PatchImprint},
@@ -127,10 +127,10 @@ use crate::policy::{
     CreatePolicy, DeletePolicy, MovePolicy, PolicyContext, UpdatePolicy, UserAccess,
 };
 use crate::storage::{
-    additional_resource_cleanup_plan, build_cdn_url, copy_temp_object_to_final, delete_object,
-    head_object, probe_video_dimensions, publication_cleanup_plan, reconcile_replaced_object,
-    run_cleanup_plan_sync, temp_key, work_cleanup_plan, work_featured_video_cleanup_plan,
-    StorageConfig,
+    accessibility_report_cleanup_plan, additional_resource_cleanup_plan, build_cdn_url,
+    copy_temp_object_to_final, delete_object, head_object, probe_video_dimensions,
+    publication_cleanup_plan, reconcile_replaced_object, run_cleanup_plan_sync, temp_key,
+    work_cleanup_plan, work_featured_video_cleanup_plan, StorageConfig,
 };
 use juniper::IntoFieldError;
 use thoth_errors::{ThothError, ThothResult};
@@ -2011,6 +2011,53 @@ impl MutationRoot {
     }
 
     #[graphql(
+        description = "Start uploading an accessibility report (HTML or PDF) for a given publication. Completing the upload hosts the report on the publisher's CDN and sets the publication's accessibilityReportUrl to its address. Returns an upload session ID, a presigned S3 PUT URL, and required PUT headers."
+    )]
+    async fn init_accessibility_report_file_upload(
+        context: &Context,
+        #[graphql(description = "Input for starting an accessibility report upload")]
+        data: NewAccessibilityReportFileUpload,
+    ) -> FieldResult<FileUploadResponse> {
+        let publication: Publication = context.load_current(&data.publication_id)?;
+
+        let new_upload: NewFileUpload = data.into();
+        FilePolicy::can_create(context, &new_upload, Some(publication.publication_type))?;
+
+        let work: Work = context.load_current(&publication.work_id)?;
+        work.doi.ok_or(ThothError::WorkMissingDoiForFileUpload)?;
+
+        let imprint: Imprint = context.load_current(&work.imprint_id)?;
+        let storage_config = StorageConfig::from_imprint(&imprint)?;
+
+        new_upload
+            .create_upload_response(&context.db, context.s3_client(), &storage_config, 30)
+            .await
+            .map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Remove the hosted accessibility report of a publication: deletes the file from the publisher's CDN and clears the publication's accessibilityReportUrl when it still points at the hosted file. Returns the deleted file."
+    )]
+    fn delete_accessibility_report_file(
+        context: &Context,
+        #[graphql(description = "Thoth ID of the publication whose hosted report is removed")]
+        publication_id: Uuid,
+    ) -> FieldResult<File> {
+        let publication: Publication = context.load_current(&publication_id)?;
+        let file = File::accessibility_report_from_publication_id(&context.db, &publication_id)?
+            .ok_or(ThothError::EntityNotFound)?;
+        FilePolicy::can_delete(context, &file)?;
+
+        let cleanup_plan = accessibility_report_cleanup_plan(context.db(), &publication, &file)?;
+        let deleted_file = file.delete_accessibility_report(context, &publication)?;
+        if let Some(plan) = cleanup_plan {
+            run_cleanup_plan_sync(context.s3_client(), context.cloudfront_client(), plan);
+        }
+
+        Ok(deleted_file)
+    }
+
+    #[graphql(
         description = "Complete a file upload, validate it, and promote it to its final DOI-based location."
     )]
     async fn complete_file_upload(
@@ -2050,7 +2097,8 @@ impl MutationRoot {
                 Some(ResourceType::Video)
             }
             crate::model::file::FileType::Frontcover
-            | crate::model::file::FileType::Publication => None,
+            | crate::model::file::FileType::Publication
+            | crate::model::file::FileType::AccessibilityReport => None,
         };
         FilePolicy::can_complete_upload(
             context,
@@ -2077,7 +2125,7 @@ impl MutationRoot {
             None
         };
 
-        let canonical_key = file_upload.canonical_key(doi)?;
+        let canonical_key = file_upload.canonical_key(doi, publication.as_ref())?;
         let cdn_url = build_cdn_url(&storage_config.cdn_domain, &canonical_key);
 
         // Validate related metadata BEFORE the irreversible S3 copy and the file
