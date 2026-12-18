@@ -15,9 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
   - [1167](https://github.com/thoth-pub/thoth/issues/1167) - `createWork` and `updateWork` accept a licence only when `cc-license` 0.3.0 recognises it (Creative Commons licences, their real country versions, CC0 and the Public Domain Mark) and store its canonical URL; an update checks the licence only when it changes; the export server now names country versions and the Public Domain Mark
   - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
+  - [1161](https://github.com/thoth-pub/thoth/issues/1161) - ADR-0018 amended: the identity service account's key does not expire
 
 ### Fixed
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
+  - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
 
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
 ### Fixed
@@ -32,7 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [1144](https://github.com/thoth-pub/thoth/issues/1144) - `metricCitedWorks` lists a publisher's cited works with their citation counts, most cited first (served only while citations are served)
   - [1139](https://github.com/thoth-pub/thoth/issues/1139) - Superuser-only reads of who holds which publisher role in ZITADEL (off by default), the package-to-role matrix, and an optional rule (off by default) that counts `CDN_WRITE` only while the publisher's package allows it
 ### Changed
-  - [1161](https://github.com/thoth-pub/thoth/issues/1161) - ADR-0018 amended: the identity service account's key does not expire
   - [1142](https://github.com/thoth-pub/thoth/issues/1142) - The ZITADEL identity reads accept an empty listing that has no total, as the live service sends it
   - [1136](https://github.com/thoth-pub/thoth/issues/1136) - ADR-0018 amended with the results of the ZITADEL pre-implementation check
 
@@ -52,8 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [1116](https://github.com/thoth-pub/thoth/issues/1116) - Add a publisher's CMS URL: `Publisher.cmsUrl`, set or cleared only by superusers with `setPublisherCmsUrl`, independent of the subscription package
 ### Changed
   - [1111](https://github.com/thoth-pub/thoth/issues/1111) - Add [ADR-0018](docs/engineering/decisions/ADR-0018-thoth-managed-identity-administration.md), managing publisher user accounts through Thoth's API (documentation only; it authorizes no implementation)
-### Fixed
-  - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
 ### Removed
   - [1118](https://github.com/thoth-pub/thoth/issues/1118) - Drop the empty legacy distribution-job tables and their four enum types (the migration fails if any row is left); a local database holding legacy rows or a leftover `legacy_*` table must be rebuilt
 ### Security
