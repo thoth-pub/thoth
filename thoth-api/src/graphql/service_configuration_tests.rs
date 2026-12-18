@@ -166,8 +166,8 @@ fn seed_configuration(
 ///
 /// Since `B3` (#1094) a `SUPERUSER_API` write refuses to commit any
 /// `AutomaticPush` activation, so the GraphQL write-path tests activate only
-/// `PullFeed` or `Manual` platforms (`OCLC_KB`, `EX_LIBRIS_KB`,
-/// `SCIENCE_OPEN`). The refusal itself is pinned in `legacy_job_proof_tests`.
+/// `PullFeed` platforms (`OCLC_KB`, `EX_LIBRIS_KB`,
+/// `OAI_PMH`). The refusal itself is pinned in `legacy_job_proof_tests`.
 fn superuser_writer(pool: Arc<PgPool>, user_id: &str) -> Context {
     test_db::test_context_with_user(pool, test_db::test_superuser(user_id))
 }

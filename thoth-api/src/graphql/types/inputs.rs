@@ -151,6 +151,17 @@ impl Default for FundingOrderBy {
 
 #[derive(juniper::GraphQLInputObject)]
 #[graphql(
+    description = "Position of one work in the list of works ordered by updatedAtWithRelations and then workId, both ascending. Take both values from the last work of one page to ask for the next page"
+)]
+pub struct WorkListPositionInput {
+    #[graphql(description = "The updatedAtWithRelations of the work at this position")]
+    pub updated_at_with_relations: Timestamp,
+    #[graphql(description = "The workId of the work at this position")]
+    pub work_id: crate::model::Uuid,
+}
+
+#[derive(juniper::GraphQLInputObject)]
+#[graphql(
     description = "Timestamp and choice out of greater than/less than to use when filtering by a time field (e.g. updated_at)"
 )]
 pub struct TimeExpression {
