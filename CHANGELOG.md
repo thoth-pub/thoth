@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+  - [1177](https://github.com/thoth-pub/thoth/issues/1177) - `deleteWork` on a book also deletes its chapters that have no other parent, and a work with citation rows can be deleted (its citation rows are deleted with it)
 
 ## [[1.20.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.20.0) - 2026-12-18
 ### Added
@@ -22,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [1161](https://github.com/thoth-pub/thoth/issues/1161) - ADR-0018 amended: the identity service account's key does not expire
 
 ### Fixed
-  - [1177](https://github.com/thoth-pub/thoth/issues/1177) - `deleteWork` on a book also deletes its chapters that have no other parent, and a work with citation rows can be deleted (its citation rows are deleted with it)
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
   - [1101](https://github.com/thoth-pub/thoth/issues/1101) - Strip characters that are illegal in XML 1.0 (such as pasted control characters) from every ONIX and Crossref XML export, so they no longer make a Crossref deposit fail
 
