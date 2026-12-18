@@ -3054,6 +3054,171 @@ fn graphql_create_abstract_allows_canonical_short_and_long_for_same_work() {
 }
 
 #[test]
+fn graphql_works_and_books_filter_by_licence_openness() {
+    use crate::schema::work::dsl as work_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-works-licence-filter");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+
+    // A publisher of its own, so the lists below hold only these works.
+    let publisher = create_with_data(
+        &schema,
+        &context,
+        "createPublisher",
+        "NewPublisher",
+        "publisherId",
+        make_new_publisher(&unique("licence-filter-org")),
+    );
+    let publisher_id = json_uuid(&publisher["publisherId"]);
+    let imprint = create_with_data(
+        &schema,
+        &context,
+        "createImprint",
+        "NewImprint",
+        "imprintId",
+        make_new_imprint(publisher_id),
+    );
+    let imprint_id = json_uuid(&imprint["imprintId"]);
+
+    // Stored values as they exist in a database: canonical URLs, spellings
+    // from before licences were canonicalised, no licence, and values the
+    // write check now refuses. Each is written to the row directly.
+    let licences: [(Option<&str>, WorkType); 9] = [
+        (
+            Some("https://creativecommons.org/licenses/by/4.0/"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("https://creativecommons.org/licenses/by-nc-nd/4.0/"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("https://creativecommons.org/publicdomain/zero/1.0/"),
+            WorkType::BookChapter,
+        ),
+        (
+            Some("http://creativecommons.org/licenses/by/4.0"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("HTTP://www.CreativeCommons.org/licenses/BY-SA/4.0/?x=1#y"),
+            WorkType::Monograph,
+        ),
+        (None, WorkType::Monograph),
+        (None, WorkType::BookChapter),
+        (
+            Some("https://example.org/all-rights-reserved"),
+            WorkType::Monograph,
+        ),
+        (
+            Some("https://creativecommons.org/licenses/by/9.9/"),
+            WorkType::Monograph,
+        ),
+    ];
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    let works: Vec<(Uuid, bool, bool)> = licences
+        .iter()
+        .map(|(licence, work_type)| {
+            let doi = Doi::from_str(&format!(
+                "https://doi.org/10.1234/{}",
+                unique("licence-filter")
+            ))
+            .expect("Failed to build DOI");
+            let created = create_with_data(
+                &schema,
+                &context,
+                "createWork",
+                "NewWork",
+                "workId",
+                make_new_work(imprint_id, *work_type, doi),
+            );
+            let work_id = json_uuid(&created["workId"]);
+            diesel::update(work_dsl::work.filter(work_dsl::work_id.eq(work_id)))
+                .set(work_dsl::license.eq(*licence))
+                .execute(&mut connection)
+                .expect("Failed to store licence");
+            (
+                work_id,
+                crate::model::work::license_is_open(*licence),
+                *work_type != WorkType::BookChapter,
+            )
+        })
+        .collect();
+    drop(connection);
+    // The fixture holds open and closed works of both kinds.
+    assert_eq!(works.iter().filter(|(_, open, _)| *open).count(), 5);
+    assert_eq!(
+        works
+            .iter()
+            .filter(|(_, open, book)| !*open && *book)
+            .count(),
+        3
+    );
+
+    let query = r#"
+query($publishers: [Uuid!], $open: Boolean) {
+  works(publishers: $publishers, licenseIsOpen: $open, limit: 100) { workId licenseIsOpen }
+  books(publishers: $publishers, licenseIsOpen: $open, limit: 100) { workId licenseIsOpen }
+  workCount(publishers: $publishers, licenseIsOpen: $open)
+  bookCount(publishers: $publishers, licenseIsOpen: $open)
+}
+"#;
+    let ids = |value: &JsonValue| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = value
+            .as_array()
+            .expect("a list of works")
+            .iter()
+            .map(|work| json_uuid(&work["workId"]))
+            .collect();
+        ids.sort();
+        ids
+    };
+    let expected = |open: Option<bool>, books_only: bool| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = works
+            .iter()
+            .filter(|(_, is_open, is_book)| {
+                open.is_none_or(|open| open == *is_open) && (!books_only || *is_book)
+            })
+            .map(|(work_id, _, _)| *work_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    for open in [Some(true), Some(false), None] {
+        let mut vars = Variables::new();
+        insert_var(&mut vars, "publishers", vec![publisher_id]);
+        if let Some(open) = open {
+            insert_var(&mut vars, "open", open);
+        }
+        let data = execute_graphql(&schema, &context, query, Some(vars));
+        assert_eq!(ids(&data["works"]), expected(open, false), "works {open:?}");
+        assert_eq!(ids(&data["books"]), expected(open, true), "books {open:?}");
+        assert_eq!(
+            data["workCount"].as_i64(),
+            Some(expected(open, false).len() as i64),
+            "workCount {open:?}"
+        );
+        assert_eq!(
+            data["bookCount"].as_i64(),
+            Some(expected(open, true).len() as i64),
+            "bookCount {open:?}"
+        );
+        // The filter and the field agree on every work returned.
+        if let Some(open) = open {
+            for list in [&data["works"], &data["books"]] {
+                for work in list.as_array().expect("a list of works") {
+                    assert_eq!(work["licenseIsOpen"], JsonValue::Bool(open), "{work}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn graphql_work_writes_store_the_canonical_licence_and_refuse_unsupported_ones() {
     use crate::schema::work::dsl as work_dsl;
     use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
