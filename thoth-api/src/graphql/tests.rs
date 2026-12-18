@@ -3054,6 +3054,218 @@ fn graphql_create_abstract_allows_canonical_short_and_long_for_same_work() {
 }
 
 #[test]
+fn graphql_work_writes_store_the_canonical_licence_and_refuse_unsupported_ones() {
+    use crate::schema::work::dsl as work_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-work-licence-validation");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+    let canonical = "https://creativecommons.org/licenses/by-nc-nd/3.0/de/";
+    let new_doi = |label: &str| {
+        Doi::from_str(&format!("https://doi.org/10.1234/{}", unique(label)))
+            .expect("Failed to build DOI")
+    };
+
+    // Create: another spelling of a supported licence is stored canonically.
+    let mut new_work = make_new_work(
+        seed.imprint_id,
+        WorkType::Monograph,
+        new_doi("work-licence-create"),
+    );
+    new_work.license = Some("HTTP://www.creativecommons.org/licenses/BY-NC-ND/3.0/de".to_string());
+    let created = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId license licenseIsOpen",
+        new_work,
+    );
+    let work_id = json_uuid(&created["workId"]);
+    assert_eq!(created["license"], JsonValue::String(canonical.to_string()));
+    assert_eq!(created["licenseIsOpen"], JsonValue::Bool(true));
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    assert_eq!(stored.license.as_deref(), Some(canonical));
+
+    // Create: an unsupported licence is refused and no work is stored.
+    let refused_doi = new_doi("work-licence-refused");
+    let mut refused = make_new_work(seed.imprint_id, WorkType::Monograph, refused_doi.clone());
+    refused.license = Some("https://example.org/terms".to_string());
+    let mut vars = Variables::new();
+    insert_var(&mut vars, "data", refused);
+    let (_, errors) = block_on_graphql(juniper::execute(
+        "mutation($data: NewWork!) { createWork(data: $data) { workId } }",
+        None,
+        &schema,
+        &vars,
+        &context,
+    ))
+    .expect("GraphQL execution should succeed with a validation error");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].error().message(),
+        "https://example.org/terms is not a supported license. License must be empty or the URL of a Creative Commons license or public domain tool."
+    );
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    let refused_rows: i64 = work_dsl::work
+        .filter(work_dsl::doi.eq(refused_doi))
+        .count()
+        .get_result(&mut connection)
+        .expect("Failed to count works");
+    assert_eq!(refused_rows, 0);
+
+    // A value stored before the check existed survives an unrelated edit.
+    let legacy = "https://example.org/legacy-terms";
+    diesel::update(work_dsl::work.filter(work_dsl::work_id.eq(work_id)))
+        .set(work_dsl::license.eq(legacy))
+        .execute(&mut connection)
+        .expect("Failed to store legacy licence");
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    let mut patch: PatchWork = stored.clone().into();
+    patch.place = Some("Somewhere Else".to_string());
+    let updated = update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "place license licenseIsOpen",
+        patch,
+    );
+    assert_eq!(
+        updated["place"],
+        JsonValue::String("Somewhere Else".to_string())
+    );
+    assert_eq!(updated["license"], JsonValue::String(legacy.to_string()));
+    assert_eq!(updated["licenseIsOpen"], JsonValue::Bool(false));
+
+    // Changing it to another unsupported value is refused and nothing is written.
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    let mut patch: PatchWork = stored.clone().into();
+    patch.license = Some("https://example.org/other-terms".to_string());
+    patch.place = Some("Not Stored".to_string());
+    let mut vars = Variables::new();
+    insert_var(&mut vars, "data", patch);
+    let (_, errors) = block_on_graphql(juniper::execute(
+        "mutation($data: PatchWork!) { updateWork(data: $data) { workId } }",
+        None,
+        &schema,
+        &vars,
+        &context,
+    ))
+    .expect("GraphQL execution should succeed with a validation error");
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0]
+            .error()
+            .message()
+            .starts_with("https://example.org/other-terms is not a supported license."),
+        "{:?}",
+        errors[0]
+    );
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    assert_eq!(stored.license.as_deref(), Some(legacy));
+    assert_eq!(stored.place.as_deref(), Some("Somewhere Else"));
+
+    // Changing it to a supported licence stores the canonical URL.
+    let mut patch: PatchWork = stored.clone().into();
+    patch.license = Some("http://creativecommons.org/publicdomain/mark/1.0".to_string());
+    let updated = update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "license licenseIsOpen",
+        patch,
+    );
+    assert_eq!(
+        updated["license"],
+        JsonValue::String("https://creativecommons.org/publicdomain/mark/1.0/".to_string())
+    );
+    assert_eq!(updated["licenseIsOpen"], JsonValue::Bool(true));
+
+    // Removing the licence is always allowed.
+    let stored = Work::from_id(pool.as_ref(), &work_id).expect("Failed to fetch work");
+    let mut patch: PatchWork = stored.into();
+    patch.license = None;
+    let updated = update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "license",
+        patch,
+    );
+    assert!(updated["license"].is_null());
+}
+
+#[test]
+fn graphql_update_work_child_sync_keeps_a_chapter_legacy_licence() {
+    use crate::schema::work::dsl as work_dsl;
+    use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+
+    let (_guard, pool) = test_db::setup_test_db();
+    let schema = create_schema();
+    let superuser = test_db::test_superuser("user-work-licence-child-sync");
+    let context = test_db::test_context_with_user(pool.clone(), superuser);
+    let seed = seed_data(&schema, &context);
+
+    let chapter = create_with_data(
+        &schema,
+        &context,
+        "createWork",
+        "NewWork",
+        "workId",
+        make_new_work(
+            seed.imprint_id,
+            WorkType::BookChapter,
+            Doi::from_str(&format!(
+                "https://doi.org/10.1234/{}",
+                unique("work-licence-child-sync")
+            ))
+            .expect("Failed to build DOI"),
+        ),
+    );
+    let chapter_id = json_uuid(&chapter["workId"]);
+    let mut relation = make_new_work_relation(seed.book_work_id, chapter_id, 9);
+    relation.relation_type = RelationType::HasChild;
+    create_with_data(
+        &schema,
+        &context,
+        "createWorkRelation",
+        "NewWorkRelation",
+        "workRelationId",
+        relation,
+    );
+
+    let legacy = "https://example.org/legacy-terms";
+    let mut connection = pool.get().expect("Failed to get DB connection");
+    diesel::update(work_dsl::work.filter(work_dsl::work_id.eq(chapter_id)))
+        .set(work_dsl::license.eq(legacy))
+        .execute(&mut connection)
+        .expect("Failed to store legacy licence");
+
+    let book = Work::from_id(pool.as_ref(), &seed.book_work_id).expect("Failed to fetch book");
+    let new_date = NaiveDate::from_ymd_opt(2021, 2, 3).unwrap();
+    let mut patch: PatchWork = book.into();
+    patch.publication_date = Some(new_date.into());
+    update_with_data(
+        &schema,
+        &context,
+        "updateWork",
+        "PatchWork",
+        "workId",
+        patch,
+    );
+
+    let chapter = Work::from_id(pool.as_ref(), &chapter_id).expect("Failed to fetch chapter");
+    assert_eq!(chapter.publication_date, Some(new_date));
+    assert_eq!(chapter.license.as_deref(), Some(legacy));
+}
+
+#[test]
 fn graphql_create_publication_normalises_hyphenless_isbn() {
     let (_guard, pool) = test_db::setup_test_db();
     let schema = create_schema();

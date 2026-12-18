@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
 
 ### Changed
+  - [1167](https://github.com/thoth-pub/thoth/issues/1167) - `createWork` and `updateWork` accept a licence only when `cc-license` 0.3.0 recognises it (Creative Commons licences, their real country versions, CC0 and the Public Domain Mark) and store its canonical URL; an update checks the licence only when it changes; the export server now names country versions and the Public Domain Mark
   - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
 
 ### Fixed

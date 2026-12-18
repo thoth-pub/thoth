@@ -384,6 +384,8 @@ impl MutationRoot {
         #[graphql(description = "Values for work to be created")] data: NewWork,
     ) -> FieldResult<Work> {
         WorkPolicy::can_create(context, &data, ())?;
+        let mut data = data;
+        data.canonicalize_license()?;
         Work::create(&context.db, &data).map_err(Into::into)
     }
 
@@ -953,6 +955,8 @@ impl MutationRoot {
     ) -> FieldResult<Work> {
         let work = context.load_current(&data.work_id)?;
         WorkPolicy::can_update(context, &work, &data, ())?;
+        let mut data = data;
+        data.canonicalize_license(&work)?;
 
         // update the work and, if it succeeds, synchronise its children statuses and pub. date
         let w = work.update(context, &data)?;
