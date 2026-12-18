@@ -809,19 +809,6 @@ impl FileUpload {
         Ok((file, old_object_key))
     }
 
-    /// Validate, WITHOUT writing, everything `sync_related_metadata` will later
-    /// enforce, so a predictable validation failure aborts the upload before any
-    /// irreversible side effect (copying the temp object to its final canonical
-    /// key, inserting the file record). Without this, such a failure leaves an
-    /// orphaned file record and/or S3 object while reporting failure, because
-    /// `complete_file_upload` copies the object and persists the record before
-    /// `sync_related_metadata` runs, and the two are not in one transaction.
-    ///
-    /// Only publication uploads currently have a pre-commit check to mirror: the
-    /// canonical Thoth location that `sync_related_metadata` upserts must, for a
-    /// digital publication, carry both a landing page and a full-text URL. The
-    /// landing page comes from `work.landing_page` and the full-text URL is the
-    /// CDN URL, so both are known here.
     /// Refuse an accessibility report whose canonical key another file holds.
     ///
     /// The key names the publication by its type, and a type can change, so
@@ -858,6 +845,19 @@ impl FileUpload {
         }
     }
 
+    /// Validate, WITHOUT writing, everything `sync_related_metadata` will later
+    /// enforce, so a predictable validation failure aborts the upload before any
+    /// irreversible side effect (copying the temp object to its final canonical
+    /// key, inserting the file record). Without this, such a failure leaves an
+    /// orphaned file record and/or S3 object while reporting failure, because
+    /// `complete_file_upload` copies the object and persists the record before
+    /// `sync_related_metadata` runs, and the two are not in one transaction.
+    ///
+    /// Only publication uploads currently have a pre-commit check to mirror: the
+    /// canonical Thoth location that `sync_related_metadata` upserts must, for a
+    /// digital publication, carry both a landing page and a full-text URL. The
+    /// landing page comes from `work.landing_page` and the full-text URL is the
+    /// CDN URL, so both are known here.
     pub(crate) fn precheck_related_metadata<C: PolicyContext>(
         &self,
         ctx: &C,
