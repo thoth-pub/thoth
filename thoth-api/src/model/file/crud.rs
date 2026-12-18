@@ -845,6 +845,26 @@ impl FileUpload {
             };
             probe.canonical_record_complete(ctx.db())?;
         }
+        if let FileType::AccessibilityReport = self.file_type {
+            // The key names the publication by its type, and a type can change,
+            // so another publication of the work may still hold this address
+            // (its report was hosted while it had this type). The copy would
+            // overwrite that object before the insert fails, so refuse first.
+            use crate::schema::file::dsl;
+
+            let own_file_id = self.existing_file(ctx.db())?.map(|file| file.file_id);
+            let mut connection = ctx.db().get()?;
+            let holders = dsl::file
+                .filter(dsl::cdn_url.eq(cdn_url))
+                .select(dsl::file_id)
+                .load::<Uuid>(&mut connection)
+                .map_err(ThothError::from)?;
+            if holders.iter().any(|file_id| Some(*file_id) != own_file_id) {
+                return Err(ThothError::DatabaseConstraintError(
+                    "A file with this object key already exists.".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -918,8 +938,7 @@ impl FileUpload {
                     .publication_id
                     .ok_or(ThothError::AccessibilityReportFileUploadMissingPublicationId)?;
                 let publication: Publication = ctx.load_current(&publication_id)?;
-                // Only the report URL changes, and no database rule constrains it,
-                // so there is nothing to pre-check before the object is copied.
+                // Only the report URL changes, and no database rule constrains it.
                 let patch = accessibility_report_url_patch(&publication, Some(cdn_url.to_string()));
                 publication.update(ctx, &patch)?;
             }

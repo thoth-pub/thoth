@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
   - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
-  - [1171](https://github.com/thoth-pub/thoth/issues/1171) - Publishers with Thoth Hosting can upload a publication's accessibility report (HTML or PDF) with `initAccessibilityReportFileUpload`, which sets `accessibilityReportUrl`, and remove it with `deleteAccessibilityReportFile`
+  - [1171](https://github.com/thoth-pub/thoth/issues/1171) - Publishers with Thoth Hosting can upload a publication's accessibility report (HTML or PDF) with `initAccessibilityReportFileUpload`, which sets `accessibilityReportUrl`, read it with `Publication.accessibilityReportFile` (new `FileType` value `ACCESSIBILITY_REPORT`) and remove it with `deleteAccessibilityReportFile`
 
 ### Changed
   - [1167](https://github.com/thoth-pub/thoth/issues/1167) - `createWork` and `updateWork` accept a licence only when `cc-license` 0.3.0 recognises it (Creative Commons licences, their real country versions, CC0 and the Public Domain Mark) and store its canonical URL; an update checks the licence only when it changes; the export server now names country versions and the Public Domain Mark

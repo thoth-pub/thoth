@@ -2179,8 +2179,8 @@ mod crud {
         .expect("Failed to create report upload");
 
         let report_url = "https://cdn.example.org/10.1234/abc/def_pdf_accessibility-report.html";
-        // Nothing about a report can fail the metadata step, so the pre-check passes
-        // even for a work with no landing page.
+        // The pre-check passes even for a work with no landing page: the report
+        // sets no location.
         upload
             .precheck_related_metadata(&ctx, &work, report_url)
             .expect("precheck should pass for a report");
@@ -2204,6 +2204,66 @@ mod crud {
         let refreshed_work =
             Work::from_id(pool.as_ref(), &work.work_id).expect("Failed to reload work");
         assert_eq!(refreshed_work.cover_url, work.cover_url);
+    }
+
+    // A publication's type can change, so another publication of the work may
+    // still hold the address a new report would get. The pre-check must refuse
+    // BEFORE the S3 copy, which would otherwise overwrite the other report.
+    #[test]
+    fn accessibility_report_precheck_refuses_an_address_another_file_holds() {
+        let (_guard, pool) = setup_test_db();
+
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+        let work = create_work(pool.as_ref(), &imprint);
+        let publication = create_pdf_publication(pool.as_ref(), work.work_id);
+        let other_work = create_work(pool.as_ref(), &imprint);
+        let other_publication = create_pdf_publication(pool.as_ref(), other_work.work_id);
+        let ctx = report_test_context(&pool, &publisher);
+
+        let key = "10.1234/abc/def_pdf_accessibility-report.html";
+        let url = "https://cdn.example.org/10.1234/abc/def_pdf_accessibility-report.html";
+        File::create(
+            pool.as_ref(),
+            &make_new_accessibility_report_file(publication.publication_id, key),
+        )
+        .expect("Failed to create report file");
+
+        // The holder itself may replace its report at the same address.
+        let own_upload = FileUpload::create(
+            pool.as_ref(),
+            &make_new_accessibility_report_upload(publication.publication_id, "html", "text/html"),
+        )
+        .expect("Failed to create report upload");
+        own_upload
+            .precheck_related_metadata(&ctx, &work, url)
+            .expect("the holder may replace its own report");
+
+        // Another publication may not take it.
+        let other_upload = FileUpload::create(
+            pool.as_ref(),
+            &make_new_accessibility_report_upload(
+                other_publication.publication_id,
+                "html",
+                "text/html",
+            ),
+        )
+        .expect("Failed to create report upload");
+        assert_eq!(
+            other_upload
+                .precheck_related_metadata(&ctx, &work, url)
+                .unwrap_err(),
+            ThothError::DatabaseConstraintError(
+                "A file with this object key already exists.".into()
+            )
+        );
+        other_upload
+            .precheck_related_metadata(
+                &ctx,
+                &work,
+                "https://cdn.example.org/10.1234/abc/def_epub_accessibility-report.html",
+            )
+            .expect("a free address passes");
     }
 
     #[test]
