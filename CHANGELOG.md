@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [[1.20.0]](https://github.com/thoth-pub/thoth/releases/tag/v1.20.0) - 2026-12-18
 ### Added
   - [1172](https://github.com/thoth-pub/thoth/issues/1172) - Add a `licenseIsOpen` filter to the `works`, `books`, `workCount` and `bookCount` queries
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
