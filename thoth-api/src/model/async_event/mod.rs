@@ -9,4 +9,4 @@ mod rows;
 #[cfg(test)]
 mod rows17;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

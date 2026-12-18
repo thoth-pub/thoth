@@ -14,7 +14,7 @@ use crate::model::tests::db::{
 };
 
 #[derive(QueryableByName)]
-pub(super) struct Count {
+pub(crate) struct Count {
     #[diesel(sql_type = BigInt)]
     n: i64,
 }
@@ -25,18 +25,18 @@ struct Line {
     line: String,
 }
 
-pub(super) fn connect() -> PgConnection {
+pub(crate) fn connect() -> PgConnection {
     PgConnection::establish(&test_db_url()).expect("a connection")
 }
 
-pub(super) fn count(connection: &mut PgConnection, sql: &str) -> i64 {
+pub(crate) fn count(connection: &mut PgConnection, sql: &str) -> i64 {
     diesel::sql_query(sql)
         .get_result::<Count>(connection)
         .expect("a count")
         .n
 }
 
-pub(super) fn deadlocks(connection: &mut PgConnection) -> i64 {
+pub(crate) fn deadlocks(connection: &mut PgConnection) -> i64 {
     connection
         .batch_execute("SELECT pg_stat_clear_snapshot()")
         .ok();
@@ -46,7 +46,7 @@ pub(super) fn deadlocks(connection: &mut PgConnection) -> i64 {
     )
 }
 
-pub(super) fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
+pub(crate) fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
     diesel::sql_query(sql)
         .load::<Line>(connection)
         .expect("lines")
@@ -55,7 +55,7 @@ pub(super) fn lines(connection: &mut PgConnection, sql: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn emission(connection: &mut PgConnection, enabled: bool) {
+pub(crate) fn emission(connection: &mut PgConnection, enabled: bool) {
     connection
         .batch_execute(&format!(
             "UPDATE async_event_kind SET emission_enabled = {enabled}"
@@ -63,7 +63,7 @@ pub(super) fn emission(connection: &mut PgConnection, enabled: bool) {
         .expect("the flag");
 }
 
-pub(super) fn events(connection: &mut PgConnection, kind: &str) -> i64 {
+pub(crate) fn events(connection: &mut PgConnection, kind: &str) -> i64 {
     count(
         connection,
         &format!("SELECT count(*) AS n FROM async_event WHERE event_kind = '{kind}'"),

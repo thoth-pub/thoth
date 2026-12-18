@@ -433,3 +433,45 @@ pub fn emission_state(pool: &PgPool) -> ThothResult<Vec<EmissionKindState>> {
     .load::<EmissionKindState>(&mut connection)
     .map_err(internal)
 }
+
+/// `async_event_set_emission_versions` (spec 5.5): the producer emission set of a kind.
+pub fn set_emission_versions(
+    pool: &PgPool,
+    audit: &Audit,
+    kind: &str,
+    versions: &[i16],
+) -> ThothResult<EmissionOutcome> {
+    let Audit {
+        request_id,
+        actor,
+        authority,
+        reason,
+    } = audit.clone();
+    let input = serde_json::json!({"kind": kind, "versions": versions});
+    let mut connection = pool
+        .get()
+        .map_err(|error| ThothError::InternalError(error.to_string()))?;
+    let command = match open_command(
+        &mut connection,
+        "SET_EMISSION_VERSIONS",
+        request_id,
+        actor,
+        authority,
+        reason,
+        &input,
+    ) {
+        Ok(id) => id,
+        Err(refusal) => return Ok(refusal),
+    };
+    let text = diesel::sql_query(
+        "SELECT async_event_set_emission_versions($1, $2::smallint[], $3, $4, $5, $6::uuid)::text AS value",
+    )
+    .bind::<Text, _>(kind)
+    .bind::<diesel::sql_types::Array<diesel::sql_types::SmallInt>, _>(versions.to_vec())
+    .bind::<Text, _>(actor)
+    .bind::<Text, _>(authority)
+    .bind::<Text, _>(reason)
+    .bind::<Text, _>(command.to_string())
+    .get_result::<Json>(&mut connection);
+    decide(&mut connection, command, text)
+}
