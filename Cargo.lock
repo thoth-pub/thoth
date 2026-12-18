@@ -3311,7 +3311,8 @@ dependencies = [
 [[package]]
 name = "oai-pmh-rs"
 version = "0.3.0"
-source = "git+https://github.com/thoth-pub/oai-pmh-rs?rev=432da9a1dcfe8f02d365a9119193e085b9b29018#432da9a1dcfe8f02d365a9119193e085b9b29018"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08f8031d2a72b76be94ff42039af63b93757d64890e725186c48fe4315a17bb4"
 dependencies = [
  "actix-web",
  "async-trait",
