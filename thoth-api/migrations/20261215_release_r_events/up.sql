@@ -705,7 +705,8 @@ CREATE TABLE async_route_pair (
     disposition_basis async_disposition_basis,
     dispositioned_at timestamptz,
     disposition_command uuid REFERENCES async_route_command (command_id),
-    job_id uuid REFERENCES async_job (async_job_id),
+    -- no foreign key: the previous image's test reset reverts migrations that drop async_job; R3 decides the constraint
+    job_id uuid,
     selected_revision_id uuid REFERENCES async_route_revision (revision_id),
     member_input jsonb CHECK (member_input IS NULL OR (jsonb_typeof(member_input) = 'object' AND octet_length(member_input::text) <= 4096)),
     covering_ref text,
