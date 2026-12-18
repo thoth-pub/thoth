@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+  - [742](https://github.com/thoth-pub/thoth/pull/742) - Add an OAI-PMH repository (`thoth start oai-api`) serving active and superseded works as `oai_dc`, `oai_openaire` and `marcxml` and announcing withdrawn works as deleted records, with the Dublin Core and OpenAIRE export specifications behind it
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Add an `after` position (`WorkListPositionInput`) to the `works` and `books` queries, to page by position instead of offset
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Expose a publisher over OAI-PMH only while its package grants `OAI_PMH` and it has the new `OAI_PMH` distribution platform enabled, and only its works with an open licence (`licenseIsOpen`); add the public `oaiPmhPublishers` query
   - [1172](https://github.com/thoth-pub/thoth/issues/1172) - Add a `licenseIsOpen` filter to the `works`, `books`, `workCount` and `bookCount` queries
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
   - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
@@ -17,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
+
+### Removed
+  - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Remove the `SCIENCE_OPEN`, `CAMBRIDGE_UNIVERSITY_LIBRARY` and `FIGSHARE` distribution platforms; the migration refuses to run while a publisher still has one of them enabled
 
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
 ### Fixed

@@ -6,6 +6,7 @@ Approved content head: `44e6f821535fbee56c830dd6eda237fc6d06fbfd`
 Independent review: `4881233664` (`APPROVED`)
 CTO approval: `4881279067`
 Approval date: 2026-08-07
+Amendment 1: 2026-12-16, decided by Javi, CTO (section 13): `OAI_PMH` added; `SCIENCE_OPEN`, `CAMBRIDGE_UNIVERSITY_LIBRARY` and `FIGSHARE` removed; 15 values
 Repository authority: established through ADR-01 implementation PR
 [#783](https://github.com/thoth-pub/thoth/pull/783), merge commit
 `299b0eff3b9ac10cc0a3a7024ab311ddb135b7eb`, merged 2026-08-07T10:02:34Z
@@ -508,3 +509,57 @@ ADR-01 dependency is therefore satisfied, but `BE-02` remains blocked and
 unauthorized pending its own approved bounded specification and explicit
 implementation authorization. Post-merge control closeout is recorded by
 [ADR-01-CLOSEOUT-01](../ai-delivery/tasks/ADR-01-CLOSEOUT-01.md).
+
+## 13. Amendment 1 (2026-12-16): OAI-PMH added, three destinations retired
+
+Decided by Javi, CTO, on 2026-12-16 in the project thread of issue
+[#1165](https://github.com/thoth-pub/thoth/issues/1165): asked how a
+publisher switches OAI-PMH on, he answered "Add it as a new platform. but
+since you're editing the enum, remove these entries: ScienceOpen, Cambridge
+Uni Library, Figshare". This amendment takes effect when the pull request
+that carries it is merged. Sections 1 to 12 are left as approved; where they
+differ from this section, this section wins.
+
+The inventory has 15 values. In canonical order: `INTERNET_ARCHIVE`, `OAPEN`,
+`DOAB`, `CROSSREF`, `ZENODO`, `PROJECT_MUSE`, `JSTOR`, `EBSCO_HOST`,
+`PROQUEST_EBOOK_CENTRAL`, `GOOGLE_PLAY`, `BKCI`, `OCLC_KB`, `EX_LIBRIS_KB`,
+`JISC_NBK`, `OAI_PMH`.
+
+### 13.1 `OAI_PMH` added
+
+| Value | Display label | Back catalogue | Linked group | Profile | Readiness | Assignable |
+|---|---|---|---|---|---|---|
+| `OAI_PMH` | OAI-PMH | pull feed | none | `OAI_PMH_REPOSITORY` | active | yes |
+
+The evidence matrix recorded OAI-PMH as a harvest protocol and not a
+destination. It becomes an inventory value so that a publisher opts in through
+the same service configuration as every other destination, instead of through
+a second switch. Enabling it creates no job and pushes nothing.
+
+A publisher's works are exposed by Thoth's OAI-PMH repository only while both
+hold: its package grants the `OAI_PMH` capability (ADR-0001: Obelisk, Sphinx
+and Pyramid, never Oasis), and its `OAI_PMH` assignment is enabled. Either
+alone exposes nothing. The rule is read on every request (the public
+`oaiPmhPublishers` query), so a downgrade to Oasis or a disabled assignment
+hides the publisher's records at once. The repository declares
+`deletedRecord` as `no`, so harvesters are not told about records that
+disappear. Only active works are exposed. The open-licence rule of
+`docs/publisher-services/decisions.md` is not enforced yet (it waits for
+`LIC-02`).
+
+### 13.2 `SCIENCE_OPEN`, `CAMBRIDGE_UNIVERSITY_LIBRARY` and `FIGSHARE` removed
+
+The three values, their descriptors and the profiles `SCIENCEOPEN_FTP`,
+`CUL_SWORD` and `FIGSHARE_API` leave the inventory. Cambridge University
+Library and Figshare were already retired in `thoth-dissemination` (v1.10.0).
+`SCIENCE_OPEN` was the only `Manual` destination, so section 4.9 now lists
+none; `MANUAL` stays in the `BackCatalogueBehaviour` vocabulary.
+
+PostgreSQL cannot drop an enum label, so migration `20261216_v1.20.0`
+rebuilds the type. It refuses to run while any publisher has one of the three
+enabled (disable them first with `replacePublisherServiceConfiguration`, so
+the change is audited) and deletes their disabled assignment rows. The audit
+history keeps the three names in its JSON states; the
+`publisher-services migration-backfill` command, which reads those states as
+typed values, can no longer read a history row that names one of them.
+`LocationPlatform` is a separate enum and is unchanged.

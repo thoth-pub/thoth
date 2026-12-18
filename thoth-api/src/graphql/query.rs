@@ -3,7 +3,7 @@ use juniper::{FieldError, FieldResult};
 
 use super::types::inputs::{
     ContributionOrderBy, FundingOrderBy, IssueOrderBy, LanguageOrderBy, PriceOrderBy,
-    SubjectOrderBy, TimeExpression,
+    SubjectOrderBy, TimeExpression, WorkListPositionInput,
 };
 use crate::graphql::types::async_job::{
     AsyncJob, AsyncJobClaimInput, AsyncJobDetail, AsyncJobExecutorActivity, AsyncJobFilterInput,
@@ -157,6 +157,10 @@ impl QueryRoot {
         )]
         updated_at_with_relations: Option<TimeExpression>,
         #[graphql(
+            description = "If set, only shows the results that come after this position, ordered by updatedAtWithRelations and then workId, both ascending, whatever `order` says. Pass the values of the last work of a page to get the next page; unlike `offset`, this never skips a work when others are updated between pages"
+        )]
+        after: Option<WorkListPositionInput>,
+        #[graphql(
             description = "If true, only shows results whose licence is recognised as open (the works whose licenseIsOpen is true); if false, only the others, works without a licence included"
         )]
         license_is_open: Option<bool>,
@@ -164,6 +168,22 @@ impl QueryRoot {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
+        }
+        if let Some(after) = after {
+            return Work::all_after_cursor(
+                &context.db,
+                limit.unwrap_or_default(),
+                offset.unwrap_or_default(),
+                (after.updated_at_with_relations, after.work_id),
+                filter,
+                publishers.unwrap_or_default(),
+                work_types.unwrap_or_default(),
+                statuses,
+                publication_date,
+                updated_at_with_relations,
+                license_is_open,
+            )
+            .map_err(Into::into);
         }
         Work::all_by_license(
             &context.db,
@@ -311,6 +331,10 @@ impl QueryRoot {
         )]
         updated_at_with_relations: Option<TimeExpression>,
         #[graphql(
+            description = "If set, only shows the results that come after this position, ordered by updatedAtWithRelations and then workId, both ascending, whatever `order` says. Pass the values of the last work of a page to get the next page; unlike `offset`, this never skips a work when others are updated between pages"
+        )]
+        after: Option<WorkListPositionInput>,
+        #[graphql(
             description = "If true, only shows results whose licence is recognised as open (the works whose licenseIsOpen is true); if false, only the others, works without a licence included"
         )]
         license_is_open: Option<bool>,
@@ -318,6 +342,27 @@ impl QueryRoot {
         let mut statuses = work_statuses.unwrap_or_default();
         if let Some(status) = work_status {
             statuses.push(status);
+        }
+        if let Some(after) = after {
+            return Work::all_after_cursor(
+                &context.db,
+                limit.unwrap_or_default(),
+                offset.unwrap_or_default(),
+                (after.updated_at_with_relations, after.work_id),
+                filter,
+                publishers.unwrap_or_default(),
+                vec![
+                    WorkType::Monograph,
+                    WorkType::EditedBook,
+                    WorkType::Textbook,
+                    WorkType::JournalIssue,
+                ],
+                statuses,
+                publication_date,
+                updated_at_with_relations,
+                license_is_open,
+            )
+            .map_err(Into::into);
         }
         Work::all_by_license(
             &context.db,
@@ -704,7 +749,7 @@ impl QueryRoot {
     }
 
     #[graphql(
-        description = "Query the list of publishers with an enabled assignment for a distribution platform"
+        description = "Query the list of publishers with an enabled assignment for a distribution platform. For OAI_PMH, only publishers whose package grants it are included"
     )]
     fn publishers_by_distribution_platform(
         context: &Context,
@@ -729,7 +774,7 @@ impl QueryRoot {
     }
 
     #[graphql(
-        description = "Get the total number of publishers with an enabled assignment for a distribution platform"
+        description = "Get the total number of publishers with an enabled assignment for a distribution platform. For OAI_PMH, only publishers whose package grants it are counted"
     )]
     fn publisher_count_by_distribution_platform(
         context: &Context,
@@ -737,6 +782,13 @@ impl QueryRoot {
         platform: DistributionPlatform,
     ) -> FieldResult<i32> {
         Publisher::count_by_distribution_platform(&context.db, platform).map_err(Into::into)
+    }
+
+    #[graphql(
+        description = "Query the publishers whose works Thoth's OAI-PMH repository exposes: those whose package grants OAI_PMH and that have the OAI_PMH distribution platform enabled, ordered by publisher ID. The list is complete, not paginated"
+    )]
+    fn oai_pmh_publishers(context: &Context) -> FieldResult<Vec<Publisher>> {
+        Publisher::all_oai_pmh_exposed(&context.db).map_err(Into::into)
     }
 
     #[graphql(

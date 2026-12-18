@@ -38,7 +38,7 @@ No task moves to `READY` without an approved specification, architecture depende
 | DIS-01 API discovery/comparison | `thoth-dissemination` | HIGH | BLOCKED | `develop` / `develop` | BE-02 (CLOSED, satisfied); MIG-01; BR-DIS-01 or exception | #765 | TBD | NOT STARTED |
 | DIS-02 Back-catalogue worker | `thoth-dissemination` | CRITICAL | BLOCKED | `develop` / `develop` | BE-04; DIS-01 clean comparison; production controls | #765 | TBD | NOT STARTED |
 | EXP-01 OCLC KBART index | `thoth` | MEDIUM | BLOCKED | `develop` / `develop` | BE-02 (CLOSED, satisfied); ADR-01 OCLC decision; own approved bounded specification | #765 | TBD | NOT STARTED |
-| OAI-01 Package/licence gating | `thoth` | HIGH | BLOCKED | fresh task branch; target decided after divergence review | BE-01; LIC-02; resolve design/target-policy branch conflict; its own approved bounded specification | #765 | TBD | NOT STARTED |
+| OAI-01 Package/licence gating | `thoth` | HIGH | IN REVIEW (package and platform gate, and the open-licence rule) | `feature/oai-pmh-http` (PR #742), merged up to `develop` on 2026-12-17 | BE-01, BE-02, BE-03 (CLOSED, satisfied); `Work.licenseIsOpen` (#1168, merged) | #1165 | #742 | Gate on package capability plus the `OAI_PMH` platform (ADR-0004 amendment 1) and on an open licence implemented; merge needs CTO go |
 | OPS-01 Monitoring/runbooks/cleanup | multiple | HIGH | BLOCKED | repository-local task branches | implemented components; runtime ownership | #765 | TBD | NOT STARTED |
 | E2E-01 Full workflow verification | multiple | HIGH | BLOCKED | controlled acceptance run | all activated components; pilot; rollback | #765 | TBD | NOT STARTED |
 
