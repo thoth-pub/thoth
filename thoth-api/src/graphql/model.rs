@@ -1273,6 +1273,14 @@ impl Publication {
         File::from_publication_id(&context.db, &self.publication_id).map_err(Into::into)
     }
 
+    #[graphql(
+        description = "Get the accessibility report hosted on the publisher's CDN for this publication, if one was uploaded"
+    )]
+    pub fn accessibility_report_file(&self, context: &Context) -> FieldResult<Option<File>> {
+        File::accessibility_report_from_publication_id(&context.db, &self.publication_id)
+            .map_err(Into::into)
+    }
+
     #[graphql(description = "Get the work to which this publication belongs")]
     pub fn work(&self, context: &Context) -> FieldResult<Work> {
         Work::from_id(&context.db, &self.work_id).map_err(Into::into)
@@ -1290,7 +1298,7 @@ impl File {
     }
 
     #[graphql(
-        description = "Type of file (publication, frontcover, additional_resource, or work_featured_video)"
+        description = "Type of file (publication, frontcover, additional_resource, work_featured_video, or accessibility_report)"
     )]
     pub fn file_type(&self) -> &FileType {
         &self.file_type
@@ -1301,7 +1309,9 @@ impl File {
         self.work_id.as_ref()
     }
 
-    #[graphql(description = "Thoth ID of the publication (for publication files)")]
+    #[graphql(
+        description = "Thoth ID of the publication (for publication files and accessibility reports)"
+    )]
     pub fn publication_id(&self) -> Option<&Uuid> {
         self.publication_id.as_ref()
     }
