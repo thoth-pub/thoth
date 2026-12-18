@@ -450,6 +450,177 @@ mod license_classification {
     }
 }
 
+#[cfg(feature = "backend")]
+mod license_validation {
+    use super::*;
+    use thoth_errors::ThothError;
+
+    const CANONICAL: &str = "https://creativecommons.org/licenses/by/4.0/";
+    const LEGACY: &str = "https://example.org/all-rights-reserved";
+
+    #[test]
+    fn supported_licences_are_returned_in_canonical_form() {
+        for (given, expected) in [
+            (CANONICAL, CANONICAL),
+            ("http://creativecommons.org/licenses/by/4.0", CANONICAL),
+            (
+                "HTTPS://WWW.CreativeCommons.org/licenses/BY/4.0/",
+                CANONICAL,
+            ),
+            (
+                "https://creativecommons.org/licenses/by/4.0/?ref=chooser#deed",
+                CANONICAL,
+            ),
+            (
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/de",
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/de/",
+            ),
+            (
+                "https://creativecommons.org/publicdomain/zero/1.0",
+                "https://creativecommons.org/publicdomain/zero/1.0/",
+            ),
+            (
+                "http://creativecommons.org/publicdomain/mark/1.0/",
+                "https://creativecommons.org/publicdomain/mark/1.0/",
+            ),
+        ] {
+            assert_eq!(canonical_license(given).as_deref(), Ok(expected), "{given}");
+        }
+    }
+
+    #[test]
+    fn unsupported_licences_are_refused_with_the_value_given() {
+        for given in [
+            "",
+            " ",
+            LEGACY,
+            "https://creativecommons.org.example.org/licenses/by/4.0/",
+            "https://creativecommons.org/licenses/by/9.9/",
+            // A country version Creative Commons never published.
+            "https://creativecommons.org/licenses/by/2.5/de/",
+            " https://creativecommons.org/licenses/by/4.0/",
+            "creativecommons.org/licenses/by/4.0/",
+            "CC BY 4.0",
+        ] {
+            assert_eq!(
+                canonical_license(given),
+                Err(ThothError::LicenseError(given.to_string())),
+                "{given:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_work_licence_is_canonicalised_or_refused() {
+        let mut new_work = NewWork {
+            work_type: WorkType::Monograph,
+            work_status: WorkStatus::Forthcoming,
+            reference: None,
+            edition: Some(1),
+            imprint_id: make_work().imprint_id,
+            doi: None,
+            publication_date: None,
+            withdrawn_date: None,
+            place: None,
+            page_count: None,
+            page_breakdown: None,
+            image_count: None,
+            table_count: None,
+            audio_count: None,
+            video_count: None,
+            license: None,
+            copyright_holder: None,
+            landing_page: None,
+            lccn: None,
+            oclc: None,
+            general_note: None,
+            bibliography_note: None,
+            toc: None,
+            resources_description: None,
+            cover_url: None,
+            cover_caption: None,
+            first_page: None,
+            last_page: None,
+            page_interval: None,
+        };
+        new_work.license = Some("http://www.creativecommons.org/licenses/by-sa/4.0".to_string());
+        assert_eq!(new_work.canonicalize_license(), Ok(()));
+        assert_eq!(
+            new_work.license.as_deref(),
+            Some("https://creativecommons.org/licenses/by-sa/4.0/")
+        );
+
+        new_work.license = None;
+        assert_eq!(new_work.canonicalize_license(), Ok(()));
+        assert_eq!(new_work.license, None);
+
+        new_work.license = Some(LEGACY.to_string());
+        assert_eq!(
+            new_work.canonicalize_license(),
+            Err(ThothError::LicenseError(LEGACY.to_string()))
+        );
+        assert_eq!(new_work.license.as_deref(), Some(LEGACY));
+    }
+
+    #[test]
+    fn patch_leaves_an_unchanged_licence_exactly_as_stored() {
+        for stored in [
+            Some(LEGACY),
+            Some("http://creativecommons.org/licenses/by/4.0"),
+            Some(CANONICAL),
+            None,
+        ] {
+            let mut work = make_work();
+            work.license = stored.map(str::to_string);
+            let mut patch: PatchWork = work.clone().into();
+
+            assert!(!patch.changes_license(&work), "{stored:?}");
+            assert_eq!(patch.canonicalize_license(&work), Ok(()), "{stored:?}");
+            assert_eq!(patch.license, work.license, "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn patch_canonicalises_or_refuses_a_changed_licence() {
+        let mut work = make_work();
+        work.license = Some(LEGACY.to_string());
+
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = Some("http://creativecommons.org/licenses/by-nc/4.0".to_string());
+        assert!(patch.changes_license(&work));
+        assert_eq!(patch.canonicalize_license(&work), Ok(()));
+        assert_eq!(
+            patch.license.as_deref(),
+            Some("https://creativecommons.org/licenses/by-nc/4.0/")
+        );
+
+        // Removing the licence is always allowed.
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = None;
+        assert!(patch.changes_license(&work));
+        assert_eq!(patch.canonicalize_license(&work), Ok(()));
+        assert_eq!(patch.license, None);
+
+        // Another unsupported value is a change, so it is refused.
+        let other = "https://example.org/other-terms";
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = Some(other.to_string());
+        assert_eq!(
+            patch.canonicalize_license(&work),
+            Err(ThothError::LicenseError(other.to_string()))
+        );
+
+        // A work without a licence cannot be given an unsupported one.
+        work.license = None;
+        let mut patch: PatchWork = work.clone().into();
+        patch.license = Some(LEGACY.to_string());
+        assert_eq!(
+            patch.canonicalize_license(&work),
+            Err(ThothError::LicenseError(LEGACY.to_string()))
+        );
+    }
+}
+
 mod helpers {
     use super::*;
     use crate::model::{Crud, HistoryEntry};
@@ -776,6 +947,61 @@ mod policy {
         let other_user = test_user_with_role("work-user", Role::PublisherUser, "org-other");
         let other_ctx = test_context_with_user(pool.clone(), other_user);
         assert!(WorkPolicy::can_create(&other_ctx, &new_work, ()).is_err());
+    }
+
+    #[test]
+    fn crud_policy_refuses_unsupported_licence_on_create() {
+        let (_guard, pool) = setup_test_db();
+
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+        let ctx = test_context_with_user(pool.clone(), test_superuser("work-licence-create"));
+
+        let mut new_work = make_new_work(imprint.imprint_id);
+        assert!(WorkPolicy::can_create(&ctx, &new_work, ()).is_ok());
+
+        // Any spelling the licence crate reads is allowed.
+        new_work.license = Some("http://creativecommons.org/licenses/by/4.0".to_string());
+        assert!(WorkPolicy::can_create(&ctx, &new_work, ()).is_ok());
+
+        for unsupported in ["https://example.org/terms", ""] {
+            new_work.license = Some(unsupported.to_string());
+            assert_eq!(
+                WorkPolicy::can_create(&ctx, &new_work, ()),
+                Err(ThothError::LicenseError(unsupported.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn crud_policy_checks_licence_on_update_only_when_it_changes() {
+        let (_guard, pool) = setup_test_db();
+
+        let publisher = create_publisher(pool.as_ref());
+        let imprint = create_imprint(pool.as_ref(), &publisher);
+        let ctx = test_context_with_user(pool.clone(), test_superuser("work-licence-update"));
+
+        // A value stored before the check existed.
+        let legacy = "https://example.org/terms";
+        let mut work = create_work(pool.as_ref(), &imprint);
+        work.license = Some(legacy.to_string());
+
+        let mut patch = make_patch_from_work(&work);
+        patch.place = Some("Cambridge".to_string());
+        assert!(WorkPolicy::can_update(&ctx, &work, &patch, ()).is_ok());
+
+        patch.license = Some("https://creativecommons.org/licenses/by/4.0/".to_string());
+        assert!(WorkPolicy::can_update(&ctx, &work, &patch, ()).is_ok());
+
+        patch.license = None;
+        assert!(WorkPolicy::can_update(&ctx, &work, &patch, ()).is_ok());
+
+        let other = "https://example.org/other-terms";
+        patch.license = Some(other.to_string());
+        assert_eq!(
+            WorkPolicy::can_update(&ctx, &work, &patch, ()),
+            Err(ThothError::LicenseError(other.to_string()))
+        );
     }
 
     #[test]
@@ -2100,6 +2326,7 @@ mod crud {
                     timestamp: until.timestamp,
                     expression: until.expression.clone(),
                 }),
+                None,
             )
             .expect("Failed to read works after a cursor");
             let Some(last) = works.last() else {

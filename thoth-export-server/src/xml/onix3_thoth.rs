@@ -3603,6 +3603,43 @@ mod tests {
         test_work.publications[0].accessibility_report_url = None;
         test_work.publications[0].publication_type = PublicationType::PAPERBACK;
 
+        // Country versions and the Public Domain Mark are named; a licence
+        // `cc-license` does not recognise is "Unspecified"
+        for (license, name) in [
+            (
+                "https://creativecommons.org/licenses/by-nc-nd/3.0/de/",
+                "Creative Commons Attribution-NonCommercial-NoDerivatives 3.0 Germany license (CC BY-NC-ND 3.0 DE).",
+            ),
+            (
+                "https://creativecommons.org/licenses/by/3.0/igo/",
+                "Creative Commons Attribution 3.0 IGO license (CC BY 3.0 IGO).",
+            ),
+            (
+                "https://creativecommons.org/publicdomain/mark/1.0/",
+                "Creative Commons Public Domain Mark 1.0 Universal (PDM 1.0).",
+            ),
+            (
+                "https://creativecommons.org/licenses/by/2.5/de/",
+                "Unspecified",
+            ),
+        ] {
+            test_work.license = Some(license.to_string());
+            let output = generate_test_output(true, &test_work);
+            assert!(
+                output.contains(&format!(
+                    r#"
+    <EpubLicense>
+      <EpubLicenseName>{name}</EpubLicenseName>
+      <EpubLicenseExpression>
+        <EpubLicenseExpressionType>02</EpubLicenseExpressionType>
+        <EpubLicenseExpressionLink>{license}</EpubLicenseExpressionLink>
+      </EpubLicenseExpression>
+    </EpubLicense>"#
+                )),
+                "{license}"
+            );
+        }
+
         // Remove/change some values to test (non-)output of optional blocks
         test_work.doi = None;
         test_work.lccn = None;

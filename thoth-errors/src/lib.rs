@@ -106,6 +106,10 @@ pub enum ThothError {
     PriceZeroError,
     #[error("Publication Date is required for Active, Withdrawn, and Superseded Works.")]
     PublicationDateError,
+    #[error(
+        "{0} is not a supported license. License must be empty or the URL of a Creative Commons license or public domain tool."
+    )]
+    LicenseError(String),
     #[error("{0}")]
     RequestError(String),
     #[error("{0}")]

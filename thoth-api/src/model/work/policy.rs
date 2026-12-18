@@ -1,4 +1,4 @@
-use crate::model::work::{NewWork, PatchWork, Work, WorkProperties, WorkType};
+use crate::model::work::{canonical_license, NewWork, PatchWork, Work, WorkProperties, WorkType};
 use crate::policy::{CreatePolicy, DeletePolicy, PolicyContext, UpdatePolicy, UserAccess};
 use thoth_errors::{ThothError, ThothResult};
 
@@ -12,7 +12,11 @@ pub struct WorkPolicy;
 impl CreatePolicy<NewWork> for WorkPolicy {
     fn can_create<C: PolicyContext>(ctx: &C, data: &NewWork, _params: ()) -> ThothResult<()> {
         ctx.require_publisher_for(data)?;
-        data.validate()
+        data.validate()?;
+        if let Some(license) = &data.license {
+            canonical_license(license)?;
+        }
+        Ok(())
     }
 }
 
@@ -42,6 +46,14 @@ impl UpdatePolicy<Work, PatchWork> for WorkPolicy {
         }
 
         patch.validate()?;
+
+        // Only a licence the patch changes is checked: a patch carries the
+        // whole work, and one holding an older unsupported value stays editable.
+        if patch.changes_license(current) {
+            if let Some(license) = &patch.license {
+                canonical_license(license)?;
+            }
+        }
 
         if current.is_published() && !patch.is_published() && !user.is_superuser() {
             return Err(ThothError::ThothSetWorkStatusError);

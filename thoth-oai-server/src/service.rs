@@ -319,10 +319,9 @@ impl OaiService {
             .await
     }
 
-    /// An upper bound of the number of records a list without a datestamp
-    /// window holds: it also counts the works a list leaves out for want of
-    /// an open licence, so the repository does not publish it as
-    /// `completeListSize`. Paging does not depend on it.
+    /// The number of records a list without a datestamp window holds, for
+    /// `completeListSize`: Thoth's API counts the openly licensed works of
+    /// the exposed publishers. Paging does not depend on it.
     pub(crate) async fn list_source_count(
         &self,
         metadata_prefix: MetadataPrefix,
@@ -344,10 +343,12 @@ impl OaiService {
     /// `after`, oldest change first.
     ///
     /// A work without a licence Thoth recognises as open is not in the
-    /// repository for any package, withdrawn or not, so it is left out here
-    /// and never reaches a header. The batch is topped up from the pages
-    /// that follow, because the OAI-PMH core reads a batch shorter than
-    /// `limit` as the end of the list.
+    /// repository for any package, withdrawn or not. Thoth's API is asked
+    /// for open works only (`licenseIsOpen: true`), and every work it
+    /// returns is checked again here, so one never reaches a header even if
+    /// the API did not apply the filter. Should that check drop a work, the
+    /// batch is topped up from the pages that follow, because the OAI-PMH
+    /// core reads a batch shorter than `limit` as the end of the list.
     pub(crate) async fn list_source_batch(
         &self,
         metadata_prefix: MetadataPrefix,

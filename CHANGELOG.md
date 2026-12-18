@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [742](https://github.com/thoth-pub/thoth/pull/742) - Add an OAI-PMH repository (`thoth start oai-api`) serving active and superseded works as `oai_dc`, `oai_openaire` and `marcxml` and announcing withdrawn works as deleted records, with the Dublin Core and OpenAIRE export specifications behind it
   - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Add an `after` position (`WorkListPositionInput`) to the `works` and `books` queries, to page by position instead of offset
   - [1165](https://github.com/thoth-pub/thoth/issues/1165) - Expose a publisher over OAI-PMH only while its package grants `OAI_PMH` and it has the new `OAI_PMH` distribution platform enabled, and only its works with an open licence (`licenseIsOpen`); add the public `oaiPmhPublishers` query
+  - [1172](https://github.com/thoth-pub/thoth/issues/1172) - Add a `licenseIsOpen` filter to the `works`, `books`, `workCount` and `bookCount` queries
   - [1158](https://github.com/thoth-pub/thoth/issues/1158) - Public `metricWidgetCitations` read of a work's citations for the Metrics widget, off by default (`THOTH_METRIC_WIDGET_CITATIONS`)
   - [1168](https://github.com/thoth-pub/thoth/issues/1168) - Work field `licenseIsOpen`, true when `cc-license` recognises the work's licence as open (all Creative Commons licences, NC and ND included; false for an empty or unrecognised licence), and `cc-license` 0.2.0 (also used by the export server) now accepts URLs with different casing, a query or a fragment
 
 ### Changed
+  - [1167](https://github.com/thoth-pub/thoth/issues/1167) - `createWork` and `updateWork` accept a licence only when `cc-license` 0.3.0 recognises it (Creative Commons licences, their real country versions, CC0 and the Public Domain Mark) and store its canonical URL; an update checks the licence only when it changes; the export server now names country versions and the Public Domain Mark
   - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
 
 ### Fixed

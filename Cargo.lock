@@ -1060,9 +1060,9 @@ dependencies = [
 
 [[package]]
 name = "cc_license"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c008ec5e3599722e453d5573b4f0f005292904e86a856b27c1b8ab95a951e93"
+checksum = "8a73e2eb8251e7fd092f4863f0f846557a11889ba04ce44aea42c50ec528b2c9"
 dependencies = [
  "regex",
 ]

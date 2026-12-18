@@ -305,7 +305,8 @@ impl OaiProvider for OaiService {
         &self,
         metadata_prefix: MetadataPrefix,
         set: Option<&str>,
-        // Only asked for `completeListSize`, which this repository omits.
+        // Only asked for `completeListSize`, which this repository omits
+        // whenever a datestamp window is given.
         _window: Option<&DatestampWindow>,
     ) -> Result<i64, ProviderError<Self::Error>> {
         self.list_source_count(metadata_prefix, set)
@@ -358,15 +359,12 @@ impl OaiProvider for OaiService {
         .map_err(ProviderError::Internal)
     }
 
-    // Thoth's API can count an exposed publisher's works, but not only the
-    // openly licensed ones, so any `completeListSize` would count works no
-    // list returns. The attribute is optional and is left out.
     fn include_complete_list_size(
         &self,
-        _metadata_prefix: MetadataPrefix,
-        _date_filter_active: bool,
+        metadata_prefix: MetadataPrefix,
+        date_filter_active: bool,
     ) -> bool {
-        false
+        metadata_prefix != MetadataPrefix::MarcXml && !date_filter_active
     }
 
     fn classify_internal_error(&self, error: &Self::Error) -> InternalErrorClass {
@@ -485,6 +483,12 @@ mod tests {
         /// Works edited while the mock runs: work ID to its new update time.
         updated_overrides:
             std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+        /// An API that does not apply `licenseIsOpen: true`, as one older
+        /// than the argument would: it returns works whatever their licence.
+        api_ignores_licence_filter: bool,
+        /// Every works, books and count operation received, with whether
+        /// its query asked for `licenseIsOpen: true`.
+        licence_filter_asked: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>,
     }
 
     #[derive(Clone, Default)]
@@ -587,6 +591,26 @@ mod tests {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let operation_name = request_operation_name(&payload);
+        let asks_open_licence = payload
+            .get("query")
+            .and_then(Value::as_str)
+            .is_some_and(|query| query.contains("licenseIsOpen: true"));
+        if let Some(operation) = operation_name
+            .as_deref()
+            .filter(|name| {
+                name.starts_with("Oai") && name.contains("Work") || name.contains("Book")
+            })
+            .filter(|name| *name != "OaiWorkScopeQuery")
+        {
+            state
+                .licence_filter_asked
+                .lock()
+                .expect("licence filter log")
+                .push((operation.to_string(), asks_open_licence));
+        }
+        let mut variables = variables;
+        variables["__licenseIsOpen"] =
+            json!(asks_open_licence && !state.api_ignores_licence_filter);
 
         let response = match operation_name.as_deref() {
             Some("OaiLatestWorksUpdatedQuery") => {
@@ -799,6 +823,10 @@ mod tests {
                     .any(|status| work["workStatus"] == *status)
             })
             .filter(|work| matches_updated_filter(work, variables))
+            .filter(|work| {
+                variables["__licenseIsOpen"] != json!(true)
+                    || thoth_api::model::work::license_is_open(work["license"].as_str())
+            })
             .cloned()
             .collect::<Vec<_>>();
         let ids = variables
@@ -888,6 +916,8 @@ mod tests {
             publishers,
             list_requests: Default::default(),
             updated_overrides: Default::default(),
+            api_ignores_licence_filter: false,
+            licence_filter_asked: Default::default(),
         }
     }
 
@@ -1815,7 +1845,7 @@ mod tests {
         let unfiltered_body =
             String::from_utf8(test::read_body(unfiltered_response).await.to_vec())
                 .expect("unfiltered body UTF-8");
-        assert!(!unfiltered_body.contains("completeListSize=\""));
+        assert!(unfiltered_body.contains("completeListSize=\"60\""));
 
         let legacy_token = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&json!({
@@ -2789,6 +2819,65 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn every_read_of_works_asks_thoths_api_for_open_licences_only() {
+        let open_id = Uuid::from_u128(0x5a00);
+        let closed_id = Uuid::from_u128(0x5a01);
+        let state = || {
+            let open = make_work(open_id, "2024-02-01T00:00:00Z", PUBLISHER_NAME, true, true);
+            let mut closed = make_work(
+                closed_id,
+                "2024-02-02T00:00:00Z",
+                PUBLISHER_NAME,
+                true,
+                true,
+            );
+            closed["license"] = Value::Null;
+            mock_graphql_state(vec![open, closed])
+        };
+        let state_for_log = state();
+        let log = state_for_log.licence_filter_asked.clone();
+        let bodies = oai_bodies(
+            state_for_log,
+            &[
+                "verb=Identify",
+                "verb=ListIdentifiers&metadataPrefix=oai_dc",
+                "verb=ListRecords&metadataPrefix=oai_openaire",
+                "verb=ListRecords&metadataPrefix=marcxml",
+            ],
+        )
+        .await;
+        let log = log.lock().expect("licence filter log").clone();
+        for operation in [
+            "OaiWorksQuery",
+            "OaiBooksQuery",
+            "OaiWorkCountQuery",
+            "OaiEarliestWorksUpdatedQuery",
+        ] {
+            assert!(
+                log.iter().any(|(name, _)| name == operation),
+                "{operation} not sent: {log:?}"
+            );
+        }
+        assert!(log.iter().all(|(_, asked)| *asked), "{log:?}");
+        // The earliest datestamp is the open work's, not the closed work's.
+        assert!(
+            bodies[0].contains("<earliestDatestamp>2024-02-01T00:00:00Z</earliestDatestamp>"),
+            "{}",
+            bodies[0]
+        );
+        for body in &bodies[1..] {
+            assert!(
+                body.contains(&OaiService::oai_identifier(open_id)),
+                "{body}"
+            );
+            assert!(
+                !body.contains(&OaiService::oai_identifier(closed_id)),
+                "{body}"
+            );
+        }
+    }
+
+    #[actix_web::test]
     async fn a_list_reads_past_works_without_an_open_licence() {
         // More closed works than one page holds, in front of, between and
         // after the open ones: every open work is still listed, once, and
@@ -2811,12 +2900,13 @@ mod tests {
                 work
             })
             .collect();
-        let body = oai_bodies(
-            mock_graphql_state(works),
-            &["verb=ListIdentifiers&metadataPrefix=oai_dc"],
-        )
-        .await
-        .remove(0);
+        // An API that ignores the licence argument: the repository's own
+        // check is then the only one.
+        let mut state = mock_graphql_state(works);
+        state.api_ignores_licence_filter = true;
+        let body = oai_bodies(state, &["verb=ListIdentifiers&metadataPrefix=oai_dc"])
+            .await
+            .remove(0);
         for index in 0..total {
             assert_eq!(
                 count_occurrences(&body, &OaiService::oai_identifier(work_id(index))),
@@ -2961,7 +3051,7 @@ mod tests {
                 }
 
                 // One read, of the window alone, and no count: the list size
-                // is never reported.
+                // is not reported for a window.
                 let requests = requests.lock().expect("list requests").clone();
                 assert_eq!(requests.len(), 1, "{prefix} {arguments}: {requests:?}");
                 assert_eq!(requests[0]["after"], *after, "{prefix} {arguments}");
@@ -2978,7 +3068,7 @@ mod tests {
         }
 
         // With no window the list starts at the beginning, oldest first,
-        // and its size is never counted: no list size is reported.
+        // and its size is counted once.
         let state = state();
         let requests = state.list_requests.clone();
         let body = oai_bodies(state, &["verb=ListIdentifiers&metadataPrefix=oai_dc"])
@@ -2991,7 +3081,7 @@ mod tests {
         let (lists, counts): (Vec<&Value>, Vec<&Value>) = requests
             .iter()
             .partition(|variables| variables.get("limit").is_some());
-        assert_eq!((lists.len(), counts.len()), (1, 0), "{requests:?}");
+        assert_eq!((lists.len(), counts.len()), (1, 1), "{requests:?}");
         assert_eq!(lists[0]["after"], start);
         assert!(lists[0]["updatedAtWithRelations"].is_null());
     }

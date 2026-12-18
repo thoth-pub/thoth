@@ -1,6 +1,6 @@
 use super::{
-    NewWork, NewWorkHistory, PatchWork, Work, WorkField, WorkHistory, WorkOrderBy, WorkStatus,
-    WorkType,
+    license_is_open, NewWork, NewWorkHistory, PatchWork, Work, WorkField, WorkHistory, WorkOrderBy,
+    WorkStatus, WorkType,
 };
 use crate::graphql::types::inputs::Expression;
 use crate::graphql::types::inputs::TimeExpression;
@@ -134,7 +134,8 @@ impl Work {
     ///
     /// Unlike an offset, a cursor names a position that does not move when
     /// other works are updated, so walking the pages never skips a work that
-    /// was not itself changed. The other filters are those of [`Crud::all`].
+    /// was not itself changed. The other filters are those of
+    /// [`Self::all_by_license`].
     #[allow(clippy::too_many_arguments)]
     pub fn all_after_cursor(
         db: &crate::db::PgPool,
@@ -147,6 +148,7 @@ impl Work {
         work_statuses: Vec<WorkStatus>,
         publication_date: Option<TimeExpression>,
         updated_at_with_relations: Option<TimeExpression>,
+        license_is_open: Option<bool>,
     ) -> ThothResult<Vec<Work>> {
         use crate::schema::work::dsl;
 
@@ -173,6 +175,18 @@ impl Work {
         }
         if !work_statuses.is_empty() {
             query = query.filter(dsl::work_status.eq_any(work_statuses));
+        }
+        if let Some(open) = license_is_open {
+            let open_licenses = Self::open_license_values(&mut connection)?;
+            query = if open {
+                query.filter(dsl::license.eq_any(open_licenses))
+            } else {
+                query.filter(
+                    dsl::license
+                        .is_null()
+                        .or(dsl::license.ne_all(open_licenses)),
+                )
+            };
         }
         apply_time_filter!(
             query,
@@ -234,32 +248,43 @@ impl Work {
     }
 }
 
-impl Crud for Work {
-    type NewEntity = NewWork;
-    type PatchEntity = PatchWork;
-    type OrderByEntity = WorkOrderBy;
-    type FilterParameter1 = WorkType;
-    type FilterParameter2 = WorkStatus;
-    type FilterParameter3 = TimeExpression;
-    type FilterParameter4 = TimeExpression;
-
-    fn pk(&self) -> Uuid {
-        self.work_id
+impl Work {
+    /// The stored licence values that `cc-license` recognises as open.
+    ///
+    /// A licence filter is built from this set, so it agrees with
+    /// [`license_is_open`] (the `licenseIsOpen` field) for every stored
+    /// value, whatever its spelling, and Thoth never parses a licence URL
+    /// in SQL.
+    fn open_license_values(connection: &mut diesel::PgConnection) -> ThothResult<Vec<String>> {
+        use crate::schema::work::dsl;
+        Ok(dsl::work
+            .select(dsl::license)
+            .filter(dsl::license.is_not_null())
+            .distinct()
+            .load::<Option<String>>(connection)?
+            .into_iter()
+            .flatten()
+            .filter(|license| license_is_open(Some(license)))
+            .collect())
     }
 
-    fn all(
+    /// [`Crud::all`], also filtered by licence openness when
+    /// `license_is_open` is set (see [`Self::open_license_values`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn all_by_license(
         db: &crate::db::PgPool,
         limit: i32,
         offset: i32,
         filter: Option<String>,
-        order: Self::OrderByEntity,
+        order: WorkOrderBy,
         publishers: Vec<Uuid>,
         parent_id_1: Option<Uuid>,
         _: Option<Uuid>,
-        work_types: Vec<Self::FilterParameter1>,
-        work_statuses: Vec<Self::FilterParameter2>,
-        publication_date: Option<Self::FilterParameter3>,
-        updated_at_with_relations: Option<Self::FilterParameter4>,
+        work_types: Vec<WorkType>,
+        work_statuses: Vec<WorkStatus>,
+        publication_date: Option<TimeExpression>,
+        updated_at_with_relations: Option<TimeExpression>,
+        license_is_open: Option<bool>,
     ) -> ThothResult<Vec<Work>> {
         use crate::schema::work::dsl;
 
@@ -548,6 +573,19 @@ impl Crud for Work {
             query = query.filter(dsl::work_status.eq_any(work_statuses));
         }
 
+        if let Some(open) = license_is_open {
+            let open_licenses = Self::open_license_values(&mut connection)?;
+            query = if open {
+                query.filter(dsl::license.eq_any(open_licenses))
+            } else {
+                query.filter(
+                    dsl::license
+                        .is_null()
+                        .or(dsl::license.ne_all(open_licenses)),
+                )
+            };
+        }
+
         apply_time_filter!(
             query,
             dsl::publication_date,
@@ -591,14 +629,18 @@ impl Crud for Work {
             .map_err(Into::into)
     }
 
-    fn count(
+    /// [`Crud::count`], also filtered by licence openness when
+    /// `license_is_open` is set (see [`Self::open_license_values`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn count_by_license(
         db: &crate::db::PgPool,
         filter: Option<String>,
         publishers: Vec<Uuid>,
-        work_types: Vec<Self::FilterParameter1>,
-        work_statuses: Vec<Self::FilterParameter2>,
-        publication_date: Option<Self::FilterParameter3>,
-        updated_at_with_relations: Option<Self::FilterParameter4>,
+        work_types: Vec<WorkType>,
+        work_statuses: Vec<WorkStatus>,
+        publication_date: Option<TimeExpression>,
+        updated_at_with_relations: Option<TimeExpression>,
+        license_is_open: Option<bool>,
     ) -> ThothResult<i32> {
         use crate::schema::work::dsl;
         let mut connection = db.get()?;
@@ -613,6 +655,19 @@ impl Crud for Work {
         }
         if !work_statuses.is_empty() {
             query = query.filter(dsl::work_status.eq_any(work_statuses));
+        }
+
+        if let Some(open) = license_is_open {
+            let open_licenses = Self::open_license_values(&mut connection)?;
+            query = if open {
+                query.filter(dsl::license.eq_any(open_licenses))
+            } else {
+                query.filter(
+                    dsl::license
+                        .is_null()
+                        .or(dsl::license.ne_all(open_licenses)),
+                )
+            };
         }
 
         apply_time_filter!(
@@ -659,6 +714,72 @@ impl Crud for Work {
             .get_result::<i64>(&mut connection)
             .map(|t| t.to_string().parse::<i32>().unwrap())
             .map_err(Into::into)
+    }
+}
+
+impl Crud for Work {
+    type NewEntity = NewWork;
+    type PatchEntity = PatchWork;
+    type OrderByEntity = WorkOrderBy;
+    type FilterParameter1 = WorkType;
+    type FilterParameter2 = WorkStatus;
+    type FilterParameter3 = TimeExpression;
+    type FilterParameter4 = TimeExpression;
+
+    fn pk(&self) -> Uuid {
+        self.work_id
+    }
+
+    fn all(
+        db: &crate::db::PgPool,
+        limit: i32,
+        offset: i32,
+        filter: Option<String>,
+        order: Self::OrderByEntity,
+        publishers: Vec<Uuid>,
+        parent_id_1: Option<Uuid>,
+        parent_id_2: Option<Uuid>,
+        work_types: Vec<Self::FilterParameter1>,
+        work_statuses: Vec<Self::FilterParameter2>,
+        publication_date: Option<Self::FilterParameter3>,
+        updated_at_with_relations: Option<Self::FilterParameter4>,
+    ) -> ThothResult<Vec<Work>> {
+        Self::all_by_license(
+            db,
+            limit,
+            offset,
+            filter,
+            order,
+            publishers,
+            parent_id_1,
+            parent_id_2,
+            work_types,
+            work_statuses,
+            publication_date,
+            updated_at_with_relations,
+            None,
+        )
+    }
+
+    fn count(
+        db: &crate::db::PgPool,
+        filter: Option<String>,
+        publishers: Vec<Uuid>,
+        work_types: Vec<Self::FilterParameter1>,
+        work_statuses: Vec<Self::FilterParameter2>,
+        publication_date: Option<Self::FilterParameter3>,
+        updated_at_with_relations: Option<Self::FilterParameter4>,
+    ) -> ThothResult<i32> {
+        Self::count_by_license(
+            db,
+            filter,
+            publishers,
+            work_types,
+            work_statuses,
+            publication_date,
+            updated_at_with_relations,
+            None,
+        )
     }
 
     crud_methods!(work::table, work::dsl::work);
