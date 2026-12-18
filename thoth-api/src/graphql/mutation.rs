@@ -1389,10 +1389,16 @@ impl MutationRoot {
     ) -> FieldResult<Work> {
         let work = context.load_current(&work_id)?;
         WorkPolicy::can_delete(context, &work)?;
-        let cleanup_plan = work_cleanup_plan(context.db(), &work)?;
+        let chapters = work.chapters_deleted_with(context.db())?;
+        let mut cleanup_plans = Vec::new();
+        for chapter in &chapters {
+            WorkPolicy::can_delete(context, chapter)?;
+            cleanup_plans.extend(work_cleanup_plan(context.db(), chapter)?);
+        }
+        cleanup_plans.extend(work_cleanup_plan(context.db(), &work)?);
 
-        let deleted_work = work.delete(&context.db)?;
-        if let Some(plan) = cleanup_plan {
+        let deleted_work = work.delete_with_chapters(&context.db, &chapters)?;
+        for plan in cleanup_plans {
             run_cleanup_plan_sync(context.s3_client(), context.cloudfront_client(), plan);
         }
 

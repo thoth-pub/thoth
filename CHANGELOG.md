@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - [752](https://github.com/thoth-pub/thoth/pull/752) - OAPEN ONIX 3.0 output fails for works missing a field OAPEN now requires (long abstract, landing page, language, Thema code, keyword, publication date, ISBN)
 
 ### Fixed
+  - [1177](https://github.com/thoth-pub/thoth/issues/1177) - `deleteWork` on a book also deletes its chapters that have no other parent, and deleting a work no longer fails when it has metric or citation rows (they are deleted with it); a delete blocked by other data now returns a clear message instead of a database error
   - [1164](https://github.com/thoth-pub/thoth/issues/1164) - Markdown long-text fields keep the text after a `#` heading (shown as a bold paragraph), block quote, code block or image instead of dropping it
 
 ## [[1.19.2]](https://github.com/thoth-pub/thoth/releases/tag/v1.19.2) - 2026-12-14
